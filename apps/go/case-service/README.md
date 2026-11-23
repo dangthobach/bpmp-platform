@@ -38,6 +38,12 @@ The worker acknowledges the event in PostgreSQL only after broker ACK.
 PostgreSQL leases fence stale workers; retries keep the same event ID and use
 bounded backoff. Events for one Case are claimed in aggregate-version order.
 Delivery is at least once: consumers must deduplicate `(tenant_id, event_id)`.
+For inbound owner events, `postgres.Store.ApplyInbox` records a source-scoped
+receipt and the caller's Case-owned SQL effects in one transaction. It accepts
+an exact payload replay as a no-op, rejects a changed payload under the same
+event ID, and rolls back the receipt when the effect fails. The caller must
+verify the source event and constrain its SQL to the event tenant. No inbound
+event mapping or broker consumer is registered yet.
 The event table has no cleanup job yet, so published rows must be retained
 until an approved retention policy and consumer replay window are defined.
 The JSON envelope and topic remain provisional until the Case event contract
