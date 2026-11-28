@@ -18,6 +18,7 @@ import (
 	authoringv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authoring/v1"
 	authv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1"
 	enginev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/engine/v1"
+	governancev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/governance/v1"
 	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	projectionv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/projection/v1"
 	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
@@ -34,6 +35,7 @@ type Handler struct {
 	human              ports.HumanRuntime
 	projection         ports.Projection
 	authoring          ports.Authoring
+	governance         governancev1.GovernanceApprovalServiceClient
 	verifier           *verifier
 	workload           *workloadSigner
 	limiter            ports.RateLimiter
@@ -212,6 +214,12 @@ func (h *Handler) Routes() http.Handler {
 	if h.auditProjectionProxy != nil {
 		mux.HandleFunc("GET /v1/audit/entries", h.proxyAuditProjection)
 		mux.HandleFunc("POST /v1/audit/rebuild", h.proxyAuditProjection)
+	}
+	if h.governance != nil {
+		mux.HandleFunc("POST /v1/governance/approvals", h.createGovernanceApproval)
+		mux.HandleFunc("POST /v1/governance/approvals/{requestID}/decisions", h.recordGovernanceApproval)
+		mux.HandleFunc("POST /v1/governance/approvals/{requestID}/submit", h.submitGovernanceApproval)
+		mux.HandleFunc("GET /v1/governance/approvals/{requestID}", h.getGovernanceApproval)
 	}
 	for _, definition := range publicOperationDefinitions {
 		if definition.configuration && h.configurationProxy == nil {

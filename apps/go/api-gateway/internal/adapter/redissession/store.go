@@ -53,7 +53,10 @@ type Store struct {
 type record struct {
 	SchemaVersion      uint32 `json:"schema_version"`
 	TenantID           string `json:"tenant_id"`
+	TenantCode         string `json:"tenant_code,omitempty"`
+	TenantName         string `json:"tenant_name,omitempty"`
 	ActorID            string `json:"actor_id"`
+	ActorUsername      string `json:"actor_username,omitempty"`
 	SignedActorContext []byte `json:"signed_actor_context"`
 	CSRFTokenSHA256    []byte `json:"csrf_token_sha256"`
 	ExpiresAtEpochMS   int64  `json:"expires_at_epoch_ms"`
@@ -84,7 +87,8 @@ func (s *Store) Create(ctx context.Context, token string, session ports.BrowserS
 		return errors.New("browser session is invalid")
 	}
 	value := record{
-		SchemaVersion: 1, TenantID: session.TenantID, ActorID: session.ActorID,
+		SchemaVersion: 1, TenantID: session.TenantID, TenantCode: session.TenantCode, TenantName: session.TenantName,
+		ActorID: session.ActorID, ActorUsername: session.ActorUsername,
 		SignedActorContext: append([]byte(nil), session.SignedActorContext...),
 		CSRFTokenSHA256:    append([]byte(nil), session.CSRFTokenSHA256...),
 		ExpiresAtEpochMS:   session.ExpiresAt.UnixMilli(),
@@ -151,7 +155,8 @@ func (s *Store) Get(ctx context.Context, token string) (ports.BrowserSession, er
 		return ports.BrowserSession{}, errors.New("browser session schema version is unsupported")
 	}
 	return ports.BrowserSession{
-		TenantID: value.TenantID, ActorID: value.ActorID,
+		TenantID: value.TenantID, TenantCode: value.TenantCode, TenantName: value.TenantName,
+		ActorID: value.ActorID, ActorUsername: value.ActorUsername,
 		SignedActorContext: append([]byte(nil), value.SignedActorContext...),
 		CSRFTokenSHA256:    append([]byte(nil), value.CSRFTokenSHA256...),
 		ExpiresAt:          time.UnixMilli(value.ExpiresAtEpochMS).UTC(),

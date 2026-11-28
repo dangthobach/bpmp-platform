@@ -7,6 +7,10 @@ interface Props {
   canSearchModules: boolean;
   moduleSearch: string;
   loading: boolean;
+  tenantLabel?: string | undefined;
+  tenantTitle?: string | undefined;
+  actorLabel?: string | undefined;
+  actorTitle?: string | undefined;
   onModuleSearch(value: string): void;
   onRefresh(): void;
   onOpenNotifications?: (() => void) | undefined;
@@ -18,6 +22,10 @@ export function WorkspaceNavbar({
   canSearchModules,
   moduleSearch,
   loading,
+  tenantLabel,
+  tenantTitle,
+  actorLabel,
+  actorTitle,
   onModuleSearch,
   onRefresh,
   onOpenNotifications,
@@ -31,6 +39,8 @@ export function WorkspaceNavbar({
     </Stack>
     <Stack direction="row" spacing={1} alignItems="center">
       {canSearchModules && <TextField size="small" label="Find a module" value={moduleSearch} onChange={(event) => onModuleSearch(event.target.value)} sx={{ width: { xs: 145, sm: 220 } }} />}
+      {tenantLabel && <Chip size="small" label={tenantLabel} color="success" variant="outlined" title={tenantTitle} />}
+      {actorLabel && <Chip size="small" label={actorLabel} variant="outlined" title={actorTitle} />}
       {onOpenNotifications && (
         <Button type="button" variant="outlined" size="small" onClick={onOpenNotifications} title="Open Notification workspace">
           Notifications

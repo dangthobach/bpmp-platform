@@ -255,7 +255,8 @@ func (h *Handler) completeOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	expiresAt := now.Add(time.Duration(h.oidcConfig.SessionTTLMS) * time.Millisecond)
 	csrfHash := sha256.Sum256([]byte(csrfToken))
 	err = h.sessionStore.Create(r.Context(), sessionToken, ports.BrowserSession{
-		TenantID: profile.TenantID, ActorID: profile.UserID,
+		TenantID: profile.TenantID, TenantCode: profile.TenantCode, TenantName: profile.TenantName,
+		ActorID: profile.UserID, ActorUsername: profile.Username,
 		CSRFTokenSHA256: csrfHash[:], ExpiresAt: expiresAt,
 	})
 	if err != nil {
@@ -441,11 +442,21 @@ func (h *Handler) getBrowserSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"tenant_id":  session.TenantID,
 		"actor_id":   session.ActorID,
 		"expires_at": session.ExpiresAt.UTC().Format(time.RFC3339),
-	})
+	}
+	if session.TenantCode != "" {
+		payload["tenant_code"] = session.TenantCode
+	}
+	if session.TenantName != "" {
+		payload["tenant_name"] = session.TenantName
+	}
+	if session.ActorUsername != "" {
+		payload["actor_username"] = session.ActorUsername
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func randomOIDCToken(size int) (string, error) {

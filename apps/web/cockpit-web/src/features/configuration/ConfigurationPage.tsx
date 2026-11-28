@@ -22,6 +22,7 @@ import { EmptyState, ErrorState, LoadingRows } from "../../components/Feedback";
 import { IconButton } from "../../components/IconButton";
 import { StatusBadge } from "../../components/StatusBadge";
 import { useRuntimeConfig } from "../../config/ConfigContext";
+import { useDirectoryLabels } from "../../hooks/useDirectoryLabels";
 import {
   buildPolicy,
   emptyPolicyForm,
@@ -777,20 +778,24 @@ function ProfileList({
 }
 
 function VersionTable({ versions }: { versions: ConfigurationVersion[] }) {
+  const { formatActor } = useDirectoryLabels();
   return (
     <div className="table-scroll">
       <table>
         <thead><tr><th>Version</th><th>Policy</th><th>Status</th><th>Created by</th><th>Reason</th></tr></thead>
         <tbody>
-          {versions.map((version) => (
-            <tr key={version.id}>
-              <td><strong>v{version.ordinal}</strong><span className="cell-secondary mono">{version.config_version}</span></td>
-              <td>{version.policy_version}</td>
-              <td><StatusBadge status={version.status} /></td>
-              <td>{version.created_by}</td>
-              <td>{version.reason}</td>
-            </tr>
-          ))}
+          {versions.map((version) => {
+            const actor = formatActor(version.created_by);
+            return (
+              <tr key={version.id}>
+                <td><strong>v{version.ordinal}</strong><span className="cell-secondary mono">{version.config_version}</span></td>
+                <td>{version.policy_version}</td>
+                <td><StatusBadge status={version.status} /></td>
+                <td title={actor.title}>{actor.label}</td>
+                <td>{version.reason}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   Play,
   Workflow,
+  User,
   Users,
   Database,
   Wifi,
@@ -20,6 +21,7 @@ import {
 import { useState, type PropsWithChildren } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { IconButton } from "../components/IconButton";
+import { useDirectoryLabels } from "../hooks/useDirectoryLabels";
 import { AppLink, usePathname } from "../routing/router";
 import { useRealtimeStatus } from "../realtime/RealtimeContext";
 
@@ -42,7 +44,8 @@ const navigation = [
 
 export function AppShell({ children }: PropsWithChildren) {
   const [compact, setCompact] = useState(false);
-  const { identity, disconnect } = useAuth();
+  const { disconnect } = useAuth();
+  const { currentTenant, currentActor } = useDirectoryLabels();
   const realtimeStatus = useRealtimeStatus();
   const pathname = usePathname();
   return (
@@ -96,9 +99,13 @@ export function AppShell({ children }: PropsWithChildren) {
               ? <Wifi size={16} aria-hidden="true" />
               : <WifiOff size={16} aria-hidden="true" />}
           </span>
-          <div className="tenant-chip" title="Authenticated tenant">
+          <div className="tenant-chip" title={`Tenant: ${currentTenant.title || currentTenant.label}`}>
             <Building2 size={14} aria-hidden="true" />
-            <span>{identity?.tenantId}</span>
+            <span>{currentTenant.label}</span>
+          </div>
+          <div className="actor-chip" title={`Signed in as: ${currentActor.title || currentActor.label}`}>
+            <User size={14} aria-hidden="true" />
+            <span>{currentActor.label}</span>
           </div>
           <IconButton icon={LogOut} label="Disconnect" onClick={disconnect} />
         </header>

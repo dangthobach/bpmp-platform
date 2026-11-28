@@ -1,0 +1,68 @@
+name: Authz Control Plane CI
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/authz-control-plane.yml"
+      - "apps/rust/authz-control-plane/**"
+      - "crates/bpmp-authz-contracts/**"
+      - "contracts/proto/bpmp/authorization/**"
+      - "contracts/proto/bpmp/tenancy/**"
+      - "contracts/proto/bpmp/configuration/**"
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/authz-control-plane.yml"
+      - "apps/rust/authz-control-plane/**"
+      - "crates/bpmp-authz-contracts/**"
+      - "contracts/proto/bpmp/authorization/**"
+      - "contracts/proto/bpmp/tenancy/**"
+      - "contracts/proto/bpmp/configuration/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authz-control-plane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/rust/authz-control-plane
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: authz
+          POSTGRES_PASSWORD: authz_secret
+          POSTGRES_DB: authz_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://authz:authz_secret@localhost:5432/authz_test
+      TEST_DATABASE_URL: postgres://authz:authz_secret@localhost:5432/authz_test
+      JWT_JWKS_URL: http://localhost/.well-known/jwks.json
+      JWT_AUDIENCE: authz-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/rust/authz-control-plane
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace --locked

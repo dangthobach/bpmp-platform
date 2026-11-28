@@ -366,7 +366,7 @@ describe("NotificationWorkspace Prototype Alignment & ADR-013 Verification", () 
       expect(platform.callApi).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "POST",
-          path: "/v1/notifications/providers/prv-http-sms/circuit-breaker/override",
+          path: "/v1/notifications/circuit-breakers/prv-http-sms/override",
           body: {
             override_mode: "FORCE_OPEN",
             reason: "Carrier maintenance window",

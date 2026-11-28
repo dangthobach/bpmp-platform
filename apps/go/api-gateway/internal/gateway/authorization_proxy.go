@@ -34,6 +34,8 @@ type actorContextResponse struct {
 
 type tenantAccessProfile struct {
 	TenantID          string   `json:"tenant_id"`
+	TenantCode        string   `json:"tenant_code,omitempty"`
+	TenantName        string   `json:"tenant_name,omitempty"`
 	UserID            string   `json:"user_id"`
 	Username          string   `json:"username"`
 	Active            bool     `json:"active"`

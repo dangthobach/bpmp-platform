@@ -7,7 +7,9 @@ export type NotificationSection =
   | "metrics"
   | "audit-logs"
   | "circuit-breaker"
-  | "send-notification";
+  | "send-notification"
+  | "trigger-rules"
+  | "inbox-preferences";
 
 export type NotificationChannel = "EMAIL" | "SMS" | "PUSH" | "IN_APP" | "ZNS" | "WEBHOOK";
 export type NotificationLane = "TRANSACTIONAL" | "NORMAL" | "BULK";

@@ -12,6 +12,7 @@ import { Dialog } from "../../components/Dialog";
 import { EmptyState, ErrorState, LoadingRows } from "../../components/Feedback";
 import { IconButton } from "../../components/IconButton";
 import { StatusBadge } from "../../components/StatusBadge";
+import { useDirectoryLabels } from "../../hooks/useDirectoryLabels";
 import { processQueryFromSearch } from "./deepLink";
 import {
   allowedOperators, browserQueryLimits, compileFieldValue, compileQuery, dateTransforms, eventFields, fieldDefinition,
@@ -38,6 +39,7 @@ export function ProcessQueryPage() {
   const api = useApi();
   const queryClient = useQueryClient();
   const { identity } = useAuth();
+  const { formatActor } = useDirectoryLabels();
   const [initialQuery] = useState(() => processQueryFromSearch(window.location.search));
   const [root, setRoot] = useState<QueryNode>(initialQuery.root);
   const [sorts, setSorts] = useState<SortDraft[]>([
@@ -363,7 +365,9 @@ export function ProcessQueryPage() {
                     <td>{formatTimestamp(process.instance.completed_at_epoch_ms)}</td>
                     <td>{formatDuration(process.duration_ms)}</td>
                     <td>{display(process.event_count)}</td>
-                    <td>{display(process.instance.initiator_actor_id)}</td>
+                    <td title={process.instance.initiator_actor_id ? formatActor(process.instance.initiator_actor_id).title : undefined}>
+                      {process.instance.initiator_actor_id ? formatActor(process.instance.initiator_actor_id).label : display(process.instance.initiator_actor_id)}
+                    </td>
                     <td><Button icon={Eye} onClick={() => { setEventPageTokens([""]); setInspectedInstanceId(process.instance.instance_id); }}>View events</Button></td>
                   </tr>
                 ))}
@@ -394,7 +398,7 @@ export function ProcessQueryPage() {
         {eventHistory.isPending ? <LoadingRows /> : null}
         {eventHistory.isError ? <ErrorState message={eventHistory.error.message} retry={() => void eventHistory.refetch()} /> : null}
         {eventHistory.isSuccess && eventHistory.data.events.length === 0 ? <EmptyState title="No events available" detail="No authorized events were returned for this process instance." /> : null}
-        {eventHistory.data?.events.length ? <div className="table-scroll"><table><thead><tr><th>Sequence</th><th>Occurred</th><th>Event</th><th>Node</th><th>Actor</th><th>Config</th><th>Policy</th></tr></thead><tbody>{eventHistory.data.events.map((event, index) => <tr key={`${event.instance_id ?? inspectedInstanceId}:${event.sequence ?? index}`}><td>{display(event.sequence)}</td><td>{formatTimestamp(event.occurred_at_epoch_ms)}</td><td>{display(event.event_type)}</td><td>{display(event.node_id)}</td><td>{display(event.actor_id)}</td><td>{display(event.config_version)}</td><td>{display(event.policy_version)}</td></tr>)}</tbody></table></div> : null}
+        {eventHistory.data?.events.length ? <div className="table-scroll"><table><thead><tr><th>Sequence</th><th>Occurred</th><th>Event</th><th>Node</th><th>Actor</th><th>Config</th><th>Policy</th></tr></thead><tbody>{eventHistory.data.events.map((event, index) => { const actor = event.actor_id ? formatActor(event.actor_id) : null; return <tr key={`${event.instance_id ?? inspectedInstanceId}:${event.sequence ?? index}`}><td>{display(event.sequence)}</td><td>{formatTimestamp(event.occurred_at_epoch_ms)}</td><td>{display(event.event_type)}</td><td>{display(event.node_id)}</td><td title={actor?.title}>{actor ? actor.label : display(event.actor_id)}</td><td>{display(event.config_version)}</td><td>{display(event.policy_version)}</td></tr>; })}</tbody></table></div> : null}
         {eventHistory.data ? <footer className="pagination"><span>Event page {eventPageTokens.length}</span><div><IconButton icon={ArrowLeft} label="Previous event page" disabled={eventPageTokens.length === 1 || eventHistory.isFetching} onClick={() => setEventPageTokens((tokens) => tokens.slice(0, -1))} /><IconButton icon={ArrowRight} label="Next event page" disabled={!eventHistory.data.next_page_token || eventHistory.isFetching} onClick={() => { const next = eventHistory.data.next_page_token; if (next) setEventPageTokens((tokens) => [...tokens, next]); }} /></div></footer> : null}
         <p className="query-policy-note">Projection Service reapplies tenant row and field authorization to this event query; masked fields are shown as “Masked”.</p>
       </Dialog>

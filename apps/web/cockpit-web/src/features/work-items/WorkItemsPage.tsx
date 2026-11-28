@@ -22,6 +22,7 @@ import { EmptyState, ErrorState, LoadingRows } from "../../components/Feedback";
 import { IconButton } from "../../components/IconButton";
 import { StatusBadge } from "../../components/StatusBadge";
 import { useRuntimeConfig } from "../../config/ConfigContext";
+import { useDirectoryLabels } from "../../hooks/useDirectoryLabels";
 
 type BatchAction = "complete" | "delegate" | "claim" | "unclaim" | null;
 
@@ -29,6 +30,7 @@ export function WorkItemsPage() {
   const api = useApi();
   const config = useRuntimeConfig();
   const { identity } = useAuth();
+  const { formatActor } = useDirectoryLabels();
   const queryClient = useQueryClient();
   const [pageTokens, setPageTokens] = useState<string[]>([""]);
   const pageToken = pageTokens.at(-1) ?? "";
@@ -318,7 +320,13 @@ export function WorkItemsPage() {
                       <span>{item.task_type}</span>
                       <span className="cell-secondary">{item.node_id}</span>
                     </td>
-                    <td>{item.assignee_id || item.candidate_group || "Unassigned"}</td>
+                    <td>
+                      {item.assignee_id ? (
+                        <span title={formatActor(item.assignee_id).title}>{formatActor(item.assignee_id).label}</span>
+                      ) : (
+                        item.candidate_group || "Unassigned"
+                      )}
+                    </td>
                     <td>{formatDeadline(item.sla_deadline_epoch_ms)}</td>
                     <td><StatusBadge status={item.status} /></td>
                     <td><Button icon={Eye} onClick={() => setDetailId(item.work_item_id)}>View</Button></td>
@@ -441,7 +449,12 @@ export function WorkItemsPage() {
           <article><span>Process instance</span><strong>{detail.data.work_item.instance_id}</strong></article>
           <article><span>Workflow</span><strong>{detail.data.work_item.workflow_type} · v{detail.data.work_item.workflow_version}</strong></article>
           <article><span>Task</span><strong>{detail.data.work_item.task_type}</strong><small>{detail.data.work_item.node_id}</small></article>
-          <article><span>Assignee</span><strong>{detail.data.work_item.assignee_id || "Unassigned"}</strong></article>
+          <article>
+            <span>Assignee</span>
+            <strong title={detail.data.work_item.assignee_id ? formatActor(detail.data.work_item.assignee_id).title : undefined}>
+              {detail.data.work_item.assignee_id ? formatActor(detail.data.work_item.assignee_id).label : "Unassigned"}
+            </strong>
+          </article>
           <article><span>Candidate group</span><strong>{detail.data.work_item.candidate_group || "None"}</strong></article>
           <article><span>Status</span><StatusBadge status={detail.data.work_item.status} /></article>
           <article><span>SLA deadline</span><strong>{formatDeadline(detail.data.work_item.sla_deadline_epoch_ms)}</strong></article>

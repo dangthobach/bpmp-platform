@@ -20,6 +20,7 @@ type Config struct {
 	HumanAddress          string         `json:"human_address"`
 	ProjectionAddress     string         `json:"projection_address"`
 	AuthoringAddress      string         `json:"authoring_address"`
+	GovernanceAddress     string         `json:"governance_address"`
 	ConfigurationURL      string         `json:"configuration_url"`
 	AuthorizationURL      string         `json:"authorization_url"`
 	AuthorizationAudience string         `json:"authorization_audience"`
@@ -66,6 +67,7 @@ type UpstreamTLS struct {
 	MasterDataServerName          string `json:"master_data_server_name"`
 	AuditProjectionServerName     string `json:"audit_projection_server_name"`
 	AuthoringServerName           string `json:"authoring_server_name"`
+	GovernanceServerName          string `json:"governance_server_name"`
 }
 type Identity struct {
 	JWKSPath         string   `json:"jwks_path"`
@@ -270,6 +272,11 @@ func (c Config) Validate() error {
 	if c.AuthoringAddress != "" || c.UpstreamTLS.AuthoringServerName != "" {
 		if c.AuthoringAddress == "" || c.UpstreamTLS.AuthoringServerName == "" {
 			return errors.New("API Gateway Authoring upstream configuration is incomplete")
+		}
+	}
+	if c.GovernanceAddress != "" || c.UpstreamTLS.GovernanceServerName != "" {
+		if c.GovernanceAddress == "" || c.UpstreamTLS.GovernanceServerName == "" {
+			return errors.New("API Gateway Governance upstream configuration is incomplete")
 		}
 	}
 	return nil

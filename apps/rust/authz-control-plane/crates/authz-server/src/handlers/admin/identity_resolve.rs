@@ -21,6 +21,8 @@ pub struct ResolveSubjectRequest {
 #[derive(Debug, Serialize)]
 pub struct TenantAccessProfile {
     pub tenant_id: uuid::Uuid,
+    pub tenant_code: String,
+    pub tenant_name: String,
     pub user_id: uuid::Uuid,
     pub username: String,
     pub active: bool,
@@ -60,7 +62,8 @@ pub async fn resolve_subject(
     }
 
     let rows = sqlx::query(
-        r#"SELECT u.id, u.tenant_id, u.username, u.is_active, u.version,
+        r#"SELECT u.id, u.tenant_id, t.code AS tenant_code, t.name AS tenant_name,
+                  u.username, u.is_active, u.version,
                   u.attributes_version,
                   COALESCE(array_agg(r.code ORDER BY r.code)
                       FILTER (WHERE r.code IS NOT NULL), ARRAY[]::text[]) AS roles
@@ -71,7 +74,7 @@ pub async fn resolve_subject(
            LEFT JOIN role r ON r.id = ur.role_id AND r.tenant_id = u.tenant_id
            WHERE u.idp_issuer = $1 AND u.idp_subject = $2
              AND u.is_active AND NOT u.is_deleted
-           GROUP BY u.id
+           GROUP BY u.id, t.id
            ORDER BY u.tenant_id
            LIMIT 101"#,
     )
@@ -93,6 +96,8 @@ pub async fn resolve_subject(
     for row in rows {
         profiles.push(TenantAccessProfile {
             tenant_id: row.try_get("tenant_id")?,
+            tenant_code: row.try_get("tenant_code")?,
+            tenant_name: row.try_get("tenant_name")?,
             user_id: row.try_get("id")?,
             username: row.try_get("username")?,
             active: row.try_get("is_active")?,

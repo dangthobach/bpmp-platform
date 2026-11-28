@@ -179,6 +179,21 @@ func validNotificationPath(parsed *url.URL) bool {
 func notificationRequiredCapabilities(method, subpath string, query url.Values) ([]string, bool) {
 	isGet := method == http.MethodGet
 	switch {
+	case matchSubpathPrefix(subpath, "/categories"):
+		if isGet {
+			return []string{"notification.category.read", "notification.template.read"}, true
+		}
+		return []string{"notification.category.write", "notification.template.write"}, true
+
+	case matchSubpathPrefix(subpath, "/circuit-breakers"):
+		if isGet {
+			return []string{"notification.provider.read"}, true
+		}
+		if strings.HasSuffix(subpath, "/override") {
+			return []string{"notification.breaker.override"}, true
+		}
+		return nil, false
+
 	case matchSubpathPrefix(subpath, "/inbox"):
 		if isGet {
 			return []string{"notification.inbox.read"}, true

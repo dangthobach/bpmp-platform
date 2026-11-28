@@ -148,7 +148,7 @@ export function CircuitBreakerWorkspace({ platform, onNonClosedCountChange }: Pr
     setErrorBanner(null);
     const res = await platform.callApi<{ provider?: ProviderProfile }>({
       method: "POST",
-      path: `/v1/notifications/providers/${encodeURIComponent(activeIntent.providerId)}/circuit-breaker/override`,
+      path: `/v1/notifications/circuit-breakers/${encodeURIComponent(activeIntent.providerId)}/override`,
       commandId: activeIntent.pair.commandId,
       idempotencyKey: activeIntent.pair.idempotencyKey,
       body: {
@@ -239,7 +239,7 @@ export function CircuitBreakerWorkspace({ platform, onNonClosedCountChange }: Pr
     const pair = createCommandPair("ntf-breaker-sim");
     const res = await platform.callApi({
       method: "POST",
-      path: `/v1/notifications/providers/${encodeURIComponent(prv.provider_id)}/circuit-breaker/simulate-failure`,
+      path: `/v1/notifications/providers/${encodeURIComponent(prv.provider_id)}/simulate-failure`,
       commandId: pair.commandId,
       idempotencyKey: pair.idempotencyKey,
       body: { failure_rate_bps: 8000, duration_ms: 60000, reason: "Non-prod mock failure spike simulation" },

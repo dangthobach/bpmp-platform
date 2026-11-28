@@ -898,6 +898,60 @@ services:
       timeout: 3s
       retries: 30
 
+  authoring-postgres:
+    image: ${POSTGRES_IMAGE:?set POSTGRES_IMAGE}
+    environment:
+      POSTGRES_USER: authoring_user
+      POSTGRES_PASSWORD: authoring_pass
+      POSTGRES_DB: authoring_db
+    networks: [authoring-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U authoring_user -d authoring_db"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  bpmn-compiler:
+    image: bpmp/e2e-bpmn-compiler:local
+    build:
+      context: ../..
+      dockerfile: platform/e2e/Dockerfile.bpmn-compiler
+    environment:
+      BPMP_COMPILER_BIND: "0.0.0.0:7443"
+      BPMP_COMPILER_TLS_CERT: "/runtime/secrets/tls.pem"
+      BPMP_COMPILER_TLS_KEY: "/runtime/secrets/tls-key.pem"
+      BPMP_COMPILER_CLIENT_CA: "/runtime/secrets/ca.pem"
+      BPMP_COMPILER_AUTHORIZED_CLIENT_CERTIFICATE_SHA256: "5172cac76be1a9f4dcaa6d6c5c86a402965382c6bad7390e9b09a3db872c3176"
+      BPMP_COMPILER_WIR_SIGNING_KEY: "/runtime/secrets/wir-private.key"
+      BPMP_COMPILER_ARTIFACT_DIRECTORY: "/tmp/wir-artifacts"
+    volumes:
+      - ./runtime:/runtime:ro
+    networks: [default]
+
+  authoring-service:
+    image: bpmp/e2e-authoring-service:local
+    build:
+      context: ../..
+      dockerfile: platform/e2e/Dockerfile.authoring-service
+    command: ["--config", "/runtime/authoring-service.json"]
+    volumes:
+      - ./runtime:/runtime:ro
+    networks: [default, authoring-data]
+    depends_on:
+      authoring-postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      bpmn-compiler:
+        condition: service_started
+      engine2:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:7502/health/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
 networks:
   default:
     driver: bridge
@@ -912,6 +966,8 @@ networks:
   mdm-data:
     internal: true
   audit-data:
+    internal: true
+  authoring-data:
     internal: true
 
 volumes:

@@ -223,15 +223,21 @@ func run(path string) error {
 		return fmt.Errorf("configure Authz PEP: %w", err)
 	}
 
-	kafkaTLS, err := loadClientTLS(config.Authz.KafkaCA, config.Authz.KafkaClientCertificate, config.Authz.KafkaClientPrivateKey, "")
-	if err != nil {
-		return fmt.Errorf("configure Authz Kafka TLS: %w", err)
-	}
 	instanceID := uuid.NewString()
-	kafkaClient, err := kgo.NewClient(
-		kgo.SeedBrokers(config.Authz.KafkaBrokers...), kgo.ConsumerGroup(config.Authz.ConsumerGroupPrefix+"-"+instanceID),
-		kgo.ConsumeTopics(config.Authz.BundleTopic), kgo.DisableAutoCommit(), kgo.DialTLSConfig(kafkaTLS),
-	)
+	kafkaOpts := []kgo.Opt{
+		kgo.SeedBrokers(config.Authz.KafkaBrokers...),
+		kgo.ConsumerGroup(config.Authz.ConsumerGroupPrefix + "-" + instanceID),
+		kgo.ConsumeTopics(config.Authz.BundleTopic),
+		kgo.DisableAutoCommit(),
+	}
+	if config.Authz.KafkaCA != "" {
+		kafkaTLS, tlsErr := loadClientTLS(config.Authz.KafkaCA, config.Authz.KafkaClientCertificate, config.Authz.KafkaClientPrivateKey, "")
+		if tlsErr != nil {
+			return fmt.Errorf("configure Authz Kafka TLS: %w", tlsErr)
+		}
+		kafkaOpts = append(kafkaOpts, kgo.DialTLSConfig(kafkaTLS))
+	}
+	kafkaClient, err := kgo.NewClient(kafkaOpts...)
 	if err != nil {
 		return fmt.Errorf("configure Authz Kafka client: %w", err)
 	}

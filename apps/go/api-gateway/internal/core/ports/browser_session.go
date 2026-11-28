@@ -11,7 +11,10 @@ var ErrOIDCTransactionNotFound = errors.New("OIDC login transaction not found")
 
 type BrowserSession struct {
 	TenantID           string
+	TenantCode         string
+	TenantName         string
 	ActorID            string
+	ActorUsername      string
 	SignedActorContext []byte
 	CSRFTokenSHA256    []byte
 	ExpiresAt          time.Time

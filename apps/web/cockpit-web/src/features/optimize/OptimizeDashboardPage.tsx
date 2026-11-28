@@ -172,13 +172,13 @@ export function OptimizeDashboardPage() {
 
       <section className="table-surface optimize-export">
         <header className="portal-section-heading"><div><h2>Saved dashboards</h2><p>Save this aggregate view as actor-owned configuration. Opening it reruns aggregates under the current query policy.</p></div></header>
-        <form className="header-actions" onSubmit={(event) => { event.preventDefault(); if (dashboardName.trim()) saveDashboard.mutate(); }}>
+        <form className="optimize-dashboard-bar" onSubmit={(event) => { event.preventDefault(); if (dashboardName.trim()) saveDashboard.mutate(); }}>
           <label className="optimize-export__scope">Dashboard name<input value={dashboardName} maxLength={256} onChange={(event) => setDashboardName(event.target.value)} placeholder="e.g. Monthly operations" /></label>
-          <Button icon={BookmarkPlus} type="submit" disabled={!dashboardName.trim() || saveDashboard.isPending}>{saveDashboard.isPending ? "Saving…" : loadedDashboard ? "Update dashboard" : "Save dashboard"}</Button>
+          <Button variant="primary" icon={BookmarkPlus} type="submit" disabled={!dashboardName.trim() || saveDashboard.isPending}>{saveDashboard.isPending ? "Saving…" : loadedDashboard ? "Update dashboard" : "Save dashboard"}</Button>
         </form>
-        {saveDashboard.isError ? <ErrorState message={saveDashboard.error.message} retry={() => saveDashboard.mutate()} /> : null}
+        {saveDashboard.isError ? <div className="task-management-error"><ErrorState message={saveDashboard.error.message} retry={() => saveDashboard.mutate()} /></div> : null}
         {dashboards.isPending ? <LoadingRows /> : null}
-        {dashboards.isError ? <ErrorState message={dashboards.error.message} retry={() => void dashboards.refetch()} /> : null}
+        {dashboards.isError ? <div className="task-management-error"><ErrorState message={dashboards.error.message.toLowerCase().includes("forbidden") ? "Access denied: your account does not have saved-dashboard read permission under the current Authz policy." : dashboards.error.message} retry={() => void dashboards.refetch()} /></div> : null}
         {dashboards.isSuccess && dashboards.data.dashboards.length === 0 ? <EmptyState title="No saved dashboards" detail="Save the current aggregate view to add a personal dashboard." /> : null}
         {dashboards.data?.dashboards.length ? <div className="table-scroll"><table><thead><tr><th>Name</th><th>Updated</th><th>Version</th><th>Actions</th></tr></thead><tbody>{dashboards.data.dashboards.map((dashboard) => { const settings = dashboardSettings(dashboard.config_json); return <tr key={dashboard.id}><td>{dashboard.name}</td><td>{new Date(dashboard.updated_at_epoch_ms).toLocaleString()}</td><td>{dashboard.version}</td><td><div className="header-actions"><Button icon={Workflow} onClick={() => { if (!settings) return; setLoadedDashboard(dashboard); setDashboardName(dashboard.name); setTimeRange(settings.timeRange); setGroupBy(settings.groupBy); }} disabled={!settings}>Open</Button><Button icon={Trash2} disabled={deleteDashboard.isPending} onClick={() => deleteDashboard.mutate(dashboard)} aria-label={`Delete ${dashboard.name}`}>Delete</Button></div></td></tr>; })}</tbody></table></div> : null}
         {dashboards.data ? <footer className="pagination"><span>Dashboard page {dashboardPageTokens.length}</span><div><Button icon={ArrowLeft} disabled={dashboardPageTokens.length === 1 || dashboards.isFetching} onClick={() => setDashboardPageTokens((tokens) => tokens.slice(0, -1))}>Previous</Button><Button icon={ArrowRight} disabled={!dashboards.data.next_page_token || dashboards.isFetching} onClick={() => { const next = dashboards.data.next_page_token; if (next) setDashboardPageTokens((tokens) => [...tokens, next]); }}>Next</Button></div></footer> : null}
@@ -186,7 +186,22 @@ export function OptimizeDashboardPage() {
       </section>
 
       {capabilities.isPending ? <LoadingRows /> : null}
-      {queryError ? <ErrorState message={queryError instanceof Error ? queryError.message : "Could not load authorized process aggregates"} retry={refresh} /> : null}
+      {queryError ? (
+        <section className="table-surface">
+          <div className="task-management-error">
+            <ErrorState
+              message={
+                queryError instanceof Error && queryError.message.toLowerCase().includes("forbidden")
+                  ? "Access denied: your account does not have Projection query/aggregate permission. Grant process query capabilities in Access."
+                  : queryError instanceof Error
+                    ? queryError.message
+                    : "Could not load authorized process aggregates"
+              }
+              retry={refresh}
+            />
+          </div>
+        </section>
+      ) : null}
       {capabilities.data && (!activeAvailable || !completedAvailable) ? <div className="inline-notice" role="status">Some aggregate scopes are hidden by tenant query policy. Only authorized scopes are shown.</div> : null}
       {capabilities.data && !activeAvailable && !completedAvailable ? <div className="inline-notice" role="status">This tenant's query policy does not expose active or completed aggregate scopes.</div> : null}
       {capabilities.data && !canGroup ? <div className="inline-notice" role="status">This tenant's query policy does not expose any groupable process fields.</div> : null}

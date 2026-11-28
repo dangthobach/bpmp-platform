@@ -6,11 +6,13 @@ import { useAuth } from "../../auth/AuthContext";
 import { Button } from "../../components/Button";
 import { EmptyState, ErrorState, LoadingRows } from "../../components/Feedback";
 import { useRuntimeConfig } from "../../config/ConfigContext";
+import { useDirectoryLabels } from "../../hooks/useDirectoryLabels";
 import { AppLink } from "../../routing/router";
 
 export function IdentityDirectoryPage() {
   const api = useApi();
   const { identity } = useAuth();
+  const { currentTenant } = useDirectoryLabels();
   const config = useRuntimeConfig();
   const [userPageTokens, setUserPageTokens] = useState<string[]>([""]);
   const afterUserId = userPageTokens.at(-1) ?? "";
@@ -47,7 +49,7 @@ export function IdentityDirectoryPage() {
       <section className="portal-summary" aria-label="Identity summary">
         <article className="portal-summary__card"><span className="portal-summary__icon"><Building2 size={18} /></span><div><span>Organizations on this page</span><strong>{organizations.data?.length ?? (organizations.isPending ? "—" : 0)}</strong></div></article>
         <article className="portal-summary__card"><span className="portal-summary__icon"><Users size={18} /></span><div><span>Users on this page</span><strong>{users.data?.users.length ?? (users.isPending ? "—" : 0)}</strong></div></article>
-        <article className="portal-summary__card"><span className="portal-summary__icon"><KeyRound size={18} /></span><div><span>Tenant</span><strong className="portal-summary__tenant">{identity?.tenantId ?? "—"}</strong></div></article>
+        <article className="portal-summary__card" title={currentTenant.title || currentTenant.label}><span className="portal-summary__icon"><KeyRound size={18} /></span><div><span>Tenant</span><strong className="portal-summary__tenant">{currentTenant.label}</strong></div></article>
       </section>
       <div className="identity-directory-grid">
         <section className="table-surface">

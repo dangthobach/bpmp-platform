@@ -11,8 +11,11 @@ on:
       - "apps/rust/bpmp-engine-server/**"
       - "contracts/proto/**"
       - "db/human-runtime/**"
+      - "crates/bpmp-adapter-identity-jwt/**"
+      - "crates/bpmp-adapter-policy-bundle/**"
       - "crates/bpmp-adapter-rocksdb/**"
       - "crates/bpmp-authz-contracts/**"
+      - "crates/bpmp-authz-engine/**"
       - "crates/bpmp-contracts/**"
       - "crates/bpmp-domain-core/**"
       - "crates/bpmp-payload-crypto/**"
@@ -31,8 +34,11 @@ on:
       - "apps/rust/bpmp-engine-server/**"
       - "contracts/proto/**"
       - "db/human-runtime/**"
+      - "crates/bpmp-adapter-identity-jwt/**"
+      - "crates/bpmp-adapter-policy-bundle/**"
       - "crates/bpmp-adapter-rocksdb/**"
       - "crates/bpmp-authz-contracts/**"
+      - "crates/bpmp-authz-engine/**"
       - "crates/bpmp-contracts/**"
       - "crates/bpmp-domain-core/**"
       - "crates/bpmp-payload-crypto/**"
@@ -68,10 +74,10 @@ jobs:
           key: rust-linux-authoritative-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Check compiler and authoritative engine server
         run: cargo check -p bpmn-compiler -p bpmp-engine-server -p bpmp-adapter-rocksdb
-      - name: Lint compiler, persistence, and Raft state machine
-        run: cargo clippy --locked --no-deps -p bpmn-compiler -p bpmp-adapter-rocksdb -p bpmp-raft-state-machine --all-targets -- -D warnings
-      - name: Test authoritative RocksDB and remote worker runtime
-        run: cargo test --locked -p bpmn-compiler -p bpmp-adapter-rocksdb -p bpmp-raft-state-machine -p bpmp-engine-server
+      - name: Lint compiler, persistence, authz, and Raft state machine
+        run: cargo clippy --locked --no-deps -p bpmn-compiler -p bpmp-adapter-rocksdb -p bpmp-raft-state-machine -p bpmp-authz-contracts -p bpmp-authz-engine -p bpmp-adapter-policy-bundle -p bpmp-adapter-identity-jwt --all-targets -- -D warnings
+      - name: Test authoritative RocksDB, authz crates, and remote worker runtime
+        run: cargo test --locked -p bpmn-compiler -p bpmp-adapter-rocksdb -p bpmp-raft-state-machine -p bpmp-engine-server -p bpmp-authz-contracts -p bpmp-authz-engine -p bpmp-adapter-policy-bundle -p bpmp-adapter-identity-jwt
       - name: Test broker E2E fixture generation
         run: cargo test --locked -p bpmp-e2e-fixtures
       - name: Verify atomic storage failure on a full filesystem

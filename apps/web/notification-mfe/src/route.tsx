@@ -16,6 +16,8 @@ import { MetricsDashboardWorkspace } from "./components/MetricsDashboardWorkspac
 import { AuditLogsWorkspace } from "./components/AuditLogsWorkspace";
 import { CircuitBreakerWorkspace } from "./components/CircuitBreakerWorkspace";
 import { SendNotificationWorkspace } from "./components/SendNotificationWorkspace";
+import { InboxPreferencesWorkspace } from "./components/InboxPreferencesWorkspace";
+import { TriggerRulesCategoriesWorkspace } from "./components/TriggerRulesCategoriesWorkspace";
 
 export type { NotificationSection };
 
@@ -50,7 +52,11 @@ const NAV_GROUPS: NavGroupDef[] = [
   },
   {
     group: "Operations",
-    items: [{ id: "send-notification", label: "Send Notification" }],
+    items: [
+      { id: "send-notification", label: "Send Notification" },
+      { id: "trigger-rules", label: "Trigger Rules & Categories" },
+      { id: "inbox-preferences", label: "My Inbox & Preferences" },
+    ],
   },
 ];
 
@@ -182,6 +188,8 @@ export function NotificationWorkspace({ platform }: RemoteRouteProps): ReactNode
               initialChannel={sendPrefill.channel}
             />
           )}
+          {activeSection === "trigger-rules" && <TriggerRulesCategoriesWorkspace platform={platform} />}
+          {activeSection === "inbox-preferences" && <InboxPreferencesWorkspace platform={platform} />}
         </Box>
       </Stack>
     </Page>

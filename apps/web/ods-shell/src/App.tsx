@@ -16,7 +16,17 @@ type CatalogState =
   | { status: "loading" }
   | { status: "ready"; catalog: RemoteCatalog }
   | { status: "failed"; error: Error };
-type AuthState = { status: "checking" } | { status: "authenticated" } | { status: "failed"; error: Error };
+type SessionSummary = {
+  tenantId: string;
+  tenantCode?: string;
+  tenantName?: string;
+  actorId: string;
+  actorUsername?: string;
+};
+type AuthState =
+  | { status: "checking" }
+  | { status: "authenticated"; session: SessionSummary | null }
+  | { status: "failed"; error: Error };
 
 export function App(): ReactNode {
   const [attempt, setAttempt] = useState(0);
@@ -42,14 +52,35 @@ export function App(): ReactNode {
   useEffect(() => {
     let active = true;
     void fetch("/auth/session", { credentials: "include", cache: "no-store", headers: { Accept: "application/json" } })
-      .then((response) => {
+      .then(async (response) => {
         if (response.status === 401) {
           const returnTo = encodeURIComponent(window.location.href);
           window.location.assign(`/auth/oidc/login?return_to=${returnTo}`);
           return;
         }
         if (!response.ok) throw new Error(`Session lookup failed (${response.status})`);
-        if (active) setAuth({ status: "authenticated" });
+        let session: SessionSummary | null = null;
+        try {
+          const payload = await response.json() as {
+            tenant_id?: unknown;
+            tenant_code?: unknown;
+            tenant_name?: unknown;
+            actor_id?: unknown;
+            actor_username?: unknown;
+          };
+          if (typeof payload.tenant_id === "string" && typeof payload.actor_id === "string") {
+            session = {
+              tenantId: payload.tenant_id,
+              ...(typeof payload.tenant_code === "string" && payload.tenant_code ? { tenantCode: payload.tenant_code } : {}),
+              ...(typeof payload.tenant_name === "string" && payload.tenant_name ? { tenantName: payload.tenant_name } : {}),
+              actorId: payload.actor_id,
+              ...(typeof payload.actor_username === "string" && payload.actor_username ? { actorUsername: payload.actor_username } : {}),
+            };
+          }
+        } catch {
+          session = null;
+        }
+        if (active) setAuth({ status: "authenticated", session });
       })
       .catch((error: unknown) => {
         if (active) setAuth({ status: "failed", error: error instanceof Error ? error : new Error("Session lookup failed") });
@@ -115,6 +146,15 @@ export function App(): ReactNode {
   const localCasePreview = state.status === "ready" && state.catalog.remotes.some((remote) => remote.name === "case-mfe");
   const notificationRemote = availableRemotes.find((remote) => remote.name === "notification-mfe");
   const activeTitle = selectedRemoteName === undefined ? "Workspace" : formatRemoteName(selectedRemoteName);
+  const session = auth.status === "authenticated" ? auth.session : null;
+  const tenantLabel = session
+    ? (session.tenantName && session.tenantCode
+      ? `${session.tenantName} (${session.tenantCode})`
+      : (session.tenantName ?? session.tenantCode ?? `${session.tenantId.slice(0, 8)}…${session.tenantId.slice(-4)}`))
+    : undefined;
+  const actorLabel = session
+    ? (session.actorUsername ?? `${session.actorId.slice(0, 8)}…${session.actorId.slice(-4)}`)
+    : undefined;
   return <OdsThemeProvider><Box sx={{ display: "flex", minHeight: "100vh", bgcolor: "#f5f7f5" }}>
     <WorkspaceSidebar
       remotes={availableRemotes}
@@ -131,6 +171,10 @@ export function App(): ReactNode {
         canSearchModules={availableRemotes.length > 1}
         moduleSearch={moduleSearch}
         loading={state.status === "loading"}
+        tenantLabel={tenantLabel}
+        tenantTitle={session ? `${tenantLabel} · ${session.tenantId}` : undefined}
+        actorLabel={actorLabel}
+        actorTitle={session ? `${actorLabel} · ${session.actorId}` : undefined}
         onModuleSearch={setModuleSearch}
         onRefresh={() => setAttempt((value) => value + 1)}
         onOpenNotifications={notificationRemote ? () => {

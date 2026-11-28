@@ -33,6 +33,7 @@ import (
 	authoringv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authoring/v1"
 	configurationv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/configuration/v1"
 	enginev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/engine/v1"
+	governancev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/governance/v1"
 	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	projectionv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/projection/v1"
 	platformhealth "github.com/dangthobach/bpmp-platform/go/platform/health"
@@ -109,6 +110,14 @@ func run(path string) error {
 			return fmt.Errorf("connect Authoring service: %w", err)
 		}
 		defer authoringConn.Close()
+	}
+	var governanceConn *grpc.ClientConn
+	if value.GovernanceAddress != "" {
+		governanceConn, err = grpc.NewClient(value.GovernanceAddress, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS13, ServerName: value.UpstreamTLS.GovernanceServerName, RootCAs: roots, Certificates: []tls.Certificate{clientCertificate}})), grpc.WithUnaryInterceptor(requestmeta.UnaryClientInterceptor()), grpc.WithStreamInterceptor(requestmeta.StreamClientInterceptor()), grpc.WithStatsHandler(platformtelemetry.GRPCClientStatsHandler()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(value.GRPC.MaxReceiveBytes), grpc.MaxCallSendMsgSize(value.GRPC.MaxSendBytes)))
+		if err != nil {
+			return fmt.Errorf("connect Governance service: %w", err)
+		}
+		defer governanceConn.Close()
 	}
 	configurationConn, err := grpc.NewClient(
 		value.RuntimeConfig.ResolverAddress,
@@ -208,6 +217,9 @@ func run(path string) error {
 	var sessionStore *redissession.Store
 	if authoringConn != nil {
 		handlerOptions = append(handlerOptions, gateway.WithAuthoring(authoringv1.NewAuthoringServiceClient(authoringConn)))
+	}
+	if governanceConn != nil {
+		handlerOptions = append(handlerOptions, gateway.WithGovernanceApproval(governancev1.NewGovernanceApprovalServiceClient(governanceConn)))
 	}
 	if value.BrowserSession.Enabled {
 		var sessionErr error

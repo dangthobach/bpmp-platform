@@ -9,7 +9,10 @@ import {
 
 export interface SessionIdentity {
   tenantId: string;
+  tenantCode?: string;
+  tenantName?: string;
   actorId: string;
+  actorUsername?: string;
 }
 
 interface AuthContextValue {
@@ -40,11 +43,23 @@ export function AuthProvider({ children }: PropsWithChildren) {
       .then(async (response) => {
         if (response.status === 401) return null;
         if (!response.ok) throw new Error(`Session lookup failed (${response.status})`);
-        const value = await response.json() as { tenant_id?: unknown; actor_id?: unknown };
+        const value = await response.json() as {
+          tenant_id?: unknown;
+          tenant_code?: unknown;
+          tenant_name?: unknown;
+          actor_id?: unknown;
+          actor_username?: unknown;
+        };
         if (typeof value.tenant_id !== "string" || typeof value.actor_id !== "string") {
           throw new Error("Gateway returned an invalid browser session");
         }
-        return { tenantId: value.tenant_id, actorId: value.actor_id };
+        return {
+          tenantId: value.tenant_id,
+          ...(typeof value.tenant_code === "string" && value.tenant_code ? { tenantCode: value.tenant_code } : {}),
+          ...(typeof value.tenant_name === "string" && value.tenant_name ? { tenantName: value.tenant_name } : {}),
+          actorId: value.actor_id,
+          ...(typeof value.actor_username === "string" && value.actor_username ? { actorUsername: value.actor_username } : {}),
+        };
       })
       .then((session) => { if (active) setIdentity(session); })
       .catch((error: unknown) => {
