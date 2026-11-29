@@ -4,7 +4,7 @@ import type { PlatformServices } from "@ods/mfe-contract";
 import { Button, Paper, Stack, Typography } from "@ods/shared-ui";
 import { commandKey, isRecord, rows, send } from "./api";
 
-const owners = ["ENGINE", "API_GATEWAY", "HUMAN_RUNTIME", "PROJECTION", "GOVERNANCE", "CONFIGURATION_SERVICE", "COCKPIT_GATEWAY", "AUTHZ_CONTROL_PLANE"] as const;
+const owners = ["ENGINE", "API_GATEWAY", "HUMAN_RUNTIME", "PROJECTION", "GOVERNANCE", "CONFIGURATION_SERVICE", "COCKPIT_GATEWAY", "AUTHZ_CONTROL_PLANE", "NOTIFICATION"] as const;
 const scopeTypes = ["PLATFORM", "ENVIRONMENT", "TENANT", "WORKFLOW_TYPE", "WORKFLOW_VERSION", "APPROVED_INSTANCE_OVERRIDE"] as const;
 type ConfigInput = { name: string; owner: string; scopeType: string; scopeReference: string; schemaVersion: string; policyVersion: string; reason: string; values: string };
 const initial: ConfigInput = { name: "", owner: "ENGINE", scopeType: "TENANT", scopeReference: "", schemaVersion: "1", policyVersion: "", reason: "", values: "{}" };
@@ -14,10 +14,18 @@ export function ConfigurationWorkspace({ platform }: { platform: PlatformService
   const [versionId, setVersionId] = useState("");
   const [fromVersion, setFromVersion] = useState("");
   const [toVersion, setToVersion] = useState("");
-  const [form, setForm] = useState<ConfigInput>(initial);
+  const [form, setForm] = useState<ConfigInput>(() => ({
+    ...initial,
+    scopeReference: platform.session?.tenantId ?? "",
+  }));
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [formDirty, setFormDirty] = useState(false);
+  useEffect(() => {
+    if (!profileId && !formDirty && form.scopeType === "TENANT" && !form.scopeReference && platform.session?.tenantId) {
+      setForm((current) => ({ ...current, scopeReference: platform.session?.tenantId ?? "" }));
+    }
+  }, [profileId, formDirty, form.scopeType, form.scopeReference, platform.session?.tenantId]);
   const retries = useRef(new Map<string, { fingerprint: string; key: string }>());
   const profiles = useSWR(["studio-config-profiles"], async () => send(platform.callApi, "GET", "/v1/configuration/profiles?page_size=50"));
   const detail = useSWR(profileId ? ["studio-config-profile", profileId] : null, async () => send(platform.callApi, "GET", `/v1/configuration/profiles/${encodeURIComponent(profileId)}`));

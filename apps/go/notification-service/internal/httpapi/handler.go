@@ -63,6 +63,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/notifications/templates/{templateID}/restore", h.restoreTemplate)
 	mux.HandleFunc("GET /v1/notifications/templates/{templateID}/versions", h.listTemplateVersions)
 	mux.HandleFunc("POST /v1/notifications/templates/{templateID}/versions", h.saveTemplateVersionDraft)
+	mux.HandleFunc("POST /v1/notifications/templates/{templateID}/versions/draft", h.saveTemplateVersionDraft)
 	mux.HandleFunc("GET /v1/notifications/templates/{templateID}/versions/{versionID}", h.getTemplateVersion)
 	mux.HandleFunc("PUT /v1/notifications/templates/{templateID}/versions/{versionID}", h.saveTemplateVersionDraft)
 	mux.HandleFunc("POST /v1/notifications/templates/{templateID}/versions/{versionID}/publish", h.publishTemplateVersion)
@@ -97,6 +98,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/notifications/deliveries", h.queryDeliveries)
 	mux.HandleFunc("GET /v1/notifications/deliveries/{deliveryID}", h.getDelivery)
 	mux.HandleFunc("POST /v1/notifications/deliveries/{deliveryID}/resend", h.resendDelivery)
+	mux.HandleFunc("POST /v1/notifications/metrics/query", h.queryMetrics)
 	mux.HandleFunc("GET /v1/notifications/audit", h.listAudit)
 
 	// In-App Inbox & Preferences
@@ -996,6 +998,19 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	default:
 		writeProblem(w, http.StatusServiceUnavailable, "notification_unavailable")
 	}
+}
+
+func (h *Handler) queryMetrics(w http.ResponseWriter, r *http.Request) {
+	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.delivery.read")
+	if !ok {
+		return
+	}
+	summary, err := h.service.QueryMetrics(r.Context(), id.TenantID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func nonNilSlice[T any](in []T) []T {

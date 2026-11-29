@@ -13,6 +13,8 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
   const retries = useRef(new Map<string, { fingerprint: string; key: string }>());
   const [policy, setPolicy] = useState({ policy_ref: "", workflow_type: "", workflow_version: "", node_id: "", assignee_id: "", candidate_group: "", sla_duration_ms: 0, escalation_policy_ref: "", config_version: "", expected_version: 0 });
   const [profile, setProfile] = useState({ username: "", issuer: "", subject: "" });
+  const [roleBindUserId, setRoleBindUserId] = useState("");
+  const [roleBindRoleId, setRoleBindRoleId] = useState("");
   const versions = useSWR(["studio-access-versions"], async () => send(platform.callApi, "GET", "/v1/access/catalog/versions"));
   const entries = useSWR(["studio-access-entries"], async () => send(platform.callApi, "GET", "/v1/access/catalog/entries"));
   const audit = useSWR(["studio-access-audit"], async () => send(platform.callApi, "GET", "/v1/access/catalog/audit?limit=100"));
@@ -20,10 +22,11 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
   const users = useSWR(["studio-access-users"], async () => send(platform.callApi, "GET", "/v1/access/users?limit=50"));
   const queues = useSWR(["studio-access-queues"], async () => send(platform.callApi, "GET", "/v1/access/queues"));
   const policies = useSWR(["studio-assignment-policies"], async () => send(platform.callApi, "GET", "/v1/assignment-policies?page_size=50"));
+  const processModels = useSWR(["studio-access-processes"], async () => send(platform.callApi, "GET", "/v1/authoring/process-models"));
   const selected = versions.data?.ok ? rows(versions.data.data).find((v) => v.id === selectedId) : undefined;
   const auditRows = audit.data?.ok ? rows(audit.data.data) : [];
   const entryRows = entries.data?.ok ? rows(entries.data.data) : [];
-  async function mutate(method: "POST" | "PUT", path: string, body: unknown, label: string): Promise<void> {
+  async function mutate(method: "POST" | "PUT" | "DELETE", path: string, body: unknown, label: string): Promise<void> {
     setFailure(""); setNotice("");
     const fingerprint = JSON.stringify({ method, path, body });
     const previous = retries.current.get(path);
@@ -66,6 +69,14 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
     }, "Tenant access profile provisioned");
     await users.mutate();
   }
+  async function bindRole(action: "assign" | "revoke"): Promise<void> {
+    if (!roleBindUserId || !roleBindRoleId) {
+      setFailure("Select both a user and a role."); return;
+    }
+    const path = `/v1/access/users/${encodeURIComponent(roleBindUserId)}/roles/${encodeURIComponent(roleBindRoleId)}`;
+    await mutate(action === "assign" ? "POST" : "DELETE", path, action === "assign" ? {} : undefined, action === "assign" ? "Role assigned" : "Role revoked");
+    await users.mutate();
+  }
   function editPolicy(item: Record<string, unknown>): void {
     setPolicy({
       policy_ref: String(item.policy_ref ?? ""), workflow_type: String(item.workflow_type ?? ""), workflow_version: String(item.workflow_version ?? ""), node_id: String(item.node_id ?? ""),
@@ -96,6 +107,27 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
           <Button type="button" disabled={!profile.username.trim() || !profile.issuer.trim() || !profile.subject.trim()} onClick={() => void provisionProfile()}>Provision profile</Button>
         </Stack>
       </section>
+      <section aria-label="User role assignment" style={{ marginTop: 12 }}>
+        <Typography variant="h3">Assign / revoke role</Typography>
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", my: 1 }}>
+          <select aria-label="Select user for role assignment" value={roleBindUserId} onChange={(e) => setRoleBindUserId(e.target.value)}>
+            <option value="">Select user</option>
+            {(users.data?.ok ? rows(users.data.data, "users", "items") : []).map((u) => {
+              const id = String(u.id ?? u.user_id ?? "");
+              return <option key={id} value={id}>{String(u.username ?? id)} ({id})</option>;
+            })}
+          </select>
+          <select aria-label="Select role for assignment" value={roleBindRoleId} onChange={(e) => setRoleBindRoleId(e.target.value)}>
+            <option value="">Select role</option>
+            {(roles.data?.ok ? rows(roles.data.data, "roles", "items") : []).map((r) => {
+              const id = String(r.id ?? r.role_id ?? r.code ?? "");
+              return <option key={id} value={id}>{String(r.name ?? r.code ?? id)}</option>;
+            })}
+          </select>
+          <Button type="button" disabled={!roleBindUserId || !roleBindRoleId} onClick={() => void bindRole("assign")}>Assign role</Button>
+          <Button type="button" disabled={!roleBindUserId || !roleBindRoleId} onClick={() => void bindRole("revoke")}>Revoke role</Button>
+        </Stack>
+      </section>
       {roles.data?.ok ? <pre>{JSON.stringify(roles.data.data, null, 2)}</pre> : roles.data ? <p role="alert">Role catalog unavailable: {roles.data.problem.code}</p> : <p>Loading roles…</p>}
       {users.data?.ok ? <pre>{JSON.stringify(users.data.data, null, 2)}</pre> : users.data ? <p role="alert">User directory unavailable: {users.data.problem.code}</p> : <p>Loading users…</p>}
     </details>
@@ -105,9 +137,23 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
       <ul>{(policies.data?.ok ? rows(policies.data.data, "policies") : []).map((item, index) => <li key={String(item.policy_ref ?? index)}><Button type="button" onClick={() => editPolicy(item)}>{String(item.policy_ref)} · v{String(item.version)}</Button></li>)}</ul>
       <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
         <input aria-label="Policy reference" value={policy.policy_ref} disabled={policy.expected_version > 0} onChange={(e) => setPolicy({ ...policy, policy_ref: e.target.value })} />
+        <select aria-label="Workflow type selector" value={policy.workflow_type} disabled={policy.expected_version > 0} onChange={(e) => setPolicy({ ...policy, workflow_type: e.target.value })}>
+          <option value="">Select process model</option>
+          {(processModels.data?.ok ? rows(processModels.data.data, "process_models", "models", "items") : []).map((p) => {
+            const key = String(p.process_key ?? p.key ?? p.name ?? p.id ?? "");
+            return <option key={key} value={key}>{String(p.name ?? key)} ({key})</option>;
+          })}
+        </select>
         <input aria-label="Workflow type" value={policy.workflow_type} disabled={policy.expected_version > 0} onChange={(e) => setPolicy({ ...policy, workflow_type: e.target.value })} />
         <input aria-label="Workflow version" value={policy.workflow_version} disabled={policy.expected_version > 0} onChange={(e) => setPolicy({ ...policy, workflow_version: e.target.value })} />
         <input aria-label="Workflow node" value={policy.node_id} disabled={policy.expected_version > 0} onChange={(e) => setPolicy({ ...policy, node_id: e.target.value })} />
+        <select aria-label="Assignee selector" value={policy.assignee_id} onChange={(e) => setPolicy({ ...policy, assignee_id: e.target.value, candidate_group: e.target.value ? "" : policy.candidate_group })}>
+          <option value="">No direct assignee</option>
+          {(users.data?.ok ? rows(users.data.data, "users", "items") : []).map((u) => {
+            const id = String(u.id ?? u.user_id ?? "");
+            return <option key={id} value={id}>{String(u.username ?? id)}</option>;
+          })}
+        </select>
         <input aria-label="Assignee ID" value={policy.assignee_id} onChange={(e) => setPolicy({ ...policy, assignee_id: e.target.value, candidate_group: e.target.value ? "" : policy.candidate_group })} />
         <select aria-label="Candidate group" value={policy.candidate_group} onChange={(e) => setPolicy({ ...policy, candidate_group: e.target.value, assignee_id: e.target.value ? "" : policy.assignee_id })}><option value="">No candidate group</option>{(queues.data?.ok ? rows(queues.data.data, "groups") : []).map((g) => <option key={String(g.group_id)} value={String(g.group_id)}>{String(g.group_id)}</option>)}</select>
         <input aria-label="Policy SLA milliseconds" type="number" min="0" value={policy.sla_duration_ms} onChange={(e) => setPolicy({ ...policy, sla_duration_ms: Number(e.target.value) })} />

@@ -14,6 +14,7 @@ interface Props {
   onModuleSearch(value: string): void;
   onRefresh(): void;
   onOpenNotifications?: (() => void) | undefined;
+  onLogout?: (() => void) | undefined;
 }
 
 export function WorkspaceNavbar({
@@ -29,6 +30,7 @@ export function WorkspaceNavbar({
   onModuleSearch,
   onRefresh,
   onOpenNotifications,
+  onLogout,
 }: Props): ReactNode {
   return <Box component="header" role="region" aria-label="Workspace toolbar" sx={{ minHeight: 58, px: { xs: 2, md: 3 }, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2, bgcolor: "rgba(255,255,255,.94)", borderBottom: "1px solid #e2e7e3", position: "sticky", top: 0, zIndex: 5, backdropFilter: "blur(12px)" }}>
     <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
@@ -47,6 +49,11 @@ export function WorkspaceNavbar({
         </Button>
       )}
       <Button type="button" variant="outlined" size="small" onClick={onRefresh} disabled={loading} title="Reload the signed module catalog">Refresh</Button>
+      {onLogout && (
+        <Button type="button" variant="outlined" color="inherit" size="small" onClick={onLogout} title="Sign out of current session">
+          Sign out
+        </Button>
+      )}
     </Stack>
   </Box>;
 }

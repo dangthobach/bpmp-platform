@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, StatusPanel, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
 
 interface EndpointRecord {
   id: string;
@@ -29,6 +29,10 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [epName, setEpName] = useState("");
+  const [epSystemType, setEpSystemType] = useState<"T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK">("WEBHOOK");
+  const [epBaseUrl, setEpBaseUrl] = useState("https://esb.bank.example/api");
+  const [epSecretRef, setEpSecretRef] = useState("vault://secrets/integration/default");
 
   const refresh = useCallback(async () => {
     const [epRes, delRes] = await Promise.all([
@@ -52,6 +56,33 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
     void refresh();
   }, [refresh]);
 
+  const handleCreateEndpoint = async () => {
+    if (!epName.trim() || !epBaseUrl.trim() || !epSecretRef.trim()) return;
+    setError("");
+    setNotice("");
+    const res = await platform.callApi<EndpointRecord>({
+      method: "POST",
+      path: "/v1/admin/endpoints",
+      idempotencyKey: crypto.randomUUID(),
+      body: {
+        name: epName.trim(),
+        system_type: epSystemType,
+        base_url: epBaseUrl.trim(),
+        secret_ref: epSecretRef.trim(),
+        auth_mode: "MTLS",
+        timeout_ms: 5000,
+        max_attempts: 3,
+      },
+    });
+    if (!res.ok) {
+      setError(res.problem.detail || res.problem.title);
+      return;
+    }
+    setEpName("");
+    setNotice(`Registered external endpoint "${epName.trim()}".`);
+    await refresh();
+  };
+
   const handleRetry = async (del: DeliveryRecord) => {
     const res = await platform.callApi<{ delivery: DeliveryRecord }>({
       method: "POST",
@@ -67,6 +98,21 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
     await refresh();
   };
 
+  const handleCompensate = async (del: DeliveryRecord) => {
+    const res = await platform.callApi<DeliveryRecord>({
+      method: "POST",
+      path: `/v1/admin/integration/deliveries/${encodeURIComponent(del.id)}/compensate`,
+      idempotencyKey: `comp-${del.id}-v${del.version}`,
+      body: { expected_version: del.version, reason: "Operator manual compensation" },
+    });
+    if (!res.ok) {
+      setError(res.problem.detail || res.problem.title);
+      return;
+    }
+    setNotice(`Delivery ${del.id} marked COMPENSATED.`);
+    await refresh();
+  };
+
   return (
     <Page title="Integration Hub & Operations">
       <Stack spacing={2.5}>
@@ -75,6 +121,19 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
         <Paper variant="outlined" sx={{ p: 2.5 }}>
           <Typography variant="h6" sx={{ mb: 1.5 }}>Registered External Endpoints ({endpoints.length})</Typography>
+          <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mb: 2 }}>
+            <TextField size="small" label="Endpoint Name" value={epName} onChange={(e) => setEpName(e.target.value)} />
+            <select aria-label="System Type" value={epSystemType} onChange={(e) => setEpSystemType(e.target.value as "T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK")}>
+              <option value="T24_ESB">T24_ESB</option>
+              <option value="AML">AML</option>
+              <option value="RPA">RPA</option>
+              <option value="IDP_OCR">IDP_OCR</option>
+              <option value="WEBHOOK">WEBHOOK</option>
+            </select>
+            <TextField size="small" label="Base URL" value={epBaseUrl} onChange={(e) => setEpBaseUrl(e.target.value)} />
+            <TextField size="small" label="Secret Ref (vault://)" value={epSecretRef} onChange={(e) => setEpSecretRef(e.target.value)} />
+            <Button variant="contained" disabled={!epName.trim()} onClick={() => void handleCreateEndpoint()}>Add Endpoint</Button>
+          </Stack>
           <Stack spacing={1}>
             {endpoints.length === 0 ? (
               <Typography color="text.secondary">No external endpoints configured.</Typography>
@@ -112,6 +171,14 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
                     onClick={() => void handleRetry(del)}
                   >
                     Retry
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    disabled={del.status === "SUCCEEDED" || del.status === "COMPENSATED"}
+                    onClick={() => void handleCompensate(del)}
+                  >
+                    Compensate
                   </Button>
                 </Stack>
               </Box>

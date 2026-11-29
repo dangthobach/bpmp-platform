@@ -13,9 +13,14 @@ import (
 )
 
 // LoadActorVerifier loads an Ed25519 actor-context verifier when keyPath is set.
-// Returns (nil, nil) if keyPath is empty (explicit local dev mode without signed proofs).
+// Fails closed when BPMP_ENV=production or REQUIRE_ACTOR_PROOF=true and keyPath is empty.
 func LoadActorVerifier(keyID, workloadID, keyPath string) (*actorcontext.Verifier, error) {
 	if strings.TrimSpace(keyPath) == "" {
+		env := strings.ToLower(strings.TrimSpace(os.Getenv("BPMP_ENV")))
+		requireProof := strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_ACTOR_PROOF")), "true")
+		if env == "production" || env == "prod" || requireProof {
+			return nil, errors.New("actor proof public key path is required in production or when REQUIRE_ACTOR_PROOF=true")
+		}
 		return nil, nil
 	}
 	raw, err := os.ReadFile(keyPath)

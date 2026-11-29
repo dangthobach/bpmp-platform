@@ -21,12 +21,29 @@ interface TimelineEntry { event_id: string; aggregate_version: number; event_typ
 interface TimelinePage { entries: TimelineEntry[] }
 interface ProcessEvent { event_id: string; sequence: number; event_type: string; occurred_at: string }
 interface ProcessEventPage { events: ProcessEvent[]; next_after_sequence?: number }
+interface OfferingVersionSummary {
+  id: string;
+  version_number: number;
+  workflow_type: string;
+  workflow_version: string;
+  intake_form_key?: string;
+  sla_policy_ref?: string;
+}
+interface OfferingSummary {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+  active_version?: OfferingVersionSummary;
+}
 interface CreateResponse { case: CaseRecord; duplicate: boolean }
-interface CreateIntent { body: { customer_ref: string; workflow_type: string; workflow_version: string }; key: string; commandId: string }
+interface CreateIntent { body: { customer_ref: string; workflow_type: string; workflow_version: string; offering_version_id?: string }; key: string; commandId: string }
 
 function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [customerRef, setCustomerRef] = useState("");
   const [filter, setFilter] = useState("");
+  const [offerings, setOfferings] = useState<OfferingSummary[]>([]);
+  const [selectedOfferingVersionId, setSelectedOfferingVersionId] = useState("");
   const [workflowType, setWorkflowType] = useState("approval");
   const [workflowVersion, setWorkflowVersion] = useState("1");
   const [cursor, setCursor] = useState<SearchCursor | null>(null);
@@ -119,11 +136,28 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
   }, [platform]);
 
   useEffect(() => { void refreshList(); }, [refreshList]);
+  useEffect(() => {
+    let active = true;
+    void platform.callApi<{ offerings?: OfferingSummary[] }>({ method: "GET", path: "/v1/service-offerings?status=ACTIVE&limit=50" })
+      .then((res) => {
+        if (active && res.ok) {
+          setOfferings((res.data.offerings ?? []).filter((o) => o.active_version !== undefined));
+        }
+      });
+    return () => { active = false; };
+  }, [platform]);
   useEffect(() => { if (selectedID) void refreshDetail(selectedID); }, [selectedID, refreshDetail]);
+
+  const selectedOffering = offerings.find((o) => o.active_version?.id === selectedOfferingVersionId);
 
   async function createCase(): Promise<void> {
     const pending = intent ?? {
-      body: { customer_ref: customerRef.trim(), workflow_type: workflowType.trim(), workflow_version: workflowVersion.trim() },
+      body: {
+        customer_ref: customerRef.trim(),
+        workflow_type: workflowType.trim(),
+        workflow_version: workflowVersion.trim(),
+        ...(selectedOfferingVersionId ? { offering_version_id: selectedOfferingVersionId } : {}),
+      },
       key: crypto.randomUUID(), commandId: crypto.randomUUID(),
     };
     if (!pending.body.customer_ref || !pending.body.workflow_type || !pending.body.workflow_version) { setError("All Case fields are required"); return; }
@@ -156,10 +190,42 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     <Stack spacing={2}>
       <Paper sx={{ p: 2 }}><Stack spacing={2}>
         <Typography variant="h6">Create Case</Typography>
+        {offerings.length > 0 ? (
+          <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems="center">
+            <select
+              aria-label="Service offering"
+              value={selectedOfferingVersionId}
+              disabled={busy || intent !== null}
+              onChange={(event) => {
+                const verId = event.target.value;
+                setSelectedOfferingVersionId(verId);
+                const found = offerings.find((o) => o.active_version?.id === verId);
+                if (found?.active_version) {
+                  setWorkflowType(found.active_version.workflow_type);
+                  setWorkflowVersion(found.active_version.workflow_version);
+                }
+              }}
+            >
+              <option value="">Manual workflow (or choose Service Offering)</option>
+              {offerings.map((o) => (
+                <option key={o.id} value={o.active_version?.id ?? ""}>
+                  {o.name} ({o.code}) · v{o.active_version?.version_number}
+                </option>
+              ))}
+            </select>
+            {selectedOffering?.active_version ? (
+              <Typography variant="caption" color="text.secondary">
+                Pinned: {selectedOffering.active_version.workflow_type}@{selectedOffering.active_version.workflow_version}
+                {selectedOffering.active_version.intake_form_key ? ` · Form: ${selectedOffering.active_version.intake_form_key}` : ""}
+                {selectedOffering.active_version.sla_policy_ref ? ` · SLA: ${selectedOffering.active_version.sla_policy_ref}` : ""}
+              </Typography>
+            ) : null}
+          </Stack>
+        ) : null}
         <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
           <TextField label="Customer reference" value={customerRef} onChange={(event) => setCustomerRef(event.target.value)} disabled={busy || intent !== null} />
-          <TextField label="Workflow type" value={workflowType} onChange={(event) => setWorkflowType(event.target.value)} disabled={busy || intent !== null} />
-          <TextField label="Workflow version" value={workflowVersion} onChange={(event) => setWorkflowVersion(event.target.value)} disabled={busy || intent !== null} />
+          <TextField label="Workflow type" value={workflowType} onChange={(event) => setWorkflowType(event.target.value)} disabled={busy || intent !== null || selectedOfferingVersionId !== ""} />
+          <TextField label="Workflow version" value={workflowVersion} onChange={(event) => setWorkflowVersion(event.target.value)} disabled={busy || intent !== null || selectedOfferingVersionId !== ""} />
           <Button variant="contained" onClick={() => void createCase()} disabled={busy}>{intent ? "Retry same request" : "Create"}</Button>
         </Stack>
         {intent ? <Typography>Request outcome is unknown. Retry uses the same idempotency key and payload.</Typography> : null}

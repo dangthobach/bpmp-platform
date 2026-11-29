@@ -86,11 +86,22 @@ type SearchResult struct {
 	AsOf                 time.Time        `json:"as_of"`
 }
 
+type SearchReader interface {
+	SearchEntries(ctx context.Context, tenantID string, q SearchQuery) ([]ProjectedEntry, int64, error)
+}
+
 type Service struct {
 	mu         sync.RWMutex
 	now        func() time.Time
 	generation int64
 	entries    map[string]ProjectedEntry // tenant|event_id -> ProjectedEntry
+	reader     SearchReader
+}
+
+func (s *Service) SetReader(reader SearchReader) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reader = reader
 }
 
 func NewService(now func() time.Time) *Service {
@@ -189,7 +200,7 @@ func (s *Service) ApplyRetention(_ context.Context, tenantID string, retentionDa
 	return purged, nil
 }
 
-func (s *Service) Search(_ context.Context, actor Actor, q SearchQuery) (SearchResult, error) {
+func (s *Service) Search(ctx context.Context, actor Actor, q SearchQuery) (SearchResult, error) {
 	if actor.TenantID == "" {
 		return SearchResult{}, ErrUnauthorized
 	}
@@ -200,6 +211,33 @@ func (s *Service) Search(_ context.Context, actor Actor, q SearchQuery) (SearchR
 	if limit <= 0 || limit > 100 {
 		limit = 25
 	}
+	s.mu.RLock()
+	reader := s.reader
+	gen := s.generation
+	s.mu.RUnlock()
+
+	if reader != nil {
+		q.Limit = limit
+		entries, dbGen, err := reader.SearchEntries(ctx, actor.TenantID, q)
+		if err != nil {
+			return SearchResult{}, err
+		}
+		if dbGen > gen {
+			gen = dbGen
+		}
+		nextID := ""
+		if len(entries) > limit {
+			entries = entries[:limit]
+			nextID = entries[len(entries)-1].EventID
+		}
+		return SearchResult{
+			Entries:              entries,
+			NextAfterEventID:     nextID,
+			ProjectionGeneration: gen,
+			AsOf:                 s.now().UTC(),
+		}, nil
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 

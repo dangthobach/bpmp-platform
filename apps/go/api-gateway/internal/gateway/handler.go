@@ -49,6 +49,7 @@ type Handler struct {
 	integrationProxy     *httpsOriginProxy
 	masterDataProxy      *httpsOriginProxy
 	auditProjectionProxy *httpsOriginProxy
+	organizationProxy    *httpsOriginProxy
 	policyProvider     PolicyProvider
 	upstreams          *upstreamController
 	sessionStore       ports.BrowserSessionStore
@@ -186,6 +187,10 @@ func (h *Handler) Routes() http.Handler {
 		mux.HandleFunc("GET /v1/customer-cases", h.proxyCase)
 		mux.HandleFunc("GET /v1/customer-cases/{rest...}", h.proxyCase)
 		mux.HandleFunc("POST /v1/customer-cases", h.proxyCase)
+		mux.HandleFunc("GET /v1/service-offerings", h.proxyCase)
+		mux.HandleFunc("GET /v1/service-offerings/{rest...}", h.proxyCase)
+		mux.HandleFunc("POST /v1/service-offerings", h.proxyCase)
+		mux.HandleFunc("POST /v1/service-offerings/{rest...}", h.proxyCase)
 	}
 	if h.notificationProxy != nil {
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
@@ -214,6 +219,22 @@ func (h *Handler) Routes() http.Handler {
 	if h.auditProjectionProxy != nil {
 		mux.HandleFunc("GET /v1/audit/entries", h.proxyAuditProjection)
 		mux.HandleFunc("POST /v1/audit/rebuild", h.proxyAuditProjection)
+	}
+	if h.authorizationProxy != nil {
+		mux.HandleFunc("GET /v1/admin/tenants", h.proxyTenantAdmin)
+		mux.HandleFunc("POST /v1/admin/tenants", h.proxyTenantAdmin)
+		mux.HandleFunc("GET /v1/admin/tenants/{tenantID}", h.proxyTenantAdmin)
+		mux.HandleFunc("PUT /v1/admin/tenants/{tenantID}", h.proxyTenantAdmin)
+		mux.HandleFunc("DELETE /v1/admin/tenants/{tenantID}", h.proxyTenantAdmin)
+		mux.HandleFunc("PUT /v1/admin/tenants/{tenantID}/status", h.proxyTenantAdmin)
+	}
+	if h.organizationProxy != nil {
+		mux.HandleFunc("GET /v1/organizations", h.proxyOrganization)
+		mux.HandleFunc("POST /v1/organizations", h.proxyOrganization)
+		mux.HandleFunc("GET /v1/organizations/{orgID}", h.proxyOrganization)
+		mux.HandleFunc("POST /v1/organizations/{orgID}/nodes", h.proxyOrganization)
+		mux.HandleFunc("POST /v1/organizations/{orgID}/nodes/{nodeID}/move", h.proxyOrganization)
+		mux.HandleFunc("GET /v1/branch-scopes/{branchID}", h.proxyOrganization)
 	}
 	if h.governance != nil {
 		mux.HandleFunc("POST /v1/governance/approvals", h.createGovernanceApproval)
@@ -764,9 +785,14 @@ func (h *Handler) authenticateRequest(r *http.Request, commandRequired bool) (re
 	if !allowed {
 		return requestScope{}, errRateLimited
 	}
-	caseRoute := r.URL.Path == "/v1/customer-cases" || strings.HasPrefix(r.URL.Path, "/v1/customer-cases/")
+	caseRoute := r.URL.Path == "/v1/customer-cases" || strings.HasPrefix(r.URL.Path, "/v1/customer-cases/") ||
+		r.URL.Path == "/v1/service-offerings" || strings.HasPrefix(r.URL.Path, "/v1/service-offerings/")
 	notificationRoute := r.URL.Path == notificationPath || strings.HasPrefix(r.URL.Path, notificationPath+"/")
-	contextAudienceRequired := identity.fromBrowserSession || strings.HasPrefix(r.URL.Path, "/realtime/") || caseRoute || notificationRoute
+	documentRoute := r.URL.Path == "/v1/documents" || strings.HasPrefix(r.URL.Path, "/v1/documents/")
+	integrationRoute := r.URL.Path == "/v1/admin/endpoints" || strings.HasPrefix(r.URL.Path, "/v1/admin/endpoints/") || strings.HasPrefix(r.URL.Path, "/v1/admin/integration/")
+	mdmRoute := r.URL.Path == "/v1/mdm" || strings.HasPrefix(r.URL.Path, "/v1/mdm/")
+	auditRoute := r.URL.Path == "/v1/audit" || strings.HasPrefix(r.URL.Path, "/v1/audit/")
+	contextAudienceRequired := identity.fromBrowserSession || strings.HasPrefix(r.URL.Path, "/realtime/") || caseRoute || notificationRoute || documentRoute || integrationRoute || mdmRoute || auditRoute
 	if contextAudienceRequired && (identity.proofType != authv1.ActorProofType_ACTOR_PROOF_TYPE_SIGNED_INTERNAL_CONTEXT || len(identity.signedProof) == 0) {
 		audience, audienceOK := actorContextAudience(r.URL.Path, h.workload.id)
 		if !audienceOK || h.authorizationProxy == nil {

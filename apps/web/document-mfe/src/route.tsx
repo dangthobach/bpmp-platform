@@ -28,9 +28,11 @@ interface UploadSessionResponse {
 
 function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [ownerRefId, setOwnerRefId] = useState("case-1001");
+  const [cases, setCases] = useState<Array<{ id: string; customer_ref: string; workflow_type: string }>>([]);
   const [fileName, setFileName] = useState("kyc-pack.pdf");
   const [sizeBytes, setSizeBytes] = useState("1048576");
   const [mimeType, setMimeType] = useState("application/pdf");
+  const [fileDigest, setFileDigest] = useState("");
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [asOf, setAsOf] = useState("");
   const [notice, setNotice] = useState("");
@@ -50,7 +52,37 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
   useEffect(() => {
     void loadDocuments();
-  }, [loadDocuments]);
+    void platform.callApi<{ cases?: Array<{ id: string; customer_ref: string; workflow_type: string }> }>({
+      method: "GET",
+      path: "/v1/customer-cases?limit=25",
+    }).then((res) => {
+      if (res.ok && Array.isArray(res.data.cases)) {
+        setCases(res.data.cases);
+      }
+    });
+  }, [loadDocuments, platform]);
+
+  const handleFileSelected = async (file: File | null) => {
+    if (!file) return;
+    setFileName(file.name);
+    setSizeBytes(String(file.size));
+    if (file.type) setMimeType(file.type);
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError("Selected file exceeds 50 MiB limit.");
+      return;
+    }
+    setError("");
+    try {
+      if (typeof crypto !== "undefined" && crypto.subtle) {
+        const buffer = await file.arrayBuffer();
+        const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
+        const hex = Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        setFileDigest(hex);
+      }
+    } catch {
+      setFileDigest("");
+    }
+  };
 
   const handleCreateUpload = async () => {
     const parsedSize = Number(sizeBytes);
@@ -108,6 +140,22 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
     await loadDocuments();
   };
 
+  const handleToggleLegalHold = async (doc: DocumentRecord) => {
+    const nextHold = !doc.legal_hold;
+    const res = await platform.callApi<DocumentRecord>({
+      method: "POST",
+      path: `/v1/documents/${encodeURIComponent(doc.id)}/legal-hold`,
+      idempotencyKey: `hold-${doc.id}-${doc.version}-${nextHold}`,
+      body: { hold: nextHold, expected_version: doc.version },
+    });
+    if (!res.ok) {
+      setError(res.problem.detail || res.problem.title);
+      return;
+    }
+    setNotice(`Legal hold ${nextHold ? "enabled" : "released"} for ${doc.file_name}.`);
+    await loadDocuments();
+  };
+
   return (
     <Page title="Document Management & Quarantine">
       <Stack spacing={2.5}>
@@ -116,7 +164,25 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
         <Paper variant="outlined" sx={{ p: 2.5 }}>
           <Typography variant="h6" sx={{ mb: 1.5 }}>Create Streaming Upload Session (Max 50 MiB)</Typography>
+          <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} alignItems="center" sx={{ mb: 1.5 }}>
+            <input
+              type="file"
+              aria-label="Choose document file"
+              onChange={(e) => void handleFileSelected(e.target.files?.[0] ?? null)}
+            />
+            {fileDigest ? (
+              <Typography variant="caption" color="text.secondary">SHA-256: {fileDigest.slice(0, 16)}…</Typography>
+            ) : null}
+          </Stack>
           <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
+            {cases.length > 0 ? (
+              <select aria-label="Select Case" value={ownerRefId} onChange={(e) => setOwnerRefId(e.target.value)}>
+                <option value="">Select Case</option>
+                {cases.map((c) => (
+                  <option key={c.id} value={c.id}>{c.customer_ref} · {c.workflow_type} ({c.id.slice(0, 8)})</option>
+                ))}
+              </select>
+            ) : null}
             <TextField label="Case / Owner Ref" value={ownerRefId} onChange={(e) => setOwnerRefId(e.target.value)} size="small" />
             <TextField label="File Name" value={fileName} onChange={(e) => setFileName(e.target.value)} size="small" />
             <TextField label="MIME Type" value={mimeType} onChange={(e) => setMimeType(e.target.value)} size="small" />
@@ -146,6 +212,9 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
                   {doc.legal_hold ? <Chip size="small" label="Legal Hold" color="warning" variant="outlined" /> : null}
                   <Button size="small" variant="outlined" disabled={doc.status !== "CLEAN"} onClick={() => void handleDownload(doc)}>Download</Button>
                   <Button size="small" variant="outlined" disabled={doc.status !== "CLEAN"} onClick={() => void handleTriggerOCR(doc)}>Trigger OCR</Button>
+                  <Button size="small" variant="outlined" onClick={() => void handleToggleLegalHold(doc)}>
+                    {doc.legal_hold ? "Release Hold" : "Legal Hold"}
+                  </Button>
                 </Stack>
               </Box>
             ))}

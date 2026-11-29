@@ -223,6 +223,7 @@ type Service struct {
 	callbackBox  map[string]callbackInboxEntry
 	outbox       []OutboxEvent
 	outboxSink   func(context.Context, OutboxEvent) error
+	persistence  Persistence
 	audit        []AuditRecord
 }
 
@@ -285,7 +286,7 @@ func (s *Service) signURL(action, tenantID, objectKey string, expiresAt time.Tim
 	return strings.TrimRight(s.cfg.CSPEndpoint, "/") + "/" + action + "/" + url.PathEscape(objectKey) + "?" + q.Encode()
 }
 
-func (s *Service) CreateUploadSession(_ context.Context, actor Actor, req CreateUploadRequest) (UploadSession, bool, error) {
+func (s *Service) CreateUploadSession(ctx context.Context, actor Actor, req CreateUploadRequest) (UploadSession, bool, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return UploadSession{}, false, ErrUnauthorized
 	}
@@ -341,6 +342,9 @@ func (s *Service) CreateUploadSession(_ context.Context, actor Actor, req Create
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
+	if err := s.persistUpload(ctx, *session); err != nil {
+		return UploadSession{}, false, err
+	}
 	s.uploads[id] = session
 	s.appendAudit(actor, id, "UPLOAD_SESSION_CREATED", fmt.Sprintf("size=%d mime=%s", req.DeclaredSizeBytes, session.DeclaredMIME), now)
 
@@ -349,7 +353,7 @@ func (s *Service) CreateUploadSession(_ context.Context, actor Actor, req Create
 	return *session, false, nil
 }
 
-func (s *Service) FinalizeUpload(_ context.Context, actor Actor, req FinalizeUploadRequest) (Document, bool, error) {
+func (s *Service) FinalizeUpload(ctx context.Context, actor Actor, req FinalizeUploadRequest) (Document, bool, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Document{}, false, ErrUnauthorized
 	}
@@ -426,6 +430,12 @@ func (s *Service) FinalizeUpload(_ context.Context, actor Actor, req FinalizeUpl
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
+	if err := s.persistUpload(ctx, *session); err != nil {
+		return Document{}, false, err
+	}
+	if err := s.persistDocument(ctx, *doc); err != nil {
+		return Document{}, false, err
+	}
 	s.documents[docID] = doc
 	s.appendOutbox(actor.TenantID, docID, doc.Version, "DocumentScanRequested", actor.CorrelationID, map[string]any{
 		"document_id":    docID,
@@ -439,7 +449,7 @@ func (s *Service) FinalizeUpload(_ context.Context, actor Actor, req FinalizeUpl
 	return *doc, false, nil
 }
 
-func (s *Service) ProcessScanCallback(_ context.Context, providerKey, timestampHeader, signatureHex string, rawBody []byte) (ScanCallbackReceipt, error) {
+func (s *Service) ProcessScanCallback(ctx context.Context, providerKey, timestampHeader, signatureHex string, rawBody []byte) (ScanCallbackReceipt, error) {
 	secrets := s.cfg.CallbackSecrets[providerKey]
 	if len(secrets) == 0 {
 		return ScanCallbackReceipt{}, ErrInvalidSignature
@@ -521,6 +531,9 @@ func (s *Service) ProcessScanCallback(_ context.Context, providerKey, timestampH
 		}, now)
 	}
 
+	if err := s.persistDocument(ctx, *doc); err != nil {
+		return ScanCallbackReceipt{}, err
+	}
 	s.callbackBox[inboxKey] = callbackInboxEntry{Digest: payloadDigest, ReceiptID: receiptID, Status: "APPLIED"}
 	s.appendAudit(Actor{TenantID: doc.TenantID, ActorID: "scanner:" + providerKey}, doc.ID, "SCAN_VERDICT_"+payload.Verdict, payload.Reason, now)
 	return ScanCallbackReceipt{ReceiptID: receiptID, Status: "APPLIED"}, nil
@@ -558,7 +571,7 @@ func (s *Service) IssueDownloadURL(_ context.Context, actor Actor, documentID st
 	}, nil
 }
 
-func (s *Service) SetLegalHold(_ context.Context, actor Actor, documentID string, hold bool, expectedVersion int64) (Document, error) {
+func (s *Service) SetLegalHold(ctx context.Context, actor Actor, documentID string, hold bool, expectedVersion int64) (Document, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Document{}, ErrUnauthorized
 	}
@@ -575,14 +588,19 @@ func (s *Service) SetLegalHold(_ context.Context, actor Actor, documentID string
 		return Document{}, ErrConflict
 	}
 	now := s.cfg.Now().UTC()
-	doc.LegalHold = hold
-	doc.Version++
-	doc.UpdatedAt = now
+	nextDoc := *doc
+	nextDoc.LegalHold = hold
+	nextDoc.Version++
+	nextDoc.UpdatedAt = now
+	if err := s.persistDocument(ctx, nextDoc); err != nil {
+		return Document{}, err
+	}
+	*doc = nextDoc
 	s.appendAudit(actor, doc.ID, "LEGAL_HOLD_UPDATED", fmt.Sprintf("hold=%v", hold), now)
 	return *doc, nil
 }
 
-func (s *Service) DeleteDocument(_ context.Context, actor Actor, documentID string, expectedVersion int64) (Document, error) {
+func (s *Service) DeleteDocument(ctx context.Context, actor Actor, documentID string, expectedVersion int64) (Document, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Document{}, ErrUnauthorized
 	}
@@ -602,15 +620,20 @@ func (s *Service) DeleteDocument(_ context.Context, actor Actor, documentID stri
 		return Document{}, ErrConflict
 	}
 	now := s.cfg.Now().UTC()
-	doc.Status = StatusDeleted
-	doc.Version++
-	doc.UpdatedAt = now
+	nextDoc := *doc
+	nextDoc.Status = StatusDeleted
+	nextDoc.Version++
+	nextDoc.UpdatedAt = now
+	if err := s.persistDocument(ctx, nextDoc); err != nil {
+		return Document{}, err
+	}
+	*doc = nextDoc
 	s.appendOutbox(doc.TenantID, doc.ID, doc.Version, "DocumentDeleted", actor.CorrelationID, map[string]any{"document_id": doc.ID}, now)
 	s.appendAudit(actor, doc.ID, "DOCUMENT_DELETED", "", now)
 	return *doc, nil
 }
 
-func (s *Service) TriggerOCR(_ context.Context, actor Actor, documentID string) (Document, error) {
+func (s *Service) TriggerOCR(ctx context.Context, actor Actor, documentID string) (Document, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Document{}, ErrUnauthorized
 	}
@@ -627,9 +650,14 @@ func (s *Service) TriggerOCR(_ context.Context, actor Actor, documentID string) 
 		return Document{}, ErrQuarantined
 	}
 	now := s.cfg.Now().UTC()
-	doc.OCRStatus = "QUEUED"
-	doc.Version++
-	doc.UpdatedAt = now
+	nextDoc := *doc
+	nextDoc.OCRStatus = "QUEUED"
+	nextDoc.Version++
+	nextDoc.UpdatedAt = now
+	if err := s.persistDocument(ctx, nextDoc); err != nil {
+		return Document{}, err
+	}
+	*doc = nextDoc
 	s.appendOutbox(doc.TenantID, doc.ID, doc.Version, "DocumentOCRRequested", actor.CorrelationID, map[string]any{
 		"document_id": doc.ID,
 		"mime_type":   doc.MIMEType,
@@ -746,7 +774,7 @@ func (s *Service) appendOutbox(tenantID, aggID string, version int64, eventType,
 }
 
 func (s *Service) appendAudit(actor Actor, docID, action, details string, now time.Time) {
-	s.audit = append(s.audit, AuditRecord{
+	rec := AuditRecord{
 		AuditID:       s.nextID("aud"),
 		TenantID:      actor.TenantID,
 		ActorID:       actor.ActorID,
@@ -755,7 +783,9 @@ func (s *Service) appendAudit(actor Actor, docID, action, details string, now ti
 		CorrelationID: actor.CorrelationID,
 		Details:       details,
 		OccurredAt:    now,
-	})
+	}
+	s.audit = append(s.audit, rec)
+	s.persistAudit(rec)
 }
 
 func verifyAnyHMAC(secrets [][]byte, timestampHeader string, rawBody []byte, signatureHex string) bool {

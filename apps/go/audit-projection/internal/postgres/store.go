@@ -65,3 +65,51 @@ func (s *Store) UpsertEntry(ctx context.Context, entry application.ProjectedEntr
 		entry.LegalHold, entry.ProjectionGeneration)
 	return err
 }
+
+func (s *Store) SearchEntries(ctx context.Context, tenantID string, q application.SearchQuery) ([]application.ProjectedEntry, int64, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 25
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT event_id, tenant_id, source_service, aggregate_type, aggregate_id,
+		       action, actor_id, correlation_id, occurred_at, redacted_metadata::text,
+		       legal_hold, projection_generation
+		FROM audit_projection_entries
+		WHERE tenant_id = $1
+		  AND ($2 = '' OR source_service = $2)
+		  AND ($3 = '' OR aggregate_type = $3)
+		  AND ($4 = '' OR aggregate_id = $4)
+		  AND ($5 = '' OR actor_id = $5)
+		  AND ($6 = '' OR event_id < $6)
+		ORDER BY occurred_at DESC, event_id DESC
+		LIMIT $7
+	`, tenantID, q.SourceService, q.AggregateType, q.AggregateID, q.ActorID, q.AfterEventID, limit+1)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	entries := make([]application.ProjectedEntry, 0, limit)
+	var maxGen int64 = 1
+	for rows.Next() {
+		var e application.ProjectedEntry
+		var metaRaw string
+		if err := rows.Scan(
+			&e.EventID, &e.TenantID, &e.SourceService, &e.AggregateType, &e.AggregateID,
+			&e.Action, &e.ActorID, &e.CorrelationID, &e.OccurredAt, &metaRaw,
+			&e.LegalHold, &e.ProjectionGeneration,
+		); err != nil {
+			return nil, 0, err
+		}
+		e.RedactedMetadata = make(map[string]string)
+		if metaRaw != "" {
+			_ = json.Unmarshal([]byte(metaRaw), &e.RedactedMetadata)
+		}
+		if e.ProjectionGeneration > maxGen {
+			maxGen = e.ProjectionGeneration
+		}
+		entries = append(entries, e)
+	}
+	return entries, maxGen, rows.Err()
+}

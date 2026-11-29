@@ -46,7 +46,7 @@ func (h *Handler) proxyNotification(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInvalid)
 		return
 	}
-	isMutation := r.Method != http.MethodGet
+	isMutation := r.Method != http.MethodGet && r.URL.Path != notificationPath+"/metrics/query"
 	var (
 		scope requestScope
 		err   error

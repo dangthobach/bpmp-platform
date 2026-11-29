@@ -102,3 +102,135 @@ func (s *Store) MarkPublished(ctx context.Context, eventID string, publishedAt t
 	_, err := s.pool.Exec(ctx, `UPDATE mdm_outbox SET published_at = $2 WHERE event_id = $1 AND published_at IS NULL`, eventID, publishedAt)
 	return err
 }
+
+func (s *Store) LoadAll(ctx context.Context) ([]application.Dataset, []application.Publication, []application.ConsumerAck, error) {
+	dsRows, err := s.pool.Query(ctx, `
+		SELECT id, tenant_id, code, name, current_publication_version, version, created_at, updated_at
+		FROM mdm_datasets ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer dsRows.Close()
+	var datasets []application.Dataset
+	for dsRows.Next() {
+		var d application.Dataset
+		if err := dsRows.Scan(&d.ID, &d.TenantID, &d.Code, &d.Name, &d.CurrentPublicationVersion, &d.Version, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			return nil, nil, nil, err
+		}
+		datasets = append(datasets, d)
+	}
+	if err := dsRows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+
+	pubRows, err := s.pool.Query(ctx, `
+		SELECT p.dataset_id, d.code, p.tenant_id, p.publication_version,
+		       p.effective_from, p.effective_to, p.content_sha256, p.records_json,
+		       p.rollback_of_version, p.published_by, p.published_at
+		FROM mdm_publications p
+		JOIN mdm_datasets d ON d.id = p.dataset_id
+		ORDER BY p.published_at ASC
+	`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer pubRows.Close()
+	var pubs []application.Publication
+	for pubRows.Next() {
+		var p application.Publication
+		var raw []byte
+		if err := pubRows.Scan(&p.DatasetID, &p.DatasetCode, &p.TenantID, &p.PublicationVersion,
+			&p.EffectiveFrom, &p.EffectiveTo, &p.ContentSHA256, &raw,
+			&p.RollbackOfVersion, &p.PublishedBy, &p.PublishedAt); err != nil {
+			return nil, nil, nil, err
+		}
+		p.Records = make(map[string]string)
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &p.Records)
+		}
+		pubs = append(pubs, p)
+	}
+	if err := pubRows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+
+	ackRows, err := s.pool.Query(ctx, `
+		SELECT a.tenant_id, a.dataset_id, a.consumer_id, a.acknowledged_version, d.current_publication_version, a.acked_at
+		FROM mdm_consumer_acks a
+		JOIN mdm_datasets d ON d.id = a.dataset_id
+	`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer ackRows.Close()
+	var acks []application.ConsumerAck
+	for ackRows.Next() {
+		var a application.ConsumerAck
+		if err := ackRows.Scan(&a.TenantID, &a.DatasetID, &a.ConsumerID, &a.AcknowledgedVersion, &a.CurrentVersion, &a.AckedAt); err != nil {
+			return nil, nil, nil, err
+		}
+		a.Lag = a.CurrentVersion - a.AcknowledgedVersion
+		acks = append(acks, a)
+	}
+	return datasets, pubs, acks, ackRows.Err()
+}
+
+func (s *Store) SavePublication(ctx context.Context, ds application.Dataset, pub application.Publication, evt application.OutboxEvent) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO mdm_datasets (id, tenant_id, code, name, current_publication_version, version, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (id) DO UPDATE SET
+			name = EXCLUDED.name,
+			current_publication_version = EXCLUDED.current_publication_version,
+			version = EXCLUDED.version,
+			updated_at = EXCLUDED.updated_at
+	`, ds.ID, ds.TenantID, ds.Code, ds.Name, ds.CurrentPublicationVersion, ds.Version, ds.CreatedAt, ds.UpdatedAt); err != nil {
+		return err
+	}
+
+	recordsJSON, err := json.Marshal(pub.Records)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO mdm_publications (
+			dataset_id, publication_version, tenant_id, effective_from, effective_to,
+			content_sha256, records_json, rollback_of_version, published_by, published_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (dataset_id, publication_version) DO NOTHING
+	`, pub.DatasetID, pub.PublicationVersion, pub.TenantID, pub.EffectiveFrom, pub.EffectiveTo,
+		pub.ContentSHA256, recordsJSON, pub.RollbackOfVersion, pub.PublishedBy, pub.PublishedAt); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO mdm_outbox (
+			event_id, tenant_id, dataset_id, publication_version,
+			event_type, content_sha256, occurred_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (event_id) DO NOTHING
+	`, evt.EventID, evt.TenantID, evt.DatasetID, evt.PublicationVersion,
+		evt.EventType, evt.ContentSHA256, evt.OccurredAt); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (s *Store) SaveAck(ctx context.Context, ack application.ConsumerAck) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO mdm_consumer_acks (tenant_id, dataset_id, consumer_id, acknowledged_version, acked_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id, dataset_id, consumer_id) DO UPDATE SET
+			acknowledged_version = EXCLUDED.acknowledged_version,
+			acked_at = EXCLUDED.acked_at
+	`, ack.TenantID, ack.DatasetID, ack.ConsumerID, ack.AcknowledgedVersion, ack.AckedAt)
+	return err
+}

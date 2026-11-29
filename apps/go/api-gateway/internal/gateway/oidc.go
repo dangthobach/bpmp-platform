@@ -456,6 +456,19 @@ func (h *Handler) getBrowserSession(w http.ResponseWriter, r *http.Request) {
 	if session.ActorUsername != "" {
 		payload["actor_username"] = session.ActorUsername
 	}
+	if h.authorizationProxy != nil && h.workload != nil && h.workload.id != "" {
+		if policy, policyErr := h.policyProvider.Policy(session.TenantID); policyErr == nil {
+			if signedCtx, ctxErr := h.authorizationProxy.issueActorContext(
+				r.Context(), h.workload, session.TenantID, session.ActorID,
+				h.workload.id, "session-lookup", policy, h.now().UTC(),
+			); ctxErr == nil {
+				payload["capabilities"] = signedCtx.capabilities
+				if len(signedCtx.roles) > 0 {
+					payload["roles"] = signedCtx.roles
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, payload)
 }
 

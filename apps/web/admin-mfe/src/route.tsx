@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, TextField, Typography } from "@ods/shared-ui";
 import { GovernanceWorkspace } from "./GovernanceWorkspace";
+import { TenantOrgWorkspace } from "./TenantOrgWorkspace";
 
 interface DatasetSummary {
   id: string;
@@ -29,10 +30,14 @@ interface AuditSearchResponse {
 }
 
 function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
-  const [tab, setTab] = useState<"common" | "governance">("common");
+  const [tab, setTab] = useState<"common" | "tenants" | "governance">("common");
   const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
   const [audit, setAudit] = useState<AuditSearchResponse | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [mdmCode, setMdmCode] = useState("");
+  const [mdmName, setMdmName] = useState("");
+  const [mdmRecordsJson, setMdmRecordsJson] = useState('{"KEY_1":"Value 1"}');
 
   const refresh = useCallback(async () => {
     const [mdmRes, auditRes] = await Promise.all([
@@ -56,12 +61,88 @@ function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
     void refresh();
   }, [refresh]);
 
+  const publishDataset = async () => {
+    setError("");
+    setNotice("");
+    let records: Record<string, string>;
+    try {
+      const parsed: unknown = JSON.parse(mdmRecordsJson);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Records must be a JSON object of string values.");
+      records = parsed as Record<string, string>;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Invalid records JSON.");
+      return;
+    }
+    const existing = datasets.find((d) => d.code === mdmCode.trim());
+    const res = await platform.callApi({
+      method: "POST",
+      path: "/v1/mdm/publications",
+      idempotencyKey: crypto.randomUUID(),
+      body: {
+        dataset_code: mdmCode.trim(),
+        dataset_name: mdmName.trim() || mdmCode.trim(),
+        expected_version: existing?.version ?? 0,
+        records,
+      },
+    });
+    if (!res.ok) {
+      setError(`MDM publish failed: ${res.problem.detail || res.problem.title}`);
+      return;
+    }
+    setNotice(`Published master data set "${mdmCode.trim()}".`);
+    setMdmCode("");
+    setMdmName("");
+    await refresh();
+  };
+
+  const rollbackDataset = async (ds: DatasetSummary) => {
+    if (ds.current_publication_version <= 1) return;
+    setError("");
+    setNotice("");
+    const res = await platform.callApi({
+      method: "POST",
+      path: "/v1/mdm/publications/rollback",
+      idempotencyKey: crypto.randomUUID(),
+      body: {
+        dataset_code: ds.code,
+        target_version: ds.current_publication_version - 1,
+        expected_version: ds.version,
+      },
+    });
+    if (!res.ok) {
+      setError(`MDM rollback failed: ${res.problem.detail || res.problem.title}`);
+      return;
+    }
+    setNotice(`Rolled back "${ds.code}" to v${ds.current_publication_version - 1}.`);
+    await refresh();
+  };
+
+  const rebuildAudit = async () => {
+    setError("");
+    setNotice("");
+    const res = await platform.callApi({
+      method: "POST",
+      path: "/v1/audit/rebuild",
+      idempotencyKey: crypto.randomUUID(),
+      body: {},
+    });
+    if (!res.ok) {
+      setError(`Audit rebuild failed: ${res.problem.detail || res.problem.title}`);
+      return;
+    }
+    setNotice("Audit projection rebuild triggered.");
+    await refresh();
+  };
+
   return (
     <Page title="ODS Admin: Master Data, Audit & Governance">
       <Stack spacing={2.5}>
         <Stack direction="row" spacing={1}>
           <Button variant={tab === "common" ? "contained" : "outlined"} onClick={() => setTab("common")}>
             Master Data & Audit
+          </Button>
+          <Button variant={tab === "tenants" ? "contained" : "outlined"} onClick={() => setTab("tenants")}>
+            Tenants & Organizations
           </Button>
           <Button variant={tab === "governance" ? "contained" : "outlined"} onClick={() => setTab("governance")}>
             Governance Approvals
@@ -70,12 +151,21 @@ function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
         {tab === "governance" ? (
           <GovernanceWorkspace platform={platform} />
+        ) : tab === "tenants" ? (
+          <TenantOrgWorkspace platform={platform} />
         ) : (
           <>
             {error ? <ErrorPanel title="Admin load failed" detail={error} onRetry={() => void refresh()} /> : null}
+            {notice ? <Typography color="success.main" role="status">{notice}</Typography> : null}
 
             <Paper variant="outlined" sx={{ p: 2.5 }}>
               <Typography variant="h6" sx={{ mb: 1.5 }}>Versioned Master Data Sets ({datasets.length})</Typography>
+              <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mb: 2 }}>
+                <TextField size="small" label="Dataset Code" value={mdmCode} onChange={(e) => setMdmCode(e.target.value)} />
+                <TextField size="small" label="Dataset Name" value={mdmName} onChange={(e) => setMdmName(e.target.value)} />
+                <TextField size="small" label="Records JSON" value={mdmRecordsJson} onChange={(e) => setMdmRecordsJson(e.target.value)} sx={{ minWidth: 240 }} />
+                <Button variant="contained" disabled={!mdmCode.trim()} onClick={() => void publishDataset()}>Publish</Button>
+              </Stack>
               <Stack spacing={1}>
                 {datasets.length === 0 ? (
                   <Typography color="text.secondary">No master data sets published yet.</Typography>
@@ -85,7 +175,12 @@ function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
                       <Typography fontWeight={700}>{ds.name} ({ds.code})</Typography>
                       <Typography variant="caption" color="text.secondary">CAS version {ds.version}</Typography>
                     </Box>
-                    <Chip size="small" color="primary" label={`Published v${ds.current_publication_version}`} />
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Chip size="small" color="primary" label={`Published v${ds.current_publication_version}`} />
+                      {ds.current_publication_version > 1 ? (
+                        <Button size="small" variant="outlined" onClick={() => void rollbackDataset(ds)}>Rollback</Button>
+                      ) : null}
+                    </Stack>
                   </Box>
                 ))}
               </Stack>
@@ -94,11 +189,14 @@ function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
             <Paper variant="outlined" sx={{ p: 2.5 }}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}>
                 <Typography variant="h6">Rebuildable Audit Projection</Typography>
-                {audit ? (
-                  <Typography variant="caption" color="text.secondary">
-                    Generation #{audit.projection_generation} · As of {audit.as_of}
-                  </Typography>
-                ) : null}
+                <Stack direction="row" spacing={1} alignItems="center">
+                  {audit ? (
+                    <Typography variant="caption" color="text.secondary">
+                      Generation #{audit.projection_generation} · As of {audit.as_of}
+                    </Typography>
+                  ) : null}
+                  <Button size="small" variant="outlined" onClick={() => void rebuildAudit()}>Rebuild</Button>
+                </Stack>
               </Stack>
               <Stack spacing={1}>
                 {(audit?.entries ?? []).length === 0 ? (

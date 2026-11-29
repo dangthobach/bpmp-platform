@@ -558,7 +558,11 @@ services:
     depends_on:
       task-mfe-dev:
         condition: service_started
+      studio-mfe-dev:
+        condition: service_started
       case-mfe-dev:
+        condition: service_started
+      notification-mfe-dev:
         condition: service_started
       document-mfe-dev:
         condition: service_started
@@ -584,6 +588,21 @@ services:
       timeout: 3s
       retries: 30
 
+  studio-mfe-dev:
+    image: bpmp/e2e-ods-dev:local
+    build:
+      context: ../..
+      dockerfile: platform/e2e/Dockerfile.ods-dev
+    command: ["npm", "run", "dev", "-w", "@ods/studio-mfe", "--", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:4302:4302"
+    networks: [default]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4302/mf-manifest.json').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   case-mfe-dev:
     image: bpmp/e2e-ods-dev:local
     build:
@@ -597,6 +616,83 @@ services:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4303/mf-manifest.json').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
+      retries: 30
+
+  notification-mfe-dev:
+    image: bpmp/e2e-ods-dev:local
+    build:
+      context: ../..
+      dockerfile: platform/e2e/Dockerfile.ods-dev
+    command: ["npm", "run", "dev", "-w", "@ods/notification-mfe", "--", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:4304:4304"
+    networks: [default]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4304/mf-manifest.json').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  notification-postgres:
+    image: ${POSTGRES_IMAGE:?set POSTGRES_IMAGE}
+    environment:
+      POSTGRES_USER: notification_user
+      POSTGRES_PASSWORD: notification-e2e
+      POSTGRES_DB: notification_db
+    networks: [notification-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  notification-migrate:
+    image: ${POSTGRES_IMAGE:?set POSTGRES_IMAGE}
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - >-
+        /opt/bpmp-db/migrate.sh /migrations notification-service &&
+        /opt/bpmp-db/verify-schema.sh notification-service
+    environment:
+      PGHOST: notification-postgres
+      PGPORT: "5432"
+      PGDATABASE: notification_db
+      PGUSER: notification_user
+      PGPASSWORD: notification-e2e
+    volumes:
+      - ../../db/scripts:/opt/bpmp-db:ro
+      - ../../db/notification-service/migrations:/migrations:ro
+    networks: [notification-data]
+    depends_on:
+      notification-postgres:
+        condition: service_healthy
+
+  notification-api:
+    image: bpmp/e2e-notification-service:local
+    build:
+      context: ../..
+      dockerfile: platform/e2e/Dockerfile.notification-service
+    command: ["--http-listen", "0.0.0.0:8089", "--grpc-listen", "0.0.0.0:9089"]
+    environment:
+      NOTIFICATION_POSTGRES_DSN: postgres://notification_user:notification-e2e@notification-postgres:5432/notification_db?sslmode=disable
+      NOTIFICATION_PAYLOAD_KEY_HEX: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      NOTIFICATION_ACTOR_PROOF_KEY_ID: internal-actor-v1
+      NOTIFICATION_ACTOR_PROOF_PUBLIC_KEY: /runtime/secrets/internal-actor-public.key
+      NOTIFICATION_ACTOR_WORKLOAD_ID: notification-service
+      NOTIFICATION_SERVER_CERTIFICATE: /runtime/secrets/tls.pem
+      NOTIFICATION_SERVER_PRIVATE_KEY: /runtime/secrets/tls-key.pem
+      NOTIFICATION_CLIENT_CA: /runtime/secrets/ca.pem
+      BPMP_ENV: e2e
+    volumes:
+      - ./runtime:/runtime:ro
+    networks: [default, notification-data]
+    depends_on:
+      notification-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--cacert", "/runtime/secrets/ca.pem", "--cert", "/runtime/secrets/tls.pem", "--key", "/runtime/secrets/tls-key.pem", "--resolve", "api-gateway:8089:127.0.0.1", "https://api-gateway:8089/healthz"]
+      interval: 2s
+      timeout: 2s
       retries: 30
 
   # ---- Phase 4 & 5 isolated data stores, migrations, Kafka topics, mTLS services & MFEs ----
@@ -956,6 +1052,8 @@ networks:
   default:
     driver: bridge
   case-data:
+    internal: true
+  notification-data:
     internal: true
   case-preview:
     driver: bridge

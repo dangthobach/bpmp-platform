@@ -3,10 +3,21 @@ import type { CallApi } from "@ods/call-api";
 
 export const shellContractVersion = "1.0";
 
+export interface PlatformSession {
+  tenantId: string;
+  tenantCode?: string;
+  tenantName?: string;
+  actorId: string;
+  actorUsername?: string;
+  capabilities?: readonly string[];
+  roles?: readonly string[];
+}
+
 export interface PlatformServices {
   callApi: CallApi;
   navigate(path: string): void;
   reportError(error: unknown, context: { remote: string; phase: string }): void;
+  session?: PlatformSession | null;
 }
 
 export interface RemoteRouteProps {

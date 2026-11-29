@@ -81,6 +81,8 @@ export function SendNotificationWorkspace({
   initialSchemaMajor,
   initialChannel,
 }: Props): ReactNode {
+  const [applications, setApplications] = useState(defaultApplicationsSeed);
+  const [templates, setTemplates] = useState(defaultTemplatesSeed);
   const [applicationId, setApplicationId] = useState<string>(defaultApplicationsSeed[0]!.id);
   const [templateKey, setTemplateKey] = useState<string>(initialTemplateKey ?? "case.submitted");
   const [schemaMajor, setSchemaMajor] = useState<number>(initialSchemaMajor ?? 1);
@@ -92,13 +94,34 @@ export function SendNotificationWorkspace({
   const [locale, setLocale] = useState("vi-VN");
   const [correlationId, setCorrelationId] = useState("corr-manual-001");
 
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      platform.callApi<{ applications?: typeof defaultApplicationsSeed }>({ method: "GET", path: "/v1/notifications/applications" }),
+      platform.callApi<{ templates?: typeof defaultTemplatesSeed }>({ method: "GET", path: "/v1/notifications/templates" }),
+    ]).then(([appsRes, tplsRes]) => {
+      if (!active) return;
+      if (appsRes.ok && Array.isArray(appsRes.data.applications) && appsRes.data.applications.length > 0) {
+        setApplications(appsRes.data.applications);
+        setApplicationId((prev) => appsRes.data.applications!.some((a) => a.id === prev) ? prev : appsRes.data.applications![0]!.id);
+      }
+      if (tplsRes.ok && Array.isArray(tplsRes.data.templates) && tplsRes.data.templates.length > 0) {
+        setTemplates(tplsRes.data.templates);
+        if (!initialTemplateKey) {
+          setTemplateKey((prev) => tplsRes.data.templates!.some((t) => t.template_key === prev) ? prev : tplsRes.data.templates![0]!.template_key);
+        }
+      }
+    });
+    return () => { active = false; };
+  }, [platform, initialTemplateKey]);
+
   const selectedApplication = useMemo(
-    () => defaultApplicationsSeed.find((a) => a.id === applicationId) ?? defaultApplicationsSeed[0]!,
-    [applicationId],
+    () => applications.find((a) => a.id === applicationId) ?? applications[0]!,
+    [applications, applicationId],
   );
   const selectedTemplate = useMemo(
-    () => defaultTemplatesSeed.find((t) => t.template_key === templateKey) ?? defaultTemplatesSeed[0]!,
-    [templateKey],
+    () => templates.find((t) => t.template_key === templateKey) ?? templates[0]!,
+    [templates, templateKey],
   );
 
   const schemaFields = useMemo(() => {
@@ -280,7 +303,7 @@ export function SendNotificationWorkspace({
                 disabled={busy || formLockedByRetryIntent}
                 onChange={(e) => setApplicationId(e.target.value)}
               >
-                {defaultApplicationsSeed.map((app) => (
+                {applications.map((app) => (
                   <MenuItem key={app.id} value={app.id}>{app.name} ({app.application_key})</MenuItem>
                 ))}
               </Select>
@@ -295,7 +318,7 @@ export function SendNotificationWorkspace({
                 disabled={busy || formLockedByRetryIntent}
                 onChange={(e) => setTemplateKey(e.target.value)}
               >
-                {defaultTemplatesSeed.map((tmpl) => (
+                {templates.map((tmpl) => (
                   <MenuItem key={tmpl.id} value={tmpl.template_key}>{tmpl.template_key} — {tmpl.name}</MenuItem>
                 ))}
               </Select>

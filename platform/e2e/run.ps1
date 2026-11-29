@@ -231,6 +231,36 @@ try {
             Ensure-ComposeEnvironmentFilePlaceholders
             Invoke-Compose --profile setup run --rm fixture-generator
         }
+        $gwConfigPath = Join-Path $runtime "api-gateway.json"
+        if (Test-Path $gwConfigPath) {
+            $gwJson = Get-Content $gwConfigPath -Raw | ConvertFrom-Json
+            $extraUrls = @{
+                notification_service_url = "https://notification-api:8089"
+                organization_url         = "http://authz-app:9090"
+                document_adapter_url     = "https://document-adapter:8084"
+                integration_hub_url      = "https://integration-hub:8088"
+                master_data_url          = "https://master-data-service:8086"
+                audit_projection_url     = "https://audit-projection:8087"
+            }
+            foreach ($kv in $extraUrls.GetEnumerator()) {
+                if (-not ($gwJson.PSObject.Properties.Name -contains $kv.Key) -or -not $gwJson.($kv.Key)) {
+                    $gwJson | Add-Member -NotePropertyName $kv.Key -NotePropertyValue $kv.Value -Force
+                }
+            }
+            $extraServerNames = @{
+                notification_service_server_name = "api-gateway"
+                document_adapter_server_name     = "api-gateway"
+                integration_hub_server_name      = "api-gateway"
+                master_data_server_name          = "api-gateway"
+                audit_projection_server_name     = "api-gateway"
+            }
+            foreach ($kv in $extraServerNames.GetEnumerator()) {
+                if (-not ($gwJson.upstream_tls.PSObject.Properties.Name -contains $kv.Key) -or -not $gwJson.upstream_tls.($kv.Key)) {
+                    $gwJson.upstream_tls | Add-Member -NotePropertyName $kv.Key -NotePropertyValue $kv.Value -Force
+                }
+            }
+            $gwJson | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $gwConfigPath -Encoding utf8NoBOM
+        }
     }
     try {
         Invoke-TimedPhase -Name "Start and health-check E2E infrastructure" -Action {

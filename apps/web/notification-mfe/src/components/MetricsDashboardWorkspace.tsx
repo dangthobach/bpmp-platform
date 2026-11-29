@@ -45,17 +45,16 @@ export function MetricsDashboardWorkspace({ platform }: Props): ReactNode {
           filter: {},
         },
       });
-      if (!res.ok) return {};
+      if (!res.ok) {
+        throw new Error(res.problem.detail || res.problem.title || `HTTP ${res.problem.status}`);
+      }
       return res.data;
     },
     { shouldRetryOnError: false },
   );
 
   const slices = useMemo(() => {
-    const base =
-      metricsQuery.data?.slices && metricsQuery.data.slices.length > 0
-        ? metricsQuery.data.slices
-        : defaultMetricsSeed;
+    const base = metricsQuery.data?.slices ?? [];
     const expectedDimension = groupBy.toUpperCase();
     return base.filter((s) => s.dimension === expectedDimension);
   }, [metricsQuery.data, groupBy]);

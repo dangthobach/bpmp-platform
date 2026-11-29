@@ -89,6 +89,10 @@ func run(configPath string) error {
 }
 
 func handleIntakeRecord(ctx context.Context, svc *application.Service, rec *kgo.Record) error {
+	trimmed := bytesTrimSpace(rec.Value)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		return handleDomainEventRecord(ctx, svc, rec, trimmed)
+	}
 	var cmd notificationv1.NotificationRequestCommand
 	if err := proto.Unmarshal(rec.Value, &cmd); err != nil {
 		return fmt.Errorf("decode NotificationRequestCommand: %w", err)
@@ -142,6 +146,77 @@ func handleIntakeRecord(ctx context.Context, svc *application.Service, rec *kgo.
 		return nil
 	}
 	return err
+}
+
+func handleDomainEventRecord(ctx context.Context, svc *application.Service, rec *kgo.Record, raw []byte) error {
+	var envelope struct {
+		TenantID      string          `json:"tenant_id"`
+		EventID       string          `json:"event_id"`
+		EventType     string          `json:"event_type"`
+		WorkflowType  string          `json:"workflow_type"`
+		NodeID        string          `json:"node_id"`
+		AggregateID   string          `json:"aggregate_id"`
+		CorrelationID string          `json:"correlation_id"`
+		Payload       json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		slog.Warn("notification intake skipping malformed JSON domain event", "topic", rec.Topic, "error", err)
+		return nil
+	}
+	if envelope.TenantID == "" || envelope.EventID == "" || envelope.EventType == "" {
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+	already, err := svc.Store().RecordInboxEvent(ctx, envelope.TenantID, rec.Topic, envelope.EventID, digest, time.Now().UTC())
+	if err != nil || already {
+		return err
+	}
+	payloadMap := make(map[string]any)
+	if len(envelope.Payload) > 0 {
+		_ = json.Unmarshal(envelope.Payload, &payloadMap)
+	}
+	wfType := envelope.WorkflowType
+	if wfType == "" {
+		if v, ok := payloadMap["workflow_type"].(string); ok {
+			wfType = v
+		}
+	}
+	nodeID := envelope.NodeID
+	if nodeID == "" {
+		if v, ok := payloadMap["node_id"].(string); ok {
+			nodeID = v
+		}
+	}
+	triggered, evalErr := svc.EvaluateDomainEvent(ctx, application.DomainEvent{
+		TenantID:      envelope.TenantID,
+		EventID:       envelope.EventID,
+		EventType:     envelope.EventType,
+		WorkflowType:  wfType,
+		NodeID:        nodeID,
+		AggregateID:   envelope.AggregateID,
+		CorrelationID: envelope.CorrelationID,
+		Payload:       payloadMap,
+	})
+	if evalErr != nil {
+		slog.Warn("notification domain trigger evaluation failed", "event_id", envelope.EventID, "error", evalErr)
+		return nil
+	}
+	if triggered > 0 {
+		slog.Info("notification domain trigger fired", "event_id", envelope.EventID, "event_type", envelope.EventType, "triggered_rules", triggered)
+	}
+	return nil
+}
+
+func bytesTrimSpace(in []byte) []byte {
+	start, end := 0, len(in)
+	for start < end && (in[start] == ' ' || in[start] == '\t' || in[start] == '\r' || in[start] == '\n') {
+		start++
+	}
+	for end > start && (in[end-1] == ' ' || in[end-1] == '\t' || in[end-1] == '\r' || in[end-1] == '\n') {
+		end--
+	}
+	return in[start:end]
 }
 
 func newKafkaConsumer(c kafkaconfig.Consumer) (*kgo.Client, error) {

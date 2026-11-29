@@ -53,9 +53,10 @@ func (s *Store) Create(ctx context.Context, command application.CreateCommand) (
 		return result, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO customer_cases
-		(tenant_id,id,customer_ref,workflow_type,workflow_version,business_status,orchestration_status,row_version,created_at,created_by,updated_at,updated_by)
-		VALUES($1,$2,$3,$4,$5,'SUBMITTED','START_PENDING',1,$6,$7,$6,$7)`,
-		request.TenantID, command.CaseID, request.CustomerRef, request.WorkflowType, request.WorkflowVersion, command.Now, request.ActorID)
+		(tenant_id,id,customer_ref,offering_id,offering_version_id,branch_ref,workflow_type,workflow_version,business_status,orchestration_status,row_version,created_at,created_by,updated_at,updated_by)
+		VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8,'SUBMITTED','START_PENDING',1,$9,$10,$9,$10)`,
+		request.TenantID, command.CaseID, request.CustomerRef, request.OfferingID, request.OfferingVersionID, request.BranchRef,
+		request.WorkflowType, request.WorkflowVersion, command.Now, request.ActorID)
 	if err != nil {
 		return result, err
 	}
@@ -89,6 +90,7 @@ func (s *Store) Create(ctx context.Context, command application.CreateCommand) (
 		return result, err
 	}
 	result.Case = application.Case{TenantID: request.TenantID, ID: command.CaseID, CustomerRef: request.CustomerRef,
+		OfferingID: request.OfferingID, OfferingVersionID: request.OfferingVersionID, BranchRef: request.BranchRef,
 		WorkflowType: request.WorkflowType, WorkflowVersion: request.WorkflowVersion, BusinessStatus: "SUBMITTED", OrchestrationStatus: "START_PENDING",
 		Version: 1, CreatedAt: command.Now, UpdatedAt: command.Now}
 	return result, tx.Commit(ctx)
@@ -104,10 +106,11 @@ type queryRow interface {
 
 func get(ctx context.Context, q queryRow, tenantID, caseID uuid.UUID) (application.Case, error) {
 	var value application.Case
-	err := q.QueryRow(ctx, `SELECT tenant_id,id,customer_ref,workflow_type,workflow_version,business_status,orchestration_status,
+	err := q.QueryRow(ctx, `SELECT tenant_id,id,customer_ref,offering_id,offering_version_id,COALESCE(branch_ref,''),workflow_type,workflow_version,business_status,orchestration_status,
 		COALESCE(workflow_instance_id,''),row_version,created_at,updated_at FROM customer_cases
 		WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenantID, caseID).Scan(
-		&value.TenantID, &value.ID, &value.CustomerRef, &value.WorkflowType, &value.WorkflowVersion, &value.BusinessStatus,
+		&value.TenantID, &value.ID, &value.CustomerRef, &value.OfferingID, &value.OfferingVersionID, &value.BranchRef,
+		&value.WorkflowType, &value.WorkflowVersion, &value.BusinessStatus,
 		&value.OrchestrationStatus, &value.WorkflowInstanceID, &value.Version, &value.CreatedAt, &value.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return value, application.ErrNotFound

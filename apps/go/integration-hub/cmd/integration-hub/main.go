@@ -12,6 +12,7 @@ import (
 
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/httpapi"
+	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/outbound"
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/postgres"
 	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
 )
@@ -22,8 +23,13 @@ func main() {
 	defer stop()
 
 	hosts := splitNonEmpty(envOr("INTEGRATION_ALLOWED_EGRESS_HOSTS", "esb.bank.example,aml.bank.example"))
+	var dispatcher application.Dispatcher
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("INTEGRATION_ENABLE_HTTP_DISPATCHER")), "true") {
+		dispatcher = outbound.NewHTTPDispatcher(false)
+	}
 	svc := application.NewService(application.Config{
 		AllowedEgressHosts: hosts,
+		Dispatcher:         dispatcher,
 	})
 
 	var pgStore *postgres.Store
@@ -35,8 +41,13 @@ func main() {
 			os.Exit(1)
 		}
 		defer pgStore.Close()
+		svc.SetPersistence(pgStore)
 		svc.SetOutboxSink(pgStore.AppendOutbox)
-		logger.Info("integration-hub connected to PostgreSQL")
+		if err := svc.Hydrate(ctx); err != nil {
+			logger.Error("integration-hub hydrate from postgres failed", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("integration-hub connected to PostgreSQL and hydrated state")
 
 		if brokers := splitNonEmpty(os.Getenv("INTEGRATION_KAFKA_BROKERS")); len(brokers) > 0 {
 			pub, pubErr := odsruntime.NewKafkaPublisher(brokers, "integration-hub-outbox", 5*time.Second)

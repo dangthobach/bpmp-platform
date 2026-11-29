@@ -41,8 +41,13 @@ func main() {
 			os.Exit(1)
 		}
 		defer pgStore.Close()
+		svc.SetPersistence(pgStore)
 		svc.SetOutboxSink(pgStore.AppendOutbox)
-		logger.Info("document-adapter connected to PostgreSQL")
+		if err := svc.Hydrate(ctx); err != nil {
+			logger.Error("document-adapter hydrate from postgres failed", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("document-adapter connected to PostgreSQL and hydrated state")
 
 		if brokers := splitNonEmpty(os.Getenv("DOCUMENT_KAFKA_BROKERS")); len(brokers) > 0 {
 			pub, pubErr := odsruntime.NewKafkaPublisher(brokers, "document-adapter-outbox", 5*time.Second)

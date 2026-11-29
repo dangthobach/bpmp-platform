@@ -18,27 +18,33 @@ var (
 )
 
 type Case struct {
-	TenantID            uuid.UUID `json:"tenant_id"`
-	ID                  uuid.UUID `json:"id"`
-	CustomerRef         string    `json:"customer_ref"`
-	WorkflowType        string    `json:"workflow_type"`
-	WorkflowVersion     string    `json:"workflow_version"`
-	BusinessStatus      string    `json:"business_status"`
-	OrchestrationStatus string    `json:"orchestration_status"`
-	WorkflowInstanceID  string    `json:"workflow_instance_id,omitempty"`
-	Version             int64     `json:"version"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	TenantID            uuid.UUID  `json:"tenant_id"`
+	ID                  uuid.UUID  `json:"id"`
+	CustomerRef         string     `json:"customer_ref"`
+	OfferingID          *uuid.UUID `json:"offering_id,omitempty"`
+	OfferingVersionID   *uuid.UUID `json:"offering_version_id,omitempty"`
+	BranchRef           string     `json:"branch_ref,omitempty"`
+	WorkflowType        string     `json:"workflow_type"`
+	WorkflowVersion     string     `json:"workflow_version"`
+	BusinessStatus      string     `json:"business_status"`
+	OrchestrationStatus string     `json:"orchestration_status"`
+	WorkflowInstanceID  string     `json:"workflow_instance_id,omitempty"`
+	Version             int64      `json:"version"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 type CreateRequest struct {
-	TenantID        uuid.UUID
-	ActorID         string
-	IdempotencyKey  string
-	CorrelationID   string
-	CustomerRef     string
-	WorkflowType    string
-	WorkflowVersion string
+	TenantID          uuid.UUID
+	ActorID           string
+	IdempotencyKey    string
+	CorrelationID     string
+	CustomerRef       string
+	OfferingID        *uuid.UUID
+	OfferingVersionID *uuid.UUID
+	BranchRef         string
+	WorkflowType      string
+	WorkflowVersion   string
 }
 
 type CreateResult struct {
@@ -135,9 +141,10 @@ type Repository interface {
 }
 
 type Service struct {
-	repo  Repository
-	now   func() time.Time
-	newID func() uuid.UUID
+	repo      Repository
+	offerings OfferingRepository
+	now       func() time.Time
+	newID     func() uuid.UUID
 }
 
 func NewService(repo Repository, now func() time.Time, newID func() uuid.UUID) (*Service, error) {
@@ -147,23 +154,51 @@ func NewService(repo Repository, now func() time.Time, newID func() uuid.UUID) (
 	return &Service{repo: repo, now: now, newID: newID}, nil
 }
 
+func (s *Service) WithOfferings(repo OfferingRepository) *Service {
+	s.offerings = repo
+	return s
+}
+
 func (s *Service) Create(ctx context.Context, request CreateRequest) (CreateResult, error) {
 	request.ActorID = strings.TrimSpace(request.ActorID)
 	request.IdempotencyKey = strings.TrimSpace(request.IdempotencyKey)
 	request.CorrelationID = strings.TrimSpace(request.CorrelationID)
 	request.CustomerRef = strings.TrimSpace(request.CustomerRef)
+	request.BranchRef = strings.TrimSpace(request.BranchRef)
 	request.WorkflowType = strings.TrimSpace(request.WorkflowType)
 	request.WorkflowVersion = strings.TrimSpace(request.WorkflowVersion)
+	if request.OfferingVersionID != nil && *request.OfferingVersionID != uuid.Nil {
+		if s.offerings == nil {
+			return CreateResult{}, ErrInvalid
+		}
+		ver, err := s.offerings.GetOfferingVersion(ctx, request.TenantID, *request.OfferingVersionID)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		if ver.Status != "PUBLISHED" {
+			return CreateResult{}, ErrConflict
+		}
+		offeringID := ver.OfferingID
+		request.OfferingID = &offeringID
+		request.WorkflowType = ver.WorkflowType
+		request.WorkflowVersion = ver.WorkflowVersion
+	}
 	if request.TenantID == uuid.Nil || request.ActorID == "" || request.IdempotencyKey == "" || request.CorrelationID == "" ||
 		request.CustomerRef == "" || request.WorkflowType == "" || request.WorkflowVersion == "" || len(request.ActorID) > 256 || len(request.IdempotencyKey) > 256 ||
-		len(request.CorrelationID) > 256 || len(request.CustomerRef) > 256 || len(request.WorkflowType) > 128 || len(request.WorkflowVersion) > 128 {
+		len(request.CorrelationID) > 256 || len(request.CustomerRef) > 256 || len(request.WorkflowType) > 128 || len(request.WorkflowVersion) > 128 || len(request.BranchRef) > 128 {
 		return CreateResult{}, ErrInvalid
 	}
+	var offeringVerStr string
+	if request.OfferingVersionID != nil {
+		offeringVerStr = request.OfferingVersionID.String()
+	}
 	intent, _ := json.Marshal(struct {
-		CustomerRef     string `json:"customer_ref"`
-		WorkflowType    string `json:"workflow_type"`
-		WorkflowVersion string `json:"workflow_version"`
-	}{request.CustomerRef, request.WorkflowType, request.WorkflowVersion})
+		CustomerRef       string `json:"customer_ref"`
+		WorkflowType      string `json:"workflow_type"`
+		WorkflowVersion   string `json:"workflow_version"`
+		OfferingVersionID string `json:"offering_version_id,omitempty"`
+		BranchRef         string `json:"branch_ref,omitempty"`
+	}{request.CustomerRef, request.WorkflowType, request.WorkflowVersion, offeringVerStr, request.BranchRef})
 	command := CreateCommand{Request: request, CaseID: s.newID(), EventID: s.newID(), Digest: sha256.Sum256(intent), Now: s.now().UTC()}
 	if command.CaseID == uuid.Nil || command.EventID == uuid.Nil || command.CaseID == command.EventID || command.Now.IsZero() {
 		return CreateResult{}, ErrInvalid

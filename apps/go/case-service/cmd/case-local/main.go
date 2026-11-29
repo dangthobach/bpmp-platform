@@ -29,8 +29,9 @@ import (
 )
 
 type handler struct {
-	service *application.Service
-	proof   *actorcontext.Verifier
+	service   *application.Service
+	offerings *application.OfferingService
+	proof     *actorcontext.Verifier
 }
 
 func main() {
@@ -69,6 +70,11 @@ func run(address string) error {
 	if err != nil {
 		return err
 	}
+	service.WithOfferings(store)
+	offeringService, err := application.NewOfferingService(store, time.Now, uuid.New)
+	if err != nil {
+		return err
+	}
 	keyID, workloadID := os.Getenv("CASE_ACTOR_PROOF_KEY_ID"), os.Getenv("CASE_ACTOR_WORKLOAD_ID")
 	proofBytes, err := os.ReadFile(os.Getenv("CASE_ACTOR_PROOF_PUBLIC_KEY"))
 	if err != nil || len(proofBytes) != ed25519.PublicKeySize || keyID == "" || workloadID != "case-service" {
@@ -79,7 +85,7 @@ func run(address string) error {
 	if err != nil {
 		return err
 	}
-	h := &handler{service: service, proof: proofVerifier}
+	h := &handler{service: service, offerings: offeringService, proof: proofVerifier}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -89,6 +95,12 @@ func run(address string) error {
 	mux.HandleFunc("GET /v1/customer-cases/{caseID}", h.get)
 	mux.HandleFunc("GET /v1/customer-cases/{caseID}/timeline", h.timeline)
 	mux.HandleFunc("GET /v1/customer-cases/{caseID}/process-events", h.processEvents)
+	mux.HandleFunc("GET /v1/service-offerings", h.listOfferings)
+	mux.HandleFunc("POST /v1/service-offerings", h.createOffering)
+	mux.HandleFunc("GET /v1/service-offerings/{offeringID}", h.getOffering)
+	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions", h.createOfferingVersion)
+	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions/{versionID}/publish", h.publishOfferingVersion)
+	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions/{versionID}/retire", h.retireOfferingVersion)
 	certificate, err := tls.LoadX509KeyPair(os.Getenv("CASE_SERVER_CERTIFICATE"), os.Getenv("CASE_SERVER_PRIVATE_KEY"))
 	if err != nil {
 		return errors.New("Case API TLS identity is invalid")
@@ -161,9 +173,11 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var body struct {
-		CustomerRef     string `json:"customer_ref"`
-		WorkflowType    string `json:"workflow_type"`
-		WorkflowVersion string `json:"workflow_version"`
+		CustomerRef       string `json:"customer_ref"`
+		OfferingVersionID string `json:"offering_version_id"`
+		BranchRef         string `json:"branch_ref"`
+		WorkflowType      string `json:"workflow_type"`
+		WorkflowVersion   string `json:"workflow_version"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -171,9 +185,19 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "invalid_body")
 		return
 	}
+	var offeringVersionID *uuid.UUID
+	if strings.TrimSpace(body.OfferingVersionID) != "" {
+		parsed, parseErr := uuid.Parse(strings.TrimSpace(body.OfferingVersionID))
+		if parseErr != nil {
+			writeProblem(w, http.StatusBadRequest, "invalid_offering_version_id")
+			return
+		}
+		offeringVersionID = &parsed
+	}
 	result, err := h.service.Create(r.Context(), application.CreateRequest{
 		TenantID: tenant, ActorID: actor, IdempotencyKey: r.Header.Get("Idempotency-Key"),
 		CorrelationID: r.Header.Get("X-Correlation-ID"), CustomerRef: body.CustomerRef,
+		OfferingVersionID: offeringVersionID, BranchRef: body.BranchRef,
 		WorkflowType: body.WorkflowType, WorkflowVersion: body.WorkflowVersion,
 	})
 	if err != nil {

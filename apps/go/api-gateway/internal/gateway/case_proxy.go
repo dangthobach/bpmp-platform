@@ -14,7 +14,10 @@ import (
 	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
 )
 
-const casePath = "/v1/customer-cases"
+const (
+	casePath     = "/v1/customer-cases"
+	offeringPath = "/v1/service-offerings"
+)
 
 type caseProxy struct {
 	client  httpDoer
@@ -62,7 +65,12 @@ func (h *Handler) proxyCase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errForbidden)
 		return
 	}
-	if r.Method == http.MethodPost && (!validID(scope.commandID) || !validID(scope.idempotencyKey)) {
+	isOffering := r.URL.Path == offeringPath || strings.HasPrefix(r.URL.Path, offeringPath+"/")
+	basePath := casePath
+	if isOffering {
+		basePath = offeringPath
+	}
+	if r.Method == http.MethodPost && !isOffering && (!validID(scope.commandID) || !validID(scope.idempotencyKey)) {
 		writeError(w, errInvalid)
 		return
 	}
@@ -70,19 +78,19 @@ func (h *Handler) proxyCase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInvalid)
 		return
 	}
-	if r.Method == http.MethodPost && (r.URL.Path != casePath || r.ContentLength > scope.runtimePolicy.MaxRequestBodyBytes) {
+	if r.Method == http.MethodPost && ((!isOffering && r.URL.Path != casePath) || r.ContentLength > scope.runtimePolicy.MaxRequestBodyBytes) {
 		writeError(w, errInvalid)
 		return
 	}
-	if len(r.URL.Path) > len(casePath) && !strings.HasPrefix(r.URL.Path, casePath+"/") {
+	if len(r.URL.Path) > len(basePath) && !strings.HasPrefix(r.URL.Path, basePath+"/") {
 		writeError(w, errInvalid)
 		return
 	}
-	if len(r.URL.Path) < len(casePath) {
+	if len(r.URL.Path) < len(basePath) {
 		writeError(w, errInvalid)
 		return
 	}
-	if len(r.URL.Path) > len(casePath) && strings.Contains(r.URL.Path[len(casePath)+1:], "..") {
+	if len(r.URL.Path) > len(basePath) && strings.Contains(r.URL.Path[len(basePath)+1:], "..") {
 		writeError(w, errInvalid)
 		return
 	}

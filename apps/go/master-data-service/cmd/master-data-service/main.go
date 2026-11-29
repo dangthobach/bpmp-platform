@@ -32,8 +32,13 @@ func main() {
 			os.Exit(1)
 		}
 		defer pgStore.Close()
+		svc.SetPersistence(pgStore)
 		svc.SetOutboxSink(pgStore.AppendOutbox)
-		logger.Info("master-data-service connected to PostgreSQL")
+		if err := svc.Hydrate(ctx); err != nil {
+			logger.Error("master-data-service hydrate from postgres failed", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("master-data-service connected to PostgreSQL and hydrated state")
 
 		if brokers := splitNonEmpty(os.Getenv("MDM_KAFKA_BROKERS")); len(brokers) > 0 {
 			pub, pubErr := odsruntime.NewKafkaPublisher(brokers, "master-data-outbox", 5*time.Second)

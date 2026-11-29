@@ -1,0 +1,130 @@
+package application
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type stubOfferingRepo struct {
+	version ServiceOfferingVersion
+	err     error
+}
+
+func (s *stubOfferingRepo) CreateOffering(context.Context, ServiceOffering, *ServiceOfferingVersion, string) (OfferingDetail, error) {
+	return OfferingDetail{}, nil
+}
+func (s *stubOfferingRepo) ListOfferings(context.Context, uuid.UUID, string, int) ([]ServiceOffering, error) {
+	return nil, nil
+}
+func (s *stubOfferingRepo) GetOfferingDetail(context.Context, uuid.UUID, uuid.UUID) (OfferingDetail, error) {
+	return OfferingDetail{}, nil
+}
+func (s *stubOfferingRepo) CreateOfferingVersion(context.Context, ServiceOfferingVersion) (ServiceOfferingVersion, error) {
+	return ServiceOfferingVersion{}, nil
+}
+func (s *stubOfferingRepo) PublishOfferingVersion(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, time.Time) (ServiceOfferingVersion, error) {
+	return ServiceOfferingVersion{}, nil
+}
+func (s *stubOfferingRepo) RetireOfferingVersion(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, time.Time) (ServiceOfferingVersion, error) {
+	return ServiceOfferingVersion{}, nil
+}
+func (s *stubOfferingRepo) GetOfferingVersion(context.Context, uuid.UUID, uuid.UUID) (ServiceOfferingVersion, error) {
+	return s.version, s.err
+}
+
+type captureCaseRepo struct {
+	last CreateCommand
+}
+
+func (c *captureCaseRepo) Create(_ context.Context, cmd CreateCommand) (CreateResult, error) {
+	c.last = cmd
+	return CreateResult{Case: Case{
+		TenantID:          cmd.Request.TenantID,
+		ID:                cmd.CaseID,
+		CustomerRef:       cmd.Request.CustomerRef,
+		OfferingID:        cmd.Request.OfferingID,
+		OfferingVersionID: cmd.Request.OfferingVersionID,
+		WorkflowType:      cmd.Request.WorkflowType,
+		WorkflowVersion:   cmd.Request.WorkflowVersion,
+	}}, nil
+}
+func (c *captureCaseRepo) Get(context.Context, uuid.UUID, uuid.UUID) (Case, error) { return Case{}, nil }
+func (c *captureCaseRepo) GetView(context.Context, uuid.UUID, uuid.UUID) (CaseView, error) {
+	return CaseView{}, nil
+}
+func (c *captureCaseRepo) Timeline(context.Context, uuid.UUID, uuid.UUID, int64, int) ([]TimelineEntry, error) {
+	return nil, nil
+}
+func (c *captureCaseRepo) ProcessEvents(context.Context, uuid.UUID, uuid.UUID, int64, int) (ProcessEventPage, error) {
+	return ProcessEventPage{}, nil
+}
+func (c *captureCaseRepo) Search(context.Context, uuid.UUID, string, time.Time, uuid.UUID, int) (SearchPage, error) {
+	return SearchPage{}, nil
+}
+
+func TestCreateCaseResolvesPublishedOfferingVersion(t *testing.T) {
+	t.Parallel()
+	tenantID := uuid.New()
+	offeringID := uuid.New()
+	versionID := uuid.New()
+	repo := &captureCaseRepo{}
+	svc, err := NewService(repo, time.Now, uuid.New)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.WithOfferings(&stubOfferingRepo{version: ServiceOfferingVersion{
+		TenantID:        tenantID,
+		ID:              versionID,
+		OfferingID:      offeringID,
+		Status:          "PUBLISHED",
+		WorkflowType:    "retail_loan_process",
+		WorkflowVersion: "3",
+	}})
+
+	res, err := svc.Create(context.Background(), CreateRequest{
+		TenantID:          tenantID,
+		ActorID:           "actor-1",
+		IdempotencyKey:    "idem-1",
+		CorrelationID:     "corr-1",
+		CustomerRef:       "cust-001",
+		OfferingVersionID: &versionID,
+		WorkflowType:      "client-spoofed",
+		WorkflowVersion:   "999",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if res.Case.WorkflowType != "retail_loan_process" || res.Case.WorkflowVersion != "3" {
+		t.Fatalf("expected workflow resolved from offering, got %s@%s", res.Case.WorkflowType, res.Case.WorkflowVersion)
+	}
+	if res.Case.OfferingID == nil || *res.Case.OfferingID != offeringID {
+		t.Fatalf("expected offering_id %s, got %v", offeringID, res.Case.OfferingID)
+	}
+}
+
+func TestCreateCaseRejectsUnpublishedOfferingVersion(t *testing.T) {
+	t.Parallel()
+	tenantID := uuid.New()
+	versionID := uuid.New()
+	svc, _ := NewService(&captureCaseRepo{}, time.Now, uuid.New)
+	svc.WithOfferings(&stubOfferingRepo{version: ServiceOfferingVersion{
+		TenantID: tenantID,
+		ID:       versionID,
+		Status:   "DRAFT",
+	}})
+
+	_, err := svc.Create(context.Background(), CreateRequest{
+		TenantID:          tenantID,
+		ActorID:           "actor-1",
+		IdempotencyKey:    "idem-2",
+		CorrelationID:     "corr-2",
+		CustomerRef:       "cust-002",
+		OfferingVersionID: &versionID,
+	})
+	if err != ErrConflict {
+		t.Fatalf("expected ErrConflict for draft offering, got %v", err)
+	}
+}

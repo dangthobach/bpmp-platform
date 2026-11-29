@@ -33,13 +33,24 @@ func main() {
 			os.Exit(1)
 		}
 		defer pgStore.Close()
-		logger.Info("audit-projection connected to PostgreSQL")
+		svc.SetReader(pgStore)
+		logger.Info("audit-projection connected to PostgreSQL (read+write enabled)")
 	}
 
 	if brokers := splitNonEmpty(os.Getenv("AUDIT_KAFKA_BROKERS")); len(brokers) > 0 {
 		topics := splitNonEmpty(envOr(
 			"AUDIT_KAFKA_TOPICS",
-			"bpmp.case.events.v1.e2e,bpmp.document.events.v1.e2e,bpmp.integration.events.v1.e2e,bpmp.mdm.events.v1.e2e",
+			strings.Join([]string{
+				"bpmp.case.events.v1.e2e",
+				"bpmp.document.events.v1.e2e",
+				"bpmp.integration.events.v1.e2e",
+				"bpmp.mdm.events.v1.e2e",
+				"bpmp.engine.committed-events",
+				"bpmp.human.work-item-changes",
+				"bpmp.authoring.deployments",
+				"bpmp.notification.delivery-events",
+				"bpmp.authz.audit",
+			}, ","),
 		))
 		groupID := envOr("AUDIT_KAFKA_GROUP", "bpmp.audit-projection.v1.e2e")
 		go func() {

@@ -213,6 +213,7 @@ type Service struct {
 	idempotency  map[string]idempotencyEntry
 	outbox       []OutboxEvent
 	outboxSink   func(context.Context, OutboxEvent) error
+	persistence  Persistence
 }
 
 func (s *Service) SetOutboxSink(sink func(context.Context, OutboxEvent) error) {
@@ -276,7 +277,7 @@ func (s *Service) validateEgressURL(raw string) error {
 	return nil
 }
 
-func (s *Service) CreateEndpoint(_ context.Context, actor Actor, req CreateEndpointRequest) (Endpoint, error) {
+func (s *Service) CreateEndpoint(ctx context.Context, actor Actor, req CreateEndpointRequest) (Endpoint, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Endpoint{}, ErrUnauthorized
 	}
@@ -330,6 +331,9 @@ func (s *Service) CreateEndpoint(_ context.Context, actor Actor, req CreateEndpo
 		Version:                 1,
 		CreatedAt:               now,
 		UpdatedAt:               now,
+	}
+	if err := s.persistEndpoint(ctx, *ep); err != nil {
+		return Endpoint{}, err
 	}
 	s.endpoints[id] = ep
 	s.circuits[id] = &circuitTracker{state: CircuitClosed}
@@ -470,6 +474,7 @@ func (s *Service) executeAttempt(ctx context.Context, endpointID, deliveryID str
 		circuit.consecutiveFail = 0
 		circuit.state = CircuitClosed
 		ep.CircuitState = CircuitClosed
+		_ = s.persistDelivery(ctx, *del)
 		s.appendOutbox(del.TenantID, del.ID, del.Version, "IntegrationDeliverySucceeded", del.CorrelationID, map[string]any{
 			"delivery_id": del.ID, "endpoint_id": del.EndpointID,
 		}, doneAt)
@@ -487,11 +492,13 @@ func (s *Service) executeAttempt(ctx context.Context, endpointID, deliveryID str
 		del.Status = DeliveryReconciling
 		next := doneAt.Add(10 * time.Second)
 		del.NextAttemptAt = &next
+		_ = s.persistDelivery(ctx, *del)
 		return *del, nil
 	}
 	if outcome.ResponseClass == "4xx" || del.AttemptCount >= del.MaxAttempts {
 		del.Status = DeliveryFailedTerminal
 		del.NextAttemptAt = nil
+		_ = s.persistDelivery(ctx, *del)
 		s.appendOutbox(del.TenantID, del.ID, del.Version, "IntegrationDeliveryFailedTerminal", del.CorrelationID, map[string]any{
 			"delivery_id": del.ID, "response_class": outcome.ResponseClass,
 		}, doneAt)
@@ -502,6 +509,7 @@ func (s *Service) executeAttempt(ctx context.Context, endpointID, deliveryID str
 	backoff := time.Duration(1<<min(del.AttemptCount, 5)) * time.Second
 	next := doneAt.Add(backoff)
 	del.NextAttemptAt = &next
+	_ = s.persistDelivery(ctx, *del)
 	return *del, nil
 }
 
@@ -557,7 +565,7 @@ func (s *Service) RetryDelivery(ctx context.Context, actor Actor, req RetryDeliv
 	return updated, false, err
 }
 
-func (s *Service) CompensateDelivery(_ context.Context, actor Actor, deliveryID string, expectedVersion int64, reason string) (Delivery, error) {
+func (s *Service) CompensateDelivery(ctx context.Context, actor Actor, deliveryID string, expectedVersion int64, reason string) (Delivery, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Delivery{}, ErrUnauthorized
 	}
@@ -577,10 +585,15 @@ func (s *Service) CompensateDelivery(_ context.Context, actor Actor, deliveryID 
 		return Delivery{}, ErrConflict
 	}
 	now := s.cfg.Now().UTC()
-	del.Status = DeliveryCompensated
-	del.NextAttemptAt = nil
-	del.Version++
-	del.UpdatedAt = now
+	nextDel := *del
+	nextDel.Status = DeliveryCompensated
+	nextDel.NextAttemptAt = nil
+	nextDel.Version++
+	nextDel.UpdatedAt = now
+	if err := s.persistDelivery(ctx, nextDel); err != nil {
+		return Delivery{}, err
+	}
+	*del = nextDel
 	s.appendOutbox(del.TenantID, del.ID, del.Version, "IntegrationDeliveryCompensated", actor.CorrelationID, map[string]any{
 		"delivery_id": del.ID, "reason": reason,
 	}, now)

@@ -323,6 +323,18 @@ func run(path string) error {
 	if value.AuditProjectionURL != "" {
 		handlerOptions = append(handlerOptions, gateway.WithAuditProjectionProxy(newMTLSHTTPClient(value.UpstreamTLS.AuditProjectionServerName), value.AuditProjectionURL))
 	}
+	if value.OrganizationURL != "" {
+		var orgClient *http.Client
+		if strings.HasPrefix(value.OrganizationURL, "https://") {
+			orgClient = newMTLSHTTPClient(value.UpstreamTLS.OrganizationServerName)
+		} else {
+			orgClient = &http.Client{
+				Transport:     platformtelemetry.HTTPTransport(&http.Transport{MaxIdleConnsPerHost: 64, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 10 * time.Second}),
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			}
+		}
+		handlerOptions = append(handlerOptions, gateway.WithOrganizationProxy(orgClient, value.OrganizationURL))
+	}
 	if value.OIDC.Enabled {
 		oidcRoots, rootErr := certPool(value.OIDC.CAFile)
 		if rootErr != nil {

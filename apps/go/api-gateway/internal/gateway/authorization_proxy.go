@@ -18,6 +18,7 @@ import (
 type issuedActorContext struct {
 	proof        []byte
 	capabilities []string
+	roles        []string
 }
 
 type actorContextResponse struct {
@@ -162,7 +163,11 @@ func (p *authorizationProxy) issueActorContext(
 	if err != nil || len(proof) == 0 || int64(len(proof)) > maxResponseBytes {
 		return issuedActorContext{}, errUpstream
 	}
-	return issuedActorContext{proof: proof, capabilities: append([]string(nil), decoded.Capabilities...)}, nil
+	return issuedActorContext{
+		proof:        proof,
+		capabilities: append([]string(nil), decoded.Capabilities...),
+		roles:        append([]string(nil), decoded.Roles...),
+	}, nil
 }
 
 func (p *authorizationProxy) resolveOIDCSubject(
@@ -298,7 +303,8 @@ func actorContextAudience(path, gatewayWorkloadID string) (string, bool) {
 	switch {
 	case path == "/realtime/v1/events":
 		return "cockpit-gateway", true
-	case path == "/v1/customer-cases" || strings.HasPrefix(path, "/v1/customer-cases/"):
+	case path == "/v1/customer-cases" || strings.HasPrefix(path, "/v1/customer-cases/") ||
+		path == "/v1/service-offerings" || strings.HasPrefix(path, "/v1/service-offerings/"):
 		return "case-service", true
 	case path == notificationPath || strings.HasPrefix(path, notificationPath+"/"):
 		return "notification-service", true
@@ -316,8 +322,20 @@ func actorContextAudience(path, gatewayWorkloadID string) (string, bool) {
 		strings.HasPrefix(path, "/v1/query-exports"),
 		strings.HasPrefix(path, "/v1/ops/"):
 		return "projection-service", true
+	case path == "/v1/documents" || strings.HasPrefix(path, "/v1/documents/"):
+		return "document-adapter", true
+	case path == "/v1/admin/endpoints" || strings.HasPrefix(path, "/v1/admin/endpoints/") || strings.HasPrefix(path, "/v1/admin/integration/"):
+		return "integration-hub", true
+	case path == "/v1/mdm" || strings.HasPrefix(path, "/v1/mdm/"):
+		return "master-data-service", true
+	case path == "/v1/audit" || strings.HasPrefix(path, "/v1/audit/"):
+		return "audit-projection", true
 	case strings.HasPrefix(path, "/v1/workflows/"),
 		strings.HasPrefix(path, "/v1/access/"),
+		strings.HasPrefix(path, "/v1/admin/tenants"),
+		strings.HasPrefix(path, "/v1/organizations"),
+		strings.HasPrefix(path, "/v1/branch-scopes/"),
+		strings.HasPrefix(path, "/v1/governance/"),
 		strings.HasPrefix(path, "/v1/configuration/"),
 		path == "/v1/runtime/browser-configuration":
 		return gatewayWorkloadID, gatewayWorkloadID != ""

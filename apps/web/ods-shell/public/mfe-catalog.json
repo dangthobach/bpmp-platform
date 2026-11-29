@@ -14,6 +14,15 @@
       "requiredCapabilities": ["task.read"]
     },
     {
+      "name": "studio-mfe",
+      "routeBasePath": "/studio",
+      "entry": "http://127.0.0.1:4302/mf-manifest.json",
+      "exposedModule": "route",
+      "contractVersion": "1.0",
+      "minShellVersion": "1.0",
+      "requiredCapabilities": ["authoring.listProcessModel"]
+    },
+    {
       "name": "case-mfe",
       "routeBasePath": "/cases",
       "entry": "http://127.0.0.1:4303/mf-manifest.json",

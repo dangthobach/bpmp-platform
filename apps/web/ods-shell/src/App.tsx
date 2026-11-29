@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createCallApi } from "@ods/call-api";
-import type { PlatformServices, RemoteCatalog } from "@ods/mfe-contract";
+import type { PlatformServices, PlatformSession, RemoteCatalog } from "@ods/mfe-contract";
 import { Box, ErrorPanel, LoadingPanel, OdsThemeProvider, Page } from "@ods/shared-ui";
 import { initializeBrowserTelemetry, recordComponentError, startApiTrace } from "@ods/telemetry";
 import { loadShellConfig, type ShellConfig } from "./config";
@@ -8,7 +8,7 @@ import { loadCatalog } from "./federation/catalog";
 import { createCatalogSignatureVerifier } from "./federation/signature";
 import { federationRuntime } from "./federation/runtime";
 import { RemoteSlot } from "./federation/RemoteSlot";
-import { navigateShell, resolveRemoteForPath } from "./navigation";
+import { filterRemotesByCapabilities, navigateShell, resolveRemoteForPath } from "./navigation";
 import { WorkspaceSidebar, formatRemoteName } from "./components/WorkspaceSidebar";
 import { WorkspaceNavbar } from "./components/WorkspaceNavbar";
 
@@ -16,16 +16,9 @@ type CatalogState =
   | { status: "loading" }
   | { status: "ready"; catalog: RemoteCatalog }
   | { status: "failed"; error: Error };
-type SessionSummary = {
-  tenantId: string;
-  tenantCode?: string;
-  tenantName?: string;
-  actorId: string;
-  actorUsername?: string;
-};
 type AuthState =
   | { status: "checking" }
-  | { status: "authenticated"; session: SessionSummary | null }
+  | { status: "authenticated"; session: PlatformSession | null }
   | { status: "failed"; error: Error };
 
 export function App(): ReactNode {
@@ -38,6 +31,7 @@ export function App(): ReactNode {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [moduleSearch, setModuleSearch] = useState("");
   const config = bootstrap?.config;
+  const session = auth.status === "authenticated" ? auth.session : null;
   const platform = useMemo<PlatformServices>(() => ({
     callApi: createCallApi({
       defaultTimeoutMs: config?.apiTimeoutMs ?? 15_000,
@@ -47,7 +41,8 @@ export function App(): ReactNode {
     }),
     navigate: navigateShell,
     reportError,
-  }), [config?.apiTimeoutMs, config?.maxApiResponseBytes]);
+    session,
+  }), [config?.apiTimeoutMs, config?.maxApiResponseBytes, session]);
 
   useEffect(() => {
     let active = true;
@@ -59,7 +54,7 @@ export function App(): ReactNode {
           return;
         }
         if (!response.ok) throw new Error(`Session lookup failed (${response.status})`);
-        let session: SessionSummary | null = null;
+        let parsedSession: PlatformSession | null = null;
         try {
           const payload = await response.json() as {
             tenant_id?: unknown;
@@ -67,20 +62,30 @@ export function App(): ReactNode {
             tenant_name?: unknown;
             actor_id?: unknown;
             actor_username?: unknown;
+            capabilities?: unknown;
+            roles?: unknown;
           };
           if (typeof payload.tenant_id === "string" && typeof payload.actor_id === "string") {
-            session = {
+            const capabilities = Array.isArray(payload.capabilities)
+              ? payload.capabilities.filter((item): item is string => typeof item === "string")
+              : undefined;
+            const roles = Array.isArray(payload.roles)
+              ? payload.roles.filter((item): item is string => typeof item === "string")
+              : undefined;
+            parsedSession = {
               tenantId: payload.tenant_id,
               ...(typeof payload.tenant_code === "string" && payload.tenant_code ? { tenantCode: payload.tenant_code } : {}),
               ...(typeof payload.tenant_name === "string" && payload.tenant_name ? { tenantName: payload.tenant_name } : {}),
               actorId: payload.actor_id,
               ...(typeof payload.actor_username === "string" && payload.actor_username ? { actorUsername: payload.actor_username } : {}),
+              ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
+              ...(roles && roles.length > 0 ? { roles } : {}),
             };
           }
         } catch {
-          session = null;
+          parsedSession = null;
         }
-        if (active) setAuth({ status: "authenticated", session });
+        if (active) setAuth({ status: "authenticated", session: parsedSession });
       })
       .catch((error: unknown) => {
         if (active) setAuth({ status: "failed", error: error instanceof Error ? error : new Error("Session lookup failed") });
@@ -132,7 +137,10 @@ export function App(): ReactNode {
   } else if (state.status === "failed") {
     content = <Page title="ODS unavailable"><ErrorPanel title="Application catalog could not be loaded" detail={state.error.message} onRetry={() => setAttempt((value) => value + 1)} /></Page>;
   } else {
-    const remotes = state.catalog.remotes;
+    const grantedCapabilities = session?.capabilities && session.capabilities.length > 0
+      ? new Set(session.capabilities)
+      : undefined;
+    const remotes = filterRemotesByCapabilities(state.catalog.remotes, grantedCapabilities);
     availableRemotes = remotes;
     const selected = resolveRemoteForPath(remotes, currentPath)
       ?? remotes.find((remote) => remote.name === activeRemote)
@@ -140,13 +148,12 @@ export function App(): ReactNode {
     selectedRemoteName = selected?.name;
     content = selected && config
       ? <RemoteSlot key={selected.name} entry={selected} runtime={federationRuntime} timeoutMs={config.remoteTimeoutMs} platform={platform} />
-      : <Page title="No module"><ErrorPanel title="No modules are configured" /></Page>;
+      : <Page title="No module"><ErrorPanel title="No modules are configured or permitted for this session" /></Page>;
   }
 
   const localCasePreview = state.status === "ready" && state.catalog.remotes.some((remote) => remote.name === "case-mfe");
   const notificationRemote = availableRemotes.find((remote) => remote.name === "notification-mfe");
   const activeTitle = selectedRemoteName === undefined ? "Workspace" : formatRemoteName(selectedRemoteName);
-  const session = auth.status === "authenticated" ? auth.session : null;
   const tenantLabel = session
     ? (session.tenantName && session.tenantCode
       ? `${session.tenantName} (${session.tenantCode})`
@@ -180,6 +187,10 @@ export function App(): ReactNode {
         onOpenNotifications={notificationRemote ? () => {
           setActiveRemote(notificationRemote.name);
           navigateShell(notificationRemote.routeBasePath ?? "/notifications");
+        } : undefined}
+        onLogout={session ? () => {
+          void platform.callApi({ method: "POST", path: "/auth/session/logout" })
+            .finally(() => { window.location.assign("/auth/oidc/login"); });
         } : undefined}
       />
       <Box component="main" sx={{ minWidth: 0, flex: 1 }}>{content}</Box>

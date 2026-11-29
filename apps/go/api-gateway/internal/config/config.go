@@ -31,6 +31,7 @@ type Config struct {
 	IntegrationHubURL      string         `json:"integration_hub_url"`
 	MasterDataURL          string         `json:"master_data_url"`
 	AuditProjectionURL     string         `json:"audit_projection_url"`
+	OrganizationURL        string         `json:"organization_url"`
 	PublicTLS              PublicTLS      `json:"public_tls"`
 	UpstreamTLS           UpstreamTLS    `json:"upstream_tls"`
 	Identity              Identity       `json:"identity"`
@@ -66,6 +67,7 @@ type UpstreamTLS struct {
 	IntegrationHubServerName      string `json:"integration_hub_server_name"`
 	MasterDataServerName          string `json:"master_data_server_name"`
 	AuditProjectionServerName     string `json:"audit_projection_server_name"`
+	OrganizationServerName        string `json:"organization_server_name"`
 	AuthoringServerName           string `json:"authoring_server_name"`
 	GovernanceServerName          string `json:"governance_server_name"`
 }
@@ -267,6 +269,14 @@ func (c Config) Validate() error {
 			if parseErr != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" || pair.serverName == "" {
 				return errors.New("API Gateway " + pair.name + " configuration is invalid")
 			}
+		}
+	}
+	if c.OrganizationURL != "" || c.UpstreamTLS.OrganizationServerName != "" {
+		endpoint, parseErr := url.Parse(c.OrganizationURL)
+		validScheme := parseErr == nil && (endpoint.Scheme == "https" || endpoint.Scheme == "http")
+		if !validScheme || endpoint.Host == "" || endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" ||
+			(endpoint.Scheme == "https" && c.UpstreamTLS.OrganizationServerName == "") {
+			return errors.New("API Gateway Organization Service configuration is invalid")
 		}
 	}
 	if c.AuthoringAddress != "" || c.UpstreamTLS.AuthoringServerName != "" {

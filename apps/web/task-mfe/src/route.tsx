@@ -155,6 +155,25 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
   const [decision, setDecision] = useState("APPROVED");
   const [delegateTarget, setDelegateTarget] = useState("");
   const [delegateType, setDelegateType] = useState<"user" | "group">("user");
+  const [delegateUsers, setDelegateUsers] = useState<Array<{ id: string; username?: string }>>([]);
+  const [delegateQueues, setDelegateQueues] = useState<Array<{ group_id: string }>>([]);
+  useEffect(() => {
+    if (actionType !== "delegate") return;
+    let active = true;
+    void Promise.all([
+      platform.callApi<{ users?: Array<{ id?: string; user_id?: string; username?: string }> }>({ method: "GET", path: "/v1/access/users?limit=50" }),
+      platform.callApi<{ groups?: Array<{ group_id?: string }> }>({ method: "GET", path: "/v1/access/queues" }),
+    ]).then(([uRes, qRes]) => {
+      if (!active) return;
+      if (uRes.ok && Array.isArray(uRes.data.users)) {
+        setDelegateUsers(uRes.data.users.map((u) => ({ id: String(u.id ?? u.user_id ?? ""), ...(u.username ? { username: u.username } : {}) })).filter((u) => u.id));
+      }
+      if (qRes.ok && Array.isArray(qRes.data.groups)) {
+        setDelegateQueues(qRes.data.groups.map((g) => ({ group_id: String(g.group_id ?? "") })).filter((g) => g.group_id));
+      }
+    });
+    return () => { active = false; };
+  }, [actionType, platform]);
   const [actionError, setActionError] = useState<ActionFailure | null>(null);
   const [commandIntent, setCommandIntent] = useState<CommandIntent | null>(null);
   const [reconciliation, setReconciliation] = useState<ReconciliationNotice | null>(null);
@@ -915,6 +934,44 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
                   <MenuItem value="group">Candidate Group</MenuItem>
                 </Select>
               </FormControl>
+              {delegateType === "user" && delegateUsers.length > 0 ? (
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="delegate-user-select-label">Select User</InputLabel>
+                  <Select
+                    labelId="delegate-user-select-label"
+                    label="Select User"
+                    value={delegateUsers.some((u) => u.id === delegateTarget) ? delegateTarget : ""}
+                    onChange={(e) => {
+                      setDelegateTarget(String(e.target.value));
+                      setCommandIntent(null);
+                      setActionError(null);
+                    }}
+                  >
+                    {delegateUsers.map((u) => (
+                      <MenuItem key={u.id} value={u.id}>{u.username ? `${u.username} (${u.id})` : u.id}</MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              ) : null}
+              {delegateType === "group" && delegateQueues.length > 0 ? (
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="delegate-group-select-label">Select Queue</InputLabel>
+                  <Select
+                    labelId="delegate-group-select-label"
+                    label="Select Queue"
+                    value={delegateQueues.some((g) => g.group_id === delegateTarget) ? delegateTarget : ""}
+                    onChange={(e) => {
+                      setDelegateTarget(String(e.target.value));
+                      setCommandIntent(null);
+                      setActionError(null);
+                    }}
+                  >
+                    {delegateQueues.map((g) => (
+                      <MenuItem key={g.group_id} value={g.group_id}>{g.group_id}</MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              ) : null}
               <TextField
                 size="small"
                 label={delegateType === "user" ? "Target Assignee ID" : "Target Group Name"}

@@ -119,6 +119,12 @@ type idempotencyEntry struct {
 	Response []byte
 }
 
+type Persistence interface {
+	LoadAll(ctx context.Context) ([]Dataset, []Publication, []ConsumerAck, error)
+	SavePublication(ctx context.Context, ds Dataset, pub Publication, evt OutboxEvent) error
+	SaveAck(ctx context.Context, ack ConsumerAck) error
+}
+
 type Service struct {
 	mu           sync.RWMutex
 	seq          int64
@@ -130,6 +136,61 @@ type Service struct {
 	idempotency  map[string]idempotencyEntry
 	outbox       []OutboxEvent
 	outboxSink   func(context.Context, OutboxEvent) error
+	persistence  Persistence
+}
+
+func (s *Service) SetPersistence(p Persistence) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.persistence = p
+}
+
+func (s *Service) Hydrate(ctx context.Context) error {
+	s.mu.Lock()
+	p := s.persistence
+	s.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	datasets, pubs, acks, err := p.LoadAll(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idToCode := make(map[string]string, len(datasets))
+	for i := range datasets {
+		d := datasets[i]
+		cp := d
+		s.datasets[d.TenantID+"|"+d.Code] = &cp
+		if s.publications[d.ID] == nil {
+			s.publications[d.ID] = make(map[int64]*Publication)
+		}
+		idToCode[d.ID] = d.Code
+	}
+	for i := range pubs {
+		pub := pubs[i]
+		if pub.DatasetCode == "" {
+			pub.DatasetCode = idToCode[pub.DatasetID]
+		}
+		cp := pub
+		if s.publications[pub.DatasetID] == nil {
+			s.publications[pub.DatasetID] = make(map[int64]*Publication)
+		}
+		s.publications[pub.DatasetID][pub.PublicationVersion] = &cp
+	}
+	for i := range acks {
+		a := acks[i]
+		cp := a
+		if s.acks[a.DatasetID] == nil {
+			s.acks[a.DatasetID] = make(map[string]*ConsumerAck)
+		}
+		s.acks[a.DatasetID][a.ConsumerID] = &cp
+	}
+	if int64(len(datasets)+len(pubs)) >= s.seq {
+		s.seq = int64(len(datasets)+len(pubs)) + 100
+	}
+	return nil
 }
 
 func (s *Service) SetOutboxSink(sink func(context.Context, OutboxEvent) error) {
@@ -187,7 +248,7 @@ func (s *Service) ClearCache() {
 	s.cache = make(map[string]*Publication)
 }
 
-func (s *Service) PublishDataset(_ context.Context, actor Actor, req PublishRequest) (Publication, bool, error) {
+func (s *Service) PublishDataset(ctx context.Context, actor Actor, req PublishRequest) (Publication, bool, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Publication{}, false, ErrUnauthorized
 	}
@@ -260,16 +321,11 @@ func (s *Service) PublishDataset(_ context.Context, actor Actor, req PublishRequ
 		PublishedBy:        actor.ActorID,
 		PublishedAt:        now,
 	}
-	s.publications[ds.ID][nextPubVer] = pub
-	ds.CurrentPublicationVersion = nextPubVer
-	ds.Version++
-	ds.UpdatedAt = now
-
-	// Invalidate & warm cache for the new immutable publication.
-	delete(s.cache, actor.TenantID+"|"+code+"|current")
-	s.cache[fmt.Sprintf("%s|%s|%d", actor.TenantID, code, nextPubVer)] = pub
-
-	s.recordOutbox(OutboxEvent{
+	updatedDS := *ds
+	updatedDS.CurrentPublicationVersion = nextPubVer
+	updatedDS.Version++
+	updatedDS.UpdatedAt = now
+	evt := OutboxEvent{
 		EventID:            s.nextID("evt"),
 		TenantID:           actor.TenantID,
 		DatasetID:          ds.ID,
@@ -278,7 +334,28 @@ func (s *Service) PublishDataset(_ context.Context, actor Actor, req PublishRequ
 		EventType:          "MasterDataPublished",
 		ContentSHA256:      pub.ContentSHA256,
 		OccurredAt:         now,
-	})
+	}
+	if s.persistence != nil {
+		if err := s.persistence.SavePublication(ctx, updatedDS, *pub, evt); err != nil {
+			if !exists {
+				delete(s.datasets, dsKey)
+				delete(s.publications, ds.ID)
+			}
+			return Publication{}, false, err
+		}
+	}
+	s.publications[ds.ID][nextPubVer] = pub
+	*ds = updatedDS
+
+	// Invalidate & warm cache for the new immutable publication.
+	delete(s.cache, actor.TenantID+"|"+code+"|current")
+	s.cache[fmt.Sprintf("%s|%s|%d", actor.TenantID, code, nextPubVer)] = pub
+
+	if s.persistence != nil {
+		s.outbox = append(s.outbox, evt)
+	} else {
+		s.recordOutbox(evt)
+	}
 
 	encoded, _ := json.Marshal(pub)
 	s.idempotency[idemKey] = idempotencyEntry{Digest: reqDigest, Response: encoded}
@@ -286,7 +363,7 @@ func (s *Service) PublishDataset(_ context.Context, actor Actor, req PublishRequ
 }
 
 // RollbackDataset publishes a NEW monotonic generation copying TargetVersion (never mutates history).
-func (s *Service) RollbackDataset(_ context.Context, actor Actor, req RollbackRequest) (Publication, error) {
+func (s *Service) RollbackDataset(ctx context.Context, actor Actor, req RollbackRequest) (Publication, error) {
 	if actor.TenantID == "" || actor.ActorID == "" {
 		return Publication{}, ErrUnauthorized
 	}
@@ -323,12 +400,11 @@ func (s *Service) RollbackDataset(_ context.Context, actor Actor, req RollbackRe
 		PublishedBy:        actor.ActorID,
 		PublishedAt:        now,
 	}
-	s.publications[ds.ID][nextPubVer] = pub
-	ds.CurrentPublicationVersion = nextPubVer
-	ds.Version++
-	ds.UpdatedAt = now
-	delete(s.cache, actor.TenantID+"|"+ds.Code+"|current")
-	s.recordOutbox(OutboxEvent{
+	updatedDS := *ds
+	updatedDS.CurrentPublicationVersion = nextPubVer
+	updatedDS.Version++
+	updatedDS.UpdatedAt = now
+	evt := OutboxEvent{
 		EventID:            s.nextID("evt"),
 		TenantID:           actor.TenantID,
 		DatasetID:          ds.ID,
@@ -337,7 +413,20 @@ func (s *Service) RollbackDataset(_ context.Context, actor Actor, req RollbackRe
 		EventType:          "MasterDataRolledBack",
 		ContentSHA256:      pub.ContentSHA256,
 		OccurredAt:         now,
-	})
+	}
+	if s.persistence != nil {
+		if err := s.persistence.SavePublication(ctx, updatedDS, *pub, evt); err != nil {
+			return Publication{}, err
+		}
+	}
+	s.publications[ds.ID][nextPubVer] = pub
+	*ds = updatedDS
+	delete(s.cache, actor.TenantID+"|"+ds.Code+"|current")
+	if s.persistence != nil {
+		s.outbox = append(s.outbox, evt)
+	} else {
+		s.recordOutbox(evt)
+	}
 	return *pub, nil
 }
 
@@ -396,7 +485,7 @@ func (s *Service) ResolveBatch(ctx context.Context, actor Actor, req ResolveBatc
 	}, nil
 }
 
-func (s *Service) AcknowledgeConsumer(_ context.Context, actor Actor, datasetCode, consumerID string, version int64) (ConsumerAck, error) {
+func (s *Service) AcknowledgeConsumer(ctx context.Context, actor Actor, datasetCode, consumerID string, version int64) (ConsumerAck, error) {
 	if actor.TenantID == "" {
 		return ConsumerAck{}, ErrUnauthorized
 	}
@@ -426,6 +515,11 @@ func (s *Service) AcknowledgeConsumer(_ context.Context, actor Actor, datasetCod
 		CurrentVersion:      ds.CurrentPublicationVersion,
 		Lag:                 ds.CurrentPublicationVersion - version,
 		AckedAt:             s.now().UTC(),
+	}
+	if s.persistence != nil {
+		if err := s.persistence.SaveAck(ctx, *ack); err != nil {
+			return ConsumerAck{}, err
+		}
 	}
 	s.acks[ds.ID][consumerID] = ack
 	return *ack, nil
