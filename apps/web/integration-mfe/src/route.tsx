@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
 
 interface EndpointRecord {
   id: string;
@@ -123,13 +123,16 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
           <Typography variant="h6" sx={{ mb: 1.5 }}>Registered External Endpoints ({endpoints.length})</Typography>
           <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mb: 2 }}>
             <TextField size="small" label="Endpoint Name" value={epName} onChange={(e) => setEpName(e.target.value)} />
-            <select aria-label="System Type" value={epSystemType} onChange={(e) => setEpSystemType(e.target.value as "T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK")}>
-              <option value="T24_ESB">T24_ESB</option>
-              <option value="AML">AML</option>
-              <option value="RPA">RPA</option>
-              <option value="IDP_OCR">IDP_OCR</option>
-              <option value="WEBHOOK">WEBHOOK</option>
-            </select>
+            <FormControl size="small" sx={{ minWidth: 160 }}>
+              <InputLabel id="int-system-type-label">System Type</InputLabel>
+              <Select labelId="int-system-type-label" label="System Type" inputProps={{ "aria-label": "System Type" }} value={epSystemType} onChange={(e) => setEpSystemType(String(e.target.value) as "T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK")}>
+                <MenuItem value="T24_ESB">T24_ESB</MenuItem>
+                <MenuItem value="AML">AML</MenuItem>
+                <MenuItem value="RPA">RPA</MenuItem>
+                <MenuItem value="IDP_OCR">IDP_OCR</MenuItem>
+                <MenuItem value="WEBHOOK">WEBHOOK</MenuItem>
+              </Select>
+            </FormControl>
             <TextField size="small" label="Base URL" value={epBaseUrl} onChange={(e) => setEpBaseUrl(e.target.value)} />
             <TextField size="small" label="Secret Ref (vault://)" value={epSecretRef} onChange={(e) => setEpSecretRef(e.target.value)} />
             <Button variant="contained" disabled={!epName.trim()} onClick={() => void handleCreateEndpoint()}>Add Endpoint</Button>

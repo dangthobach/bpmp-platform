@@ -1,9 +1,15 @@
 import type { PropsWithChildren, ReactNode } from "react";
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Alert,
   AppBar,
   Box,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
   Chip,
   CircularProgress,
   Container,
@@ -14,6 +20,7 @@ import {
   DialogTitle,
   Divider,
   FormControl,
+  FormControlLabel,
   InputLabel,
   List,
   ListItem,
@@ -23,9 +30,19 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
+  Tab,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Tabs,
   TextField,
   ThemeProvider,
   Toolbar,
+  Tooltip,
   Typography,
   createTheme,
 } from "@mui/material";
@@ -35,16 +52,38 @@ const theme = createTheme({
   typography: {
     fontFamily: 'Inter, "Segoe UI", Arial, sans-serif',
     button: { textTransform: "none", fontWeight: 650 },
+    h2: { fontSize: "1.25rem", fontWeight: 750, letterSpacing: "-0.02em", lineHeight: 1.3 },
+    h3: { fontSize: "1.05rem", fontWeight: 700, letterSpacing: "-0.015em", lineHeight: 1.35 },
+    h5: { fontSize: "1.125rem", fontWeight: 700, letterSpacing: "-0.015em" },
+    h6: { fontSize: "0.975rem", fontWeight: 700, letterSpacing: "-0.01em" },
   },
   palette: {
     primary: { main: "#228255", dark: "#176b45", light: "#dff2e8" },
     background: { default: "#f5f7f5", paper: "#ffffff" },
-    text: { primary: "#202622", secondary: "#68716b" },
+    text: { primary: "#202622", secondary: "#647069" },
+    divider: "#e2e7e3",
   },
-  shape: { borderRadius: 9 },
+  shape: { borderRadius: 10 },
   components: {
-    MuiPaper: { styleOverrides: { root: { backgroundImage: "none" } } },
-    MuiButton: { styleOverrides: { root: { borderRadius: 8 } } },
+    MuiPaper: { styleOverrides: { root: { backgroundImage: "none", borderColor: "#e2e7e3" } } },
+    MuiButton: { styleOverrides: { root: { borderRadius: 8, boxShadow: "none", "&:hover": { boxShadow: "none" } } } },
+    MuiTableCell: {
+      styleOverrides: {
+        head: { fontWeight: 700, fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "0.04em", color: "#5c6861", backgroundColor: "#f7faf8", borderBottom: "1px solid #e2e7e3" },
+        body: { fontSize: "0.84rem", borderBottom: "1px solid #eef2ef" },
+      },
+    },
+    MuiTabs: {
+      styleOverrides: {
+        root: { minHeight: 42 },
+        indicator: { height: 2.5, borderRadius: "2px 2px 0 0" },
+      },
+    },
+    MuiTab: {
+      styleOverrides: {
+        root: { minHeight: 42, textTransform: "none", fontWeight: 650, fontSize: "0.875rem" },
+      },
+    },
   },
 });
 
@@ -152,9 +191,71 @@ export function StatusPanel({
   );
 }
 
+export function SectionCard({
+  title,
+  subtitle,
+  action,
+  children,
+}: PropsWithChildren<{ title: string; subtitle?: string; action?: ReactNode }>): ReactNode {
+  return (
+    <Paper variant="outlined" sx={{ borderRadius: 2.5, overflow: "hidden", bgcolor: "background.paper" }}>
+      <Box sx={{ px: 2.5, py: 2, borderBottom: "1px solid #edf1ee", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2, flexWrap: "wrap", bgcolor: "#fbfdfb" }}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="h6" sx={{ fontWeight: 750, color: "text.primary" }}>{title}</Typography>
+          {subtitle ? <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>{subtitle}</Typography> : null}
+        </Box>
+        {action ? <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0 }}>{action}</Stack> : null}
+      </Box>
+      <Box sx={{ p: 2.5 }}>{children}</Box>
+    </Paper>
+  );
+}
+
+export function KpiCard({
+  label,
+  value,
+  hint,
+  tone = "default",
+}: {
+  label: string;
+  value: string | number;
+  hint?: string;
+  tone?: "default" | "success" | "warning" | "error";
+}): ReactNode {
+  const accent = tone === "success" ? "#176b45" : tone === "warning" ? "#b45309" : tone === "error" ? "#b91c1c" : "#202622";
+  return (
+    <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: "background.paper", minWidth: 0 }}>
+      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
+        {label}
+      </Typography>
+      <Typography variant="h4" sx={{ mt: 0.5, fontWeight: 800, fontSize: "1.5rem", color: accent, letterSpacing: "-0.02em" }}>
+        {value}
+      </Typography>
+      {hint ? <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.25 }}>{hint}</Typography> : null}
+    </Paper>
+  );
+}
+
+export function EmptyState({ title, detail, action }: { title: string; detail?: string; action?: ReactNode }): ReactNode {
+  return (
+    <Paper variant="outlined" sx={{ p: 4, textAlign: "center", borderStyle: "dashed", borderColor: "#d4ddd7", bgcolor: "#fafcfa", borderRadius: 2 }}>
+      <Typography variant="subtitle1" sx={{ fontWeight: 700, color: "text.primary" }}>{title}</Typography>
+      {detail ? <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 520, mx: "auto" }}>{detail}</Typography> : null}
+      {action ? <Box sx={{ mt: 2 }}>{action}</Box> : null}
+    </Paper>
+  );
+}
+
 export {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
+  Alert,
   Box,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
   Chip,
   Dialog,
   DialogActions,
@@ -162,11 +263,22 @@ export {
   DialogTitle,
   Divider,
   FormControl,
+  FormControlLabel,
   InputLabel,
   MenuItem,
   Paper,
   Select,
   Stack,
+  Switch,
+  Tab,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Tabs,
   TextField,
+  Tooltip,
   Typography,
 };

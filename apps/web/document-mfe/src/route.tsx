@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
@@ -176,12 +176,15 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
           </Stack>
           <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
             {cases.length > 0 ? (
-              <select aria-label="Select Case" value={ownerRefId} onChange={(e) => setOwnerRefId(e.target.value)}>
-                <option value="">Select Case</option>
-                {cases.map((c) => (
-                  <option key={c.id} value={c.id}>{c.customer_ref} · {c.workflow_type} ({c.id.slice(0, 8)})</option>
-                ))}
-              </select>
+              <FormControl size="small" sx={{ minWidth: 220 }}>
+                <InputLabel id="doc-case-select">Select Case</InputLabel>
+                <Select labelId="doc-case-select" label="Select Case" inputProps={{ "aria-label": "Select Case" }} value={ownerRefId} onChange={(e) => setOwnerRefId(String(e.target.value))}>
+                  <MenuItem value="">Select Case</MenuItem>
+                  {cases.map((c) => (
+                    <MenuItem key={c.id} value={c.id}>{c.customer_ref} · {c.workflow_type} ({c.id.slice(0, 8)})</MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
             ) : null}
             <TextField label="Case / Owner Ref" value={ownerRefId} onChange={(e) => setOwnerRefId(e.target.value)} size="small" />
             <TextField label="File Name" value={fileName} onChange={(e) => setFileName(e.target.value)} size="small" />

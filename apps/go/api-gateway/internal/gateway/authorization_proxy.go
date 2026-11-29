@@ -22,15 +22,16 @@ type issuedActorContext struct {
 }
 
 type actorContextResponse struct {
-	TenantID           string   `json:"tenant_id"`
-	ActorID            string   `json:"actor_id"`
-	AudienceWorkloadID string   `json:"audience_workload_id"`
-	CommandID          string   `json:"command_id"`
-	IssuedAtEpochMS    uint64   `json:"issued_at_epoch_ms"`
-	ExpiresAtEpochMS   uint64   `json:"expires_at_epoch_ms"`
-	Roles              []string `json:"roles"`
-	SignedActorContext string   `json:"signed_actor_context"`
-	Capabilities       []string `json:"capabilities"`
+	TenantID           string              `json:"tenant_id"`
+	ActorID            string              `json:"actor_id"`
+	AudienceWorkloadID string              `json:"audience_workload_id"`
+	CommandID          string              `json:"command_id"`
+	IssuedAtEpochMS    uint64              `json:"issued_at_epoch_ms"`
+	ExpiresAtEpochMS   uint64              `json:"expires_at_epoch_ms"`
+	Roles              []string            `json:"roles"`
+	Attributes         map[string][]string `json:"attributes,omitempty"`
+	SignedActorContext string              `json:"signed_actor_context"`
+	Capabilities       []string            `json:"capabilities"`
 }
 
 type tenantAccessProfile struct {

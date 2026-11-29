@@ -1,8 +1,36 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import type { PlatformServices } from "@ods/mfe-contract";
-import { Box, Button, Chip, Paper, Stack, Typography } from "@ods/shared-ui";
-import { commandKey, isRecord, rows, send } from "./api";
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  EmptyState,
+  FormControl,
+  InputLabel,
+  KpiCard,
+  LoadingPanel,
+  MenuItem,
+  Paper,
+  SectionCard,
+  Select,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from "@ods/shared-ui";
+import { commandKey, rows, send } from "./api";
 
 interface OfferingVersion {
   id: string;
@@ -31,8 +59,16 @@ interface OfferingDetail {
   versions: OfferingVersion[];
 }
 
+function statusChipColor(status: string): "success" | "warning" | "default" {
+  if (status === "PUBLISHED" || status === "ACTIVE") return "success";
+  if (status === "DRAFT") return "warning";
+  return "default";
+}
+
 export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
   const [selectedId, setSelectedId] = useState("");
+  const [search, setSearch] = useState("");
+  const [dialogMode, setDialogMode] = useState<"create" | "draft" | null>(null);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -41,7 +77,7 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
   const [workflowVersion, setWorkflowVersion] = useState("1");
   const [intakeFormKey, setIntakeFormKey] = useState("");
   const [slaPolicyRef, setSlaPolicyRef] = useState("");
-  const [docReqJson, setDocReqJson] = useState('[]');
+  const [docReqJson, setDocReqJson] = useState("[]");
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
 
@@ -52,11 +88,46 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
   const slaPolicies = useSWR(["studio-offering-sla"], async () => send(platform.callApi, "GET", "/v1/assignment-policies?page_size=50"));
   const datasets = useSWR(["studio-offering-mdm"], async () => send(platform.callApi, "GET", "/v1/mdm/datasets"));
 
-  const offeringList = offerings.data?.ok ? (offerings.data.data.offerings ?? []) : [];
+  const offeringList = useMemo(() => (offerings.data?.ok ? (offerings.data.data.offerings ?? []) : []), [offerings.data]);
+  const filteredOfferings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return offeringList;
+    return offeringList.filter((item) => item.name.toLowerCase().includes(q) || item.code.toLowerCase().includes(q) || (item.category_code ?? "").toLowerCase().includes(q));
+  }, [offeringList, search]);
+
   const processRows = processes.data?.ok ? rows(processes.data.data, "process_models", "models", "items") : [];
   const formRows = forms.data?.ok ? rows(forms.data.data, "forms", "items") : [];
   const slaRows = slaPolicies.data?.ok ? rows(slaPolicies.data.data, "policies", "items") : [];
   const mdmRows = datasets.data?.ok ? rows(datasets.data.data, "datasets", "items") : [];
+
+  const publishedCount = offeringList.filter((item) => item.status === "PUBLISHED" || item.active_version?.status === "PUBLISHED").length;
+  const draftCount = offeringList.filter((item) => item.status === "DRAFT").length;
+
+  function openCreateDialog(): void {
+    setFailure("");
+    setCode("");
+    setName("");
+    setDescription("");
+    setCategoryCode("");
+    setWorkflowType("");
+    setWorkflowVersion("1");
+    setIntakeFormKey("");
+    setSlaPolicyRef("");
+    setDocReqJson("[]");
+    setDialogMode("create");
+  }
+
+  function openDraftDialog(): void {
+    if (!selectedId) return;
+    setFailure("");
+    const active = detail.data?.ok ? detail.data.data.offering.active_version : undefined;
+    setWorkflowType(active?.workflow_type ?? "");
+    setWorkflowVersion(active?.workflow_version ?? "1");
+    setIntakeFormKey(active?.intake_form_key ?? "");
+    setSlaPolicyRef(active?.sla_policy_ref ?? "");
+    setDocReqJson(active?.document_requirements ? JSON.stringify(active.document_requirements, null, 2) : "[]");
+    setDialogMode("draft");
+  }
 
   function parseDocRequirements(): unknown[] | undefined {
     try {
@@ -89,22 +160,22 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
       document_requirements: docReqs,
     }, commandKey());
     if (!res.ok) {
-      setFailure(`Create offering failed: ${res.problem.detail || res.problem.title}`);
+      setFailure(`${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status})`);
       return;
     }
     setSelectedId(res.data.offering.id);
-    setCode(""); setName(""); setDescription("");
-    setNotice(`Service offering "${res.data.offering.code}" created.`);
+    setNotice(`Service offering "${res.data.offering.name}" created (${res.requestId}).`);
+    setDialogMode(null);
     await offerings.mutate();
   }
 
-  async function createVersion(): Promise<void> {
+  async function addDraftVersion(): Promise<void> {
     if (!selectedId) return;
     setFailure(""); setNotice("");
     const docReqs = parseDocRequirements();
     if (!docReqs) return;
     if (!workflowType.trim() || !workflowVersion.trim()) {
-      setFailure("Workflow type and version are required.");
+      setFailure("Workflow type and workflow version are required.");
       return;
     }
     const res = await send<OfferingVersion>(platform.callApi, "POST", `/v1/service-offerings/${encodeURIComponent(selectedId)}/versions`, {
@@ -115,128 +186,350 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
       document_requirements: docReqs,
     }, commandKey());
     if (!res.ok) {
-      setFailure(`Create version failed: ${res.problem.detail || res.problem.title}`);
+      setFailure(`${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status})`);
       return;
     }
-    setNotice(`Created draft v${res.data.version_number}.`);
-    await Promise.all([detail.mutate(), offerings.mutate()]);
+    setNotice(`Draft version v${res.data.version_number} added (${res.requestId}).`);
+    setDialogMode(null);
+    await Promise.all([offerings.mutate(), detail.mutate()]);
   }
 
-  async function transitionVersion(versionId: string, action: "publish" | "retire"): Promise<void> {
+  async function publishVersion(versionId: string): Promise<void> {
     if (!selectedId) return;
     setFailure(""); setNotice("");
-    const res = await send<OfferingVersion>(
-      platform.callApi,
-      "POST",
-      `/v1/service-offerings/${encodeURIComponent(selectedId)}/versions/${encodeURIComponent(versionId)}/${action}`,
-      {},
-      commandKey(),
-    );
+    const res = await send<OfferingDetail>(platform.callApi, "POST", `/v1/service-offerings/${encodeURIComponent(selectedId)}/versions/${encodeURIComponent(versionId)}/publish`, {}, commandKey());
     if (!res.ok) {
-      setFailure(`${action} failed: ${res.problem.detail || res.problem.title}`);
+      setFailure(`${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status})`);
       return;
     }
-    setNotice(`Version v${res.data.version_number} ${action === "publish" ? "published" : "retired"}.`);
-    await Promise.all([detail.mutate(), offerings.mutate()]);
+    setNotice(`Offering version published (${res.requestId}).`);
+    await Promise.all([offerings.mutate(), detail.mutate()]);
   }
 
+  async function retireOffering(id: string): Promise<void> {
+    setFailure(""); setNotice("");
+    const res = await send<OfferingItem>(platform.callApi, "POST", `/v1/service-offerings/${encodeURIComponent(id)}/retire`, {}, commandKey());
+    if (!res.ok) {
+      setFailure(`${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status})`);
+      return;
+    }
+    setNotice(`Service offering retired (${res.requestId}).`);
+    await Promise.all([offerings.mutate(), detail.mutate()]);
+  }
+
+  const selectedDetail = detail.data?.ok ? detail.data.data : null;
+
   return (
-    <Paper sx={{ p: 2, mt: 2 }}>
-      <Typography variant="h2">Product & Service Offerings</Typography>
-      <Typography color="text.secondary" sx={{ mb: 2 }}>
-        Pin tenant products/services to published Process Versions, Intake Forms, SLA Policies, MDM categories and Document Requirements.
-      </Typography>
-      {failure ? <Typography color="error" role="alert" sx={{ mb: 1 }}>{failure}</Typography> : null}
-      {notice ? <Typography color="success.main" role="status" sx={{ mb: 1 }}>{notice}</Typography> : null}
+    <Stack spacing={2.5}>
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2 }}>
+        <KpiCard label="Total Offerings" value={offeringList.length} hint="Configured tenant service products" />
+        <KpiCard label="Published" value={publishedCount} hint="Available for Case intake" tone="success" />
+        <KpiCard label="Drafts" value={draftCount} hint="Pending version publication" tone={draftCount > 0 ? "warning" : "default"} />
+      </Box>
 
-      <Stack spacing={1.5} sx={{ mb: 2 }}>
-        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
-          <input aria-label="Offering code" placeholder="Code (e.g. retail-loan)" value={code} onChange={(e) => setCode(e.target.value)} />
-          <input aria-label="Offering name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
-          <input aria-label="Offering description" placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} />
-          <select aria-label="MDM category dataset" value={categoryCode} onChange={(e) => setCategoryCode(e.target.value)}>
-            <option value="">Category (MDM optional)</option>
-            {mdmRows.map((d) => {
-              const c = String(d.code ?? "");
-              return <option key={c} value={c}>{String(d.name ?? c)} ({c})</option>;
-            })}
-          </select>
-        </Stack>
-        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
-          <select aria-label="Process model" value={workflowType} onChange={(e) => setWorkflowType(e.target.value)}>
-            <option value="">Select Process Model</option>
-            {processRows.map((p) => {
-              const key = String(p.process_key ?? p.key ?? p.name ?? p.id ?? "");
-              return <option key={key} value={key}>{String(p.name ?? key)} ({key})</option>;
-            })}
-          </select>
-          <input aria-label="Workflow type manual" placeholder="or workflow_type" value={workflowType} onChange={(e) => setWorkflowType(e.target.value)} />
-          <input aria-label="Workflow version" placeholder="Version (e.g. 1)" value={workflowVersion} onChange={(e) => setWorkflowVersion(e.target.value)} />
-          <select aria-label="Intake form" value={intakeFormKey} onChange={(e) => setIntakeFormKey(e.target.value)}>
-            <option value="">Select Intake Form (optional)</option>
-            {formRows.map((f) => {
-              const key = String(f.form_key ?? f.key ?? f.id ?? "");
-              return <option key={key} value={key}>{String(f.name ?? key)} ({key})</option>;
-            })}
-          </select>
-          <select aria-label="SLA assignment policy" value={slaPolicyRef} onChange={(e) => setSlaPolicyRef(e.target.value)}>
-            <option value="">Select SLA Policy (optional)</option>
-            {slaRows.map((s) => {
-              const ref = String(s.policy_ref ?? "");
-              return <option key={ref} value={ref}>{ref}</option>;
-            })}
-          </select>
-        </Stack>
-        <label>
-          Document requirements JSON
-          <textarea aria-label="Document requirements JSON" rows={3} value={docReqJson} onChange={(e) => setDocReqJson(e.target.value)} style={{ width: "100%" }} />
-        </label>
-        <Stack direction="row" spacing={1}>
-          <Button type="button" variant="contained" onClick={() => void createOffering()}>Create Service Offering</Button>
-          <Button type="button" variant="outlined" disabled={!selectedId} onClick={() => void createVersion()}>Add New Draft Version to Selected</Button>
-        </Stack>
-      </Stack>
-
-      <Typography variant="h3" sx={{ mb: 1 }}>Configured Offerings ({offeringList.length})</Typography>
-      <Stack spacing={1} sx={{ mb: 2 }}>
-        {offeringList.map((item) => (
-          <Box key={item.id} sx={{ p: 1.5, border: "1px solid #e2e7e3", borderRadius: 1.5, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <Box>
-              <Typography fontWeight={700}>{item.name} ({item.code})</Typography>
-              <Typography variant="caption" color="text.secondary">
-                {item.active_version
-                  ? `Active v${item.active_version.version_number} · ${item.active_version.workflow_type}@${item.active_version.workflow_version}${item.active_version.intake_form_key ? ` · form:${item.active_version.intake_form_key}` : ""}`
-                  : "No active published version"}
-              </Typography>
-            </Box>
-            <Stack direction="row" spacing={1} alignItems="center">
-              <Chip size="small" color={item.status === "ACTIVE" ? "success" : "default"} label={item.status} />
-              <Button size="small" variant={selectedId === item.id ? "contained" : "outlined"} onClick={() => setSelectedId(item.id)}>Inspect</Button>
-            </Stack>
-          </Box>
-        ))}
-      </Stack>
-
-      {selectedId && detail.data?.ok && isRecord(detail.data.data) ? (
-        <Box sx={{ p: 2, border: "1px solid #d7ded8", borderRadius: 1.5 }}>
-          <Typography variant="h3" sx={{ mb: 1 }}>Versions for {detail.data.data.offering.name}</Typography>
-          <Stack spacing={1}>
-            {(detail.data.data.versions ?? []).map((v) => (
-              <Box key={v.id} sx={{ p: 1, bgcolor: "#f8faf8", borderRadius: 1, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <Typography variant="body2">
-                  <strong>v{v.version_number}</strong> · {v.status} · {v.workflow_type}@{v.workflow_version}
-                  {v.intake_form_key ? ` · form: ${v.intake_form_key}` : ""}
-                  {v.sla_policy_ref ? ` · sla: ${v.sla_policy_ref}` : ""}
-                </Typography>
-                <Stack direction="row" spacing={1}>
-                  {v.status === "DRAFT" ? <Button size="small" variant="contained" onClick={() => void transitionVersion(v.id, "publish")}>Publish</Button> : null}
-                  {v.status !== "RETIRED" ? <Button size="small" variant="outlined" onClick={() => void transitionVersion(v.id, "retire")}>Retire</Button> : null}
-                </Stack>
-              </Box>
-            ))}
-          </Stack>
-        </Box>
+      {failure ? <Alert severity="error" onClose={() => setFailure("")}>{failure}</Alert> : null}
+      {notice ? <Alert severity="success" onClose={() => setNotice("")}>{notice}</Alert> : null}
+      {offerings.data && !offerings.data.ok ? (
+        <Alert severity="error">
+          Service Offerings API unavailable: {offerings.data.problem.code} ({offerings.data.problem.title})
+        </Alert>
       ) : null}
-    </Paper>
+
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "380px 1fr" }, gap: 2.5, alignItems: "start" }}>
+        <SectionCard
+          title={`Offerings Catalog (${filteredOfferings.length})`}
+          subtitle="Select a product to inspect pinned versions"
+          action={
+            <Button variant="contained" size="small" onClick={openCreateDialog}>
+              New Offering
+            </Button>
+          }
+        >
+          <Stack spacing={1.5}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="Search by name, code, or category..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {offerings.isLoading ? <LoadingPanel label="Loading service offerings..." /> : null}
+            {!offerings.isLoading && filteredOfferings.length === 0 ? (
+              <EmptyState
+                title="No service offerings configured"
+                detail="Create a service offering to bind a published BPMN workflow, intake form, SLA policy, and document requirements."
+                action={<Button variant="contained" size="small" onClick={openCreateDialog}>Create Service Offering</Button>}
+              />
+            ) : (
+              <Stack spacing={1}>
+                {filteredOfferings.map((item) => {
+                  const active = item.id === selectedId;
+                  return (
+                    <Paper
+                      key={item.id}
+                      variant="outlined"
+                      onClick={() => setSelectedId(item.id)}
+                      sx={{
+                        p: 1.5,
+                        cursor: "pointer",
+                        borderRadius: 2,
+                        borderColor: active ? "primary.main" : "#e5eae6",
+                        bgcolor: active ? "#f1f9f4" : "#ffffff",
+                        transition: "border-color 140ms ease, background-color 140ms ease",
+                        "&:hover": { borderColor: "#89c9a6", bgcolor: active ? "#edf7f1" : "#fafcfa" },
+                      }}
+                    >
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>{item.name}</Typography>
+                        <Chip size="small" label={item.status} color={statusChipColor(item.status)} />
+                      </Stack>
+                      <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.75, flexWrap: "wrap" }}>
+                        <Chip size="small" variant="outlined" label={item.code} sx={{ fontFamily: "monospace", fontSize: "0.72rem" }} />
+                        {item.category_code ? <Chip size="small" variant="outlined" label={item.category_code} /> : null}
+                        {item.active_version ? (
+                          <Typography variant="caption" color="text.secondary">
+                            v{item.active_version.version_number} · {item.active_version.workflow_type}
+                          </Typography>
+                        ) : null}
+                      </Stack>
+                    </Paper>
+                  );
+                })}
+              </Stack>
+            )}
+          </Stack>
+        </SectionCard>
+
+        <SectionCard
+          title={selectedDetail ? selectedDetail.offering.name : "Offering Details"}
+          subtitle={selectedDetail ? `Code: ${selectedDetail.offering.code}${selectedDetail.offering.category_code ? ` · Category: ${selectedDetail.offering.category_code}` : ""}` : "Select an offering from the catalog to manage versions"}
+          action={
+            selectedDetail ? (
+              <>
+                <Button variant="outlined" size="small" onClick={openDraftDialog}>
+                  Add Draft Version
+                </Button>
+                <Button
+                  variant="outlined"
+                  color="error"
+                  size="small"
+                  disabled={selectedDetail.offering.status === "RETIRED"}
+                  onClick={() => void retireOffering(selectedDetail.offering.id)}
+                >
+                  Retire Offering
+                </Button>
+              </>
+            ) : undefined
+          }
+        >
+          {!selectedId ? (
+            <EmptyState
+              title="No offering selected"
+              detail="Choose an item from the catalog on the left, or click New Offering to register a new tenant product."
+            />
+          ) : detail.isLoading ? (
+            <LoadingPanel label="Loading offering versions..." />
+          ) : detail.data && !detail.data.ok ? (
+            <Alert severity="error">Failed to load offering detail: {detail.data.problem.code}</Alert>
+          ) : selectedDetail ? (
+            <Stack spacing={2.5}>
+              {selectedDetail.offering.description ? (
+                <Typography variant="body2" color="text.secondary">{selectedDetail.offering.description}</Typography>
+              ) : null}
+
+              <Divider />
+
+              <Box>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.25 }}>
+                  Version History ({selectedDetail.versions.length})
+                </Typography>
+                <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+                  <Table size="small">
+                    <TableHead>
+                      <TableRow>
+                        <TableCell>Version</TableCell>
+                        <TableCell>Status</TableCell>
+                        <TableCell>Workflow</TableCell>
+                        <TableCell>Intake Form</TableCell>
+                        <TableCell>SLA Policy</TableCell>
+                        <TableCell align="right">Actions</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {selectedDetail.versions.map((v) => (
+                        <TableRow key={v.id} hover>
+                          <TableCell sx={{ fontWeight: 700 }}>v{v.version_number}</TableCell>
+                          <TableCell>
+                            <Chip size="small" label={v.status} color={statusChipColor(v.status)} />
+                          </TableCell>
+                          <TableCell>
+                            <Typography variant="body2" sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>
+                              {v.workflow_type}@{v.workflow_version}
+                            </Typography>
+                          </TableCell>
+                          <TableCell>{v.intake_form_key || "—"}</TableCell>
+                          <TableCell>{v.sla_policy_ref || "—"}</TableCell>
+                          <TableCell align="right">
+                            {v.status === "DRAFT" ? (
+                              <Button size="small" variant="contained" onClick={() => void publishVersion(v.id)}>
+                                Publish
+                              </Button>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">Locked</Typography>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              </Box>
+            </Stack>
+          ) : null}
+        </SectionCard>
+      </Box>
+
+      <Dialog open={dialogMode !== null} onClose={() => setDialogMode(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>{dialogMode === "create" ? "Create Service Offering" : "Add Draft Offering Version"}</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2} sx={{ pt: 0.5 }}>
+            {dialogMode === "create" ? (
+              <>
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                  <TextField
+                    label="Offering Code"
+                    placeholder="e.g. retail-loan"
+                    size="small"
+                    fullWidth
+                    required
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                  />
+                  <TextField
+                    label="Offering Name"
+                    placeholder="e.g. Retail Loan Origination"
+                    size="small"
+                    fullWidth
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </Stack>
+                <TextField
+                  label="Description"
+                  size="small"
+                  fullWidth
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="offering-category-label">Category (MDM optional)</InputLabel>
+                  <Select
+                    labelId="offering-category-label"
+                    label="Category (MDM optional)"
+                    value={categoryCode}
+                    onChange={(e) => setCategoryCode(String(e.target.value))}
+                  >
+                    <MenuItem value="">None</MenuItem>
+                    {mdmRows.map((d) => {
+                      const val = String(d.code ?? d.id ?? "");
+                      return <MenuItem key={val} value={val}>{String(d.name ?? val)} ({val})</MenuItem>;
+                    })}
+                  </Select>
+                </FormControl>
+                <Divider />
+              </>
+            ) : null}
+
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              {processRows.length > 0 ? (
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="offering-process-label">Process Model</InputLabel>
+                  <Select
+                    labelId="offering-process-label"
+                    label="Process Model"
+                    value={processRows.some((p) => String(p.model_key ?? p.key ?? p.id) === workflowType) ? workflowType : ""}
+                    onChange={(e) => setWorkflowType(String(e.target.value))}
+                  >
+                    <MenuItem value="">Custom workflow type...</MenuItem>
+                    {processRows.map((p) => {
+                      const key = String(p.model_key ?? p.key ?? p.id ?? "");
+                      return <MenuItem key={key} value={key}>{String(p.name ?? key)} ({key})</MenuItem>;
+                    })}
+                  </Select>
+                </FormControl>
+              ) : null}
+              <TextField
+                label="Workflow Type"
+                placeholder="e.g. approval"
+                size="small"
+                fullWidth
+                required
+                value={workflowType}
+                onChange={(e) => setWorkflowType(e.target.value)}
+              />
+              <TextField
+                label="Workflow Version"
+                size="small"
+                sx={{ minWidth: 130 }}
+                required
+                value={workflowVersion}
+                onChange={(e) => setWorkflowVersion(e.target.value)}
+              />
+            </Stack>
+
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <FormControl size="small" fullWidth>
+                <InputLabel id="offering-form-label">Intake Form (optional)</InputLabel>
+                <Select
+                  labelId="offering-form-label"
+                  label="Intake Form (optional)"
+                  value={intakeFormKey}
+                  onChange={(e) => setIntakeFormKey(String(e.target.value))}
+                >
+                  <MenuItem value="">None</MenuItem>
+                  {formRows.map((f) => {
+                    const key = String(f.form_key ?? f.key ?? f.id ?? "");
+                    return <MenuItem key={key} value={key}>{String(f.name ?? key)}</MenuItem>;
+                  })}
+                </Select>
+              </FormControl>
+              <FormControl size="small" fullWidth>
+                <InputLabel id="offering-sla-label">SLA Policy (optional)</InputLabel>
+                <Select
+                  labelId="offering-sla-label"
+                  label="SLA Policy (optional)"
+                  value={slaPolicyRef}
+                  onChange={(e) => setSlaPolicyRef(String(e.target.value))}
+                >
+                  <MenuItem value="">None</MenuItem>
+                  {slaRows.map((s) => {
+                    const ref = String(s.policy_ref ?? s.id ?? "");
+                    return <MenuItem key={ref} value={ref}>{ref}</MenuItem>;
+                  })}
+                </Select>
+              </FormControl>
+            </Stack>
+
+            <TextField
+              label="Document Requirements (JSON array)"
+              size="small"
+              fullWidth
+              multiline
+              minRows={3}
+              value={docReqJson}
+              onChange={(e) => setDocReqJson(e.target.value)}
+              inputProps={{ style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } }}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setDialogMode(null)}>Cancel</Button>
+          <Button variant="contained" onClick={() => void (dialogMode === "create" ? createOffering() : addDraftVersion())}>
+            {dialogMode === "create" ? "Create Offering" : "Add Draft Version"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Stack>
   );
 }

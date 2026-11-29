@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, ErrorPanel, Page, Paper, Stack, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, TextField, Typography } from "@ods/shared-ui";
 
 interface CaseRecord {
   id: string;
@@ -192,27 +192,31 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
         <Typography variant="h6">Create Case</Typography>
         {offerings.length > 0 ? (
           <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems="center">
-            <select
-              aria-label="Service offering"
-              value={selectedOfferingVersionId}
-              disabled={busy || intent !== null}
-              onChange={(event) => {
-                const verId = event.target.value;
-                setSelectedOfferingVersionId(verId);
-                const found = offerings.find((o) => o.active_version?.id === verId);
-                if (found?.active_version) {
-                  setWorkflowType(found.active_version.workflow_type);
-                  setWorkflowVersion(found.active_version.workflow_version);
-                }
-              }}
-            >
-              <option value="">Manual workflow (or choose Service Offering)</option>
-              {offerings.map((o) => (
-                <option key={o.id} value={o.active_version?.id ?? ""}>
-                  {o.name} ({o.code}) · v{o.active_version?.version_number}
-                </option>
-              ))}
-            </select>
+            <FormControl size="small" sx={{ minWidth: 280 }} disabled={busy || intent !== null}>
+              <InputLabel id="case-offering-select">Service offering</InputLabel>
+              <Select
+                labelId="case-offering-select"
+                label="Service offering"
+                inputProps={{ "aria-label": "Service offering" }}
+                value={selectedOfferingVersionId}
+                onChange={(event) => {
+                  const verId = String(event.target.value);
+                  setSelectedOfferingVersionId(verId);
+                  const found = offerings.find((o) => o.active_version?.id === verId);
+                  if (found?.active_version) {
+                    setWorkflowType(found.active_version.workflow_type);
+                    setWorkflowVersion(found.active_version.workflow_version);
+                  }
+                }}
+              >
+                <MenuItem value="">Manual workflow (or choose Service Offering)</MenuItem>
+                {offerings.map((o) => (
+                  <MenuItem key={o.id} value={o.active_version?.id ?? ""}>
+                    {o.name} ({o.code}) · v{o.active_version?.version_number}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
             {selectedOffering?.active_version ? (
               <Typography variant="caption" color="text.secondary">
                 Pinned: {selectedOffering.active_version.workflow_type}@{selectedOffering.active_version.workflow_version}

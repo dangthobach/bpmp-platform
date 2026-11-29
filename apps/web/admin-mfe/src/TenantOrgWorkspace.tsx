@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { PlatformServices } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, Paper, Stack, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Paper, Select, Stack, TextField, Typography } from "@ods/shared-ui";
 
 interface TenantItem {
   id: string;
@@ -231,18 +231,24 @@ export function TenantOrgWorkspace({ platform }: { platform: PlatformServices })
         {selectedOrg ? (
           <Box sx={{ p: 2, border: "1px solid #e2e7e3", borderRadius: 1.5 }}>
             <Typography fontWeight={700} sx={{ mb: 1 }}>Organization {selectedOrg.id}</Typography>
-            <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: "wrap" }}>
-              <select aria-label="Parent org node" value={nodeParentId} onChange={(e) => setNodeParentId(e.target.value)}>
-                <option value="">Select parent node</option>
-                {(selectedOrg.nodes ?? []).map((n) => (
-                  <option key={n.id} value={n.id}>{n.kind}: {n.name} ({n.code})</option>
-                ))}
-              </select>
-              <select aria-label="Node kind" value={nodeKind} onChange={(e) => setNodeKind(e.target.value as "SUBSIDIARY" | "BRANCH" | "DEPARTMENT")}>
-                <option value="SUBSIDIARY">SUBSIDIARY</option>
-                <option value="BRANCH">BRANCH</option>
-                <option value="DEPARTMENT">DEPARTMENT</option>
-              </select>
+            <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: "wrap", rowGap: 1 }} alignItems="center">
+              <FormControl size="small" sx={{ minWidth: 200 }}>
+                <InputLabel id="org-parent-node-label">Parent node</InputLabel>
+                <Select labelId="org-parent-node-label" label="Parent node" inputProps={{ "aria-label": "Parent org node" }} value={nodeParentId} onChange={(e) => setNodeParentId(String(e.target.value))}>
+                  <MenuItem value="">Select parent node</MenuItem>
+                  {(selectedOrg.nodes ?? []).map((n) => (
+                    <MenuItem key={n.id} value={n.id}>{n.kind}: {n.name} ({n.code})</MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+              <FormControl size="small" sx={{ minWidth: 150 }}>
+                <InputLabel id="org-node-kind-label">Kind</InputLabel>
+                <Select labelId="org-node-kind-label" label="Kind" inputProps={{ "aria-label": "Node kind" }} value={nodeKind} onChange={(e) => setNodeKind(String(e.target.value) as "SUBSIDIARY" | "BRANCH" | "DEPARTMENT")}>
+                  <MenuItem value="SUBSIDIARY">SUBSIDIARY</MenuItem>
+                  <MenuItem value="BRANCH">BRANCH</MenuItem>
+                  <MenuItem value="DEPARTMENT">DEPARTMENT</MenuItem>
+                </Select>
+              </FormControl>
               <TextField size="small" label="Node Code" value={nodeCode} onChange={(e) => setNodeCode(e.target.value)} />
               <TextField size="small" label="Node Name" value={nodeName} onChange={(e) => setNodeName(e.target.value)} />
               <Button variant="contained" size="small" disabled={!nodeParentId || !nodeCode.trim() || !nodeName.trim()} onClick={() => void addOrgNode()}>
