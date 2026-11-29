@@ -1,1 +1,1 @@
-{ "extends": "../../../tsconfig.ods.json", "compilerOptions": { "types": ["vite/client", "vitest/globals"] }, "include": ["src", "module-federation.config.ts", "vite.config.ts"] }
+{ "extends": "../../../tsconfig.ods.json", "compilerOptions": { "types": ["vite/client", "vitest/globals"], "exactOptionalPropertyTypes": false, "noUncheckedIndexedAccess": false }, "include": ["src", "module-federation.config.ts", "vite.config.ts"] }

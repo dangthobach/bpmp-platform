@@ -1,0 +1,14 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+.bpmp-modeler-root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  line-height: 1.5;
+  color: #0f172a;
+}
+
+.bpmp-modeler-root *,
+.bpmp-modeler-root *::before,
+.bpmp-modeler-root *::after {
+  box-sizing: border-box;
+}

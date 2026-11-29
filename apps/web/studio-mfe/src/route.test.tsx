@@ -38,6 +38,9 @@ describe("BPMP Studio", () => {
     const Component = moduleContract.route.Component;
     render(<OdsThemeProvider><Component platform={{ callApi: callApi as unknown as CallApi, navigate: vi.fn(), reportError: vi.fn() }} /></OdsThemeProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Claims" }));
+    expect(screen.getByText("Quy Trình BPMN 2.0")).toBeTruthy();
+    expect(screen.getByText("Luật Nghiệp Vụ DMN 1.3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Visual canvas" }));
     expect(await screen.findByText("Editable path")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Start event/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "BPMN source" }));

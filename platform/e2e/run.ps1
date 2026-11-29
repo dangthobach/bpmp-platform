@@ -241,6 +241,7 @@ try {
                 integration_hub_url      = "https://integration-hub:8088"
                 master_data_url          = "https://master-data-service:8086"
                 audit_projection_url     = "https://audit-projection:8087"
+                authoring_address        = "authoring-service:7501"
             }
             foreach ($kv in $extraUrls.GetEnumerator()) {
                 if (-not ($gwJson.PSObject.Properties.Name -contains $kv.Key) -or -not $gwJson.($kv.Key)) {
@@ -253,6 +254,7 @@ try {
                 integration_hub_server_name      = "api-gateway"
                 master_data_server_name          = "api-gateway"
                 audit_projection_server_name     = "api-gateway"
+                authoring_server_name            = "api-gateway"
             }
             foreach ($kv in $extraServerNames.GetEnumerator()) {
                 if (-not ($gwJson.upstream_tls.PSObject.Properties.Name -contains $kv.Key) -or -not $gwJson.upstream_tls.($kv.Key)) {

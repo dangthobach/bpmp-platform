@@ -62,7 +62,7 @@ export function inspectBpmn(source: string): CanvasInspection {
     const ordered: CanvasNode[] = [];
     let current: CanvasNode | undefined = starts[0];
     const visited = new Set<string>();
-    while (current && !visited.has(current.id)) { ordered.push(current); visited.add(current.id); const nextId = outgoing.get(current.id)![0]?.targetId; current = nextId ? nodes.find((node) => node.id === nextId) : undefined; }
+    while (current && !visited.has(current.id)) { ordered.push(current); visited.add(current.id); const nextId: string | undefined = outgoing.get(current.id)![0]?.targetId; current = nextId ? nodes.find((node) => node.id === nextId) : undefined; }
     if (visited.size === nodes.length && ordered.at(-1)?.type === "endEvent" && edges.length === nodes.length - 1) return { nodes:ordered, edges, editable:true, topology:"linear" };
   }
   const gateways=nodes.filter((node)=>node.type==="exclusiveGateway"||node.type==="parallelGateway");
