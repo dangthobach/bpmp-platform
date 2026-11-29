@@ -17,6 +17,7 @@ type runtimeConfig struct {
 	ApplyMigrations             bool                       `json:"apply_migrations"`
 	MigrationPath               string                     `json:"migration_path"`
 	WorkItemChangeMigrationPath string                     `json:"work_item_change_migration_path"`
+	WorkItemChangeTopic         string                     `json:"work_item_change_topic"`
 	EngineAddress               string                     `json:"engine_address"`
 	TLS                         tlsConfig                  `json:"tls"`
 	Kafka                       kafkaConfig                `json:"kafka"`
@@ -118,6 +119,9 @@ func loadConfig(path string) (runtimeConfig, error) {
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&config); err != nil {
 		return config, err
+	}
+	if config.Kafka.WorkItemChangeTopic == "" && config.WorkItemChangeTopic != "" {
+		config.Kafka.WorkItemChangeTopic = config.WorkItemChangeTopic
 	}
 	if err = config.validate(); err != nil {
 		return config, err

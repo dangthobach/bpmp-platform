@@ -18,6 +18,7 @@ COPY packages/frontend/telemetry/package.json ./packages/frontend/telemetry/pack
 RUN npm install --no-audit --no-fund
 COPY apps/web/ods-shell ./apps/web/ods-shell
 COPY apps/web/task-mfe ./apps/web/task-mfe
+COPY apps/web/studio-mfe ./apps/web/studio-mfe
 COPY apps/web/case-mfe ./apps/web/case-mfe
 COPY apps/web/notification-mfe ./apps/web/notification-mfe
 COPY apps/web/document-mfe ./apps/web/document-mfe
@@ -25,4 +26,4 @@ COPY apps/web/integration-mfe ./apps/web/integration-mfe
 COPY apps/web/admin-mfe ./apps/web/admin-mfe
 COPY apps/web/monitoring-mfe ./apps/web/monitoring-mfe
 COPY packages/frontend ./packages/frontend
-EXPOSE 4300 4301 4303 4304 4305 4306 4307 4308
+EXPOSE 4300 4301 4302 4303 4304 4305 4306 4307 4308

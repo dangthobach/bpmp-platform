@@ -651,16 +651,9 @@ services:
     entrypoint: ["/bin/bash", "-ec"]
     command:
       - >-
-        /opt/bpmp-db/migrate.sh /migrations notification-service &&
-        /opt/bpmp-db/verify-schema.sh notification-service
-    environment:
-      PGHOST: notification-postgres
-      PGPORT: "5432"
-      PGDATABASE: notification_db
-      PGUSER: notification_user
-      PGPASSWORD: notification-e2e
+        PGPASSWORD=notification-e2e psql -h notification-postgres -U notification_user -d notification_db
+        --set ON_ERROR_STOP=1 --file /migrations/001_notification_foundation.sql
     volumes:
-      - ../../db/scripts:/opt/bpmp-db:ro
       - ../../db/notification-service/migrations:/migrations:ro
     networks: [notification-data]
     depends_on:
@@ -995,6 +988,7 @@ services:
       retries: 30
 
   authoring-postgres:
+    profiles: ["authoring"]
     image: ${POSTGRES_IMAGE:?set POSTGRES_IMAGE}
     environment:
       POSTGRES_USER: authoring_user
@@ -1008,6 +1002,7 @@ services:
       retries: 30
 
   bpmn-compiler:
+    profiles: ["authoring"]
     image: bpmp/e2e-bpmn-compiler:local
     build:
       context: ../..
@@ -1025,6 +1020,7 @@ services:
     networks: [default]
 
   authoring-service:
+    profiles: ["authoring"]
     image: bpmp/e2e-authoring-service:local
     build:
       context: ../..
