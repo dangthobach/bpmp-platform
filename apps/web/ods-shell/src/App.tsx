@@ -168,6 +168,7 @@ export function App(): ReactNode {
       filter={moduleSearch}
       activeRemoteName={selectedRemoteName}
       collapsed={sidebarCollapsed}
+      preferencesKey={session ? `ods-shell:sidebar:${session.tenantId}:${session.actorId}` : "ods-shell:sidebar:v1"}
       onSelect={(remote) => { setActiveRemote(remote.name); if (remote.routeBasePath !== undefined) navigateShell(remote.routeBasePath); }}
       onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
     />
