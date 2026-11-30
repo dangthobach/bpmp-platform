@@ -9,22 +9,29 @@ import (
 	"strings"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/application"
+	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/template"
 )
 
 const maxJSONBodyBytes = 1 << 20 // 1 MiB for metadata/callback JSON (bytes stream directly to CSP)
 
 type Handler struct {
-	svc *application.Service
+	svc       *application.Service
+	templates *template.Service
 }
 
 func NewHandler(svc *application.Service) *Handler {
-	return &Handler{svc: svc}
+	return &Handler{svc: svc, templates: template.NewService()}
 }
+
+func (h *Handler) Templates() *template.Service { return h.templates }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/healthz" || r.URL.Path == "/readyz":
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		return
+	case r.URL.Path == "/v1/documents/analytics" || r.URL.Path == "/v1/document-templates" || strings.HasPrefix(r.URL.Path, "/v1/document-templates/"):
+		h.handleTemplates(w, r)
 		return
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/documents/scan-callbacks/"):
 		h.handleScanCallback(w, r)

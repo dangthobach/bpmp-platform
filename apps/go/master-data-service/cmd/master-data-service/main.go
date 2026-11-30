@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/governance"
 	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/httpapi"
 	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/postgres"
 	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
@@ -58,6 +59,9 @@ func main() {
 	}
 
 	baseHandler := httpapi.NewHandler(svc)
+	if pgStore != nil {
+		baseHandler.Governance().SetPersistence(governance.NewPGStore(pgStore.Pool()))
+	}
 	verifier, err := odsruntime.LoadActorVerifier(
 		os.Getenv("MDM_ACTOR_PROOF_KEY_ID"),
 		envOr("MDM_ACTOR_WORKLOAD_ID", "master-data-service"),

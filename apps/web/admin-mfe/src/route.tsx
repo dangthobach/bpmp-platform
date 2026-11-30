@@ -3,6 +3,8 @@ import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
 import { Box, Button, Chip, ErrorPanel, Page, Paper, Stack, TextField, Typography } from "@ods/shared-ui";
 import { GovernanceWorkspace } from "./GovernanceWorkspace";
 import { TenantOrgWorkspace } from "./TenantOrgWorkspace";
+import { AllocationWorkspace } from "./AllocationWorkspace";
+import { MdmGovernanceWorkspace } from "./MdmGovernanceWorkspace";
 
 interface DatasetSummary {
   id: string;
@@ -30,7 +32,7 @@ interface AuditSearchResponse {
 }
 
 function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
-  const [tab, setTab] = useState<"common" | "tenants" | "governance">("common");
+  const [tab, setTab] = useState<"common" | "mdm-gov" | "allocation" | "tenants" | "governance">("common");
   const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
   const [audit, setAudit] = useState<AuditSearchResponse | null>(null);
   const [error, setError] = useState("");
@@ -137,9 +139,15 @@ function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
   return (
     <Page title="ODS Admin: Master Data, Audit & Governance">
       <Stack spacing={2.5}>
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           <Button variant={tab === "common" ? "contained" : "outlined"} onClick={() => setTab("common")}>
             Master Data & Audit
+          </Button>
+          <Button variant={tab === "mdm-gov" ? "contained" : "outlined"} onClick={() => setTab("mdm-gov")}>
+            MDM Maker-Checker & Search
+          </Button>
+          <Button variant={tab === "allocation" ? "contained" : "outlined"} onClick={() => setTab("allocation")}>
+            Allocation Rules
           </Button>
           <Button variant={tab === "tenants" ? "contained" : "outlined"} onClick={() => setTab("tenants")}>
             Tenants & Organizations
@@ -153,6 +161,10 @@ function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
           <GovernanceWorkspace platform={platform} />
         ) : tab === "tenants" ? (
           <TenantOrgWorkspace platform={platform} />
+        ) : tab === "allocation" ? (
+          <AllocationWorkspace platform={platform} />
+        ) : tab === "mdm-gov" ? (
+          <MdmGovernanceWorkspace platform={platform} />
         ) : (
           <>
             {error ? <ErrorPanel title="Admin load failed" detail={error} onRetry={() => void refresh()} /> : null}

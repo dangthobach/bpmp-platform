@@ -4,12 +4,14 @@ import { Box, Button, Chip, Page, Paper, Stack, Typography } from "@ods/shared-u
 import { AccessWorkspace } from "./AccessWorkspace";
 import { AuthoringWorkspace } from "./AuthoringWorkspace";
 import { ConfigurationWorkspace } from "./ConfigurationWorkspace";
+import { DecisionRuntimeWorkspace } from "./DecisionRuntimeWorkspace";
 import { ServiceOfferingsWorkspace } from "./ServiceOfferingsWorkspace";
 
-type Area = "authoring" | "offerings" | "access" | "configuration";
+type Area = "authoring" | "decisions" | "offerings" | "access" | "configuration";
 
 const AREAS: ReadonlyArray<{ id: Area; label: string; subtitle: string }> = [
   { id: "authoring", label: "Authoring & deployment", subtitle: "BPMN processes, DMN decisions, intake forms & immutable deployments" },
+  { id: "decisions", label: "Decision Runtime", subtitle: "Hot-deploy DMN tables, evaluate rules & inspect deterministic ADR-001 evidence" },
   { id: "offerings", label: "Service Offerings", subtitle: "Pin tenant products to published workflows, forms, SLA policies & document rules" },
   { id: "access", label: "Access", subtitle: "Identity profiles, RBAC roles, authorization catalogs & assignment policies" },
   { id: "configuration", label: "Configuration", subtitle: "Versioned runtime profiles across platform, tenant & workflow scopes" },
@@ -78,6 +80,7 @@ function StudioRoute({ platform }: RemoteRouteProps): ReactNode {
             {activeMeta?.subtitle ?? ""}
           </Typography>
           {area === "authoring" ? <AuthoringWorkspace platform={platform} /> : null}
+          {area === "decisions" ? <DecisionRuntimeWorkspace platform={platform} /> : null}
           {area === "offerings" ? <ServiceOfferingsWorkspace platform={platform} /> : null}
           {area === "access" ? <AccessWorkspace platform={platform} /> : null}
           {area === "configuration" ? <ConfigurationWorkspace platform={platform} /> : null}

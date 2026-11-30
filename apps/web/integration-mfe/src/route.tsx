@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, StatusPanel, Tab, Tabs, TextField, Typography } from "@ods/shared-ui";
+import { DataTransformWorkspace } from "./DataTransformWorkspace";
 
 interface EndpointRecord {
   id: string;
@@ -25,12 +26,13 @@ interface DeliveryRecord {
 }
 
 function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
+  const [activeTab, setActiveTab] = useState<"endpoints" | "datatransform">("endpoints");
   const [endpoints, setEndpoints] = useState<EndpointRecord[]>([]);
   const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [epName, setEpName] = useState("");
-  const [epSystemType, setEpSystemType] = useState<"T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK">("WEBHOOK");
+  const [epSystemType, setEpSystemType] = useState<"T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK" | "SFTP">("WEBHOOK");
   const [epBaseUrl, setEpBaseUrl] = useState("https://esb.bank.example/api");
   const [epSecretRef, setEpSecretRef] = useState("vault://secrets/integration/default");
 
@@ -114,8 +116,17 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
   };
 
   return (
-    <Page title="Integration Hub & Operations">
+    <Page title="Integration Hub, SFTP & Data Transform">
       <Stack spacing={2.5}>
+        <Tabs value={activeTab} onChange={(_, v: "endpoints" | "datatransform") => setActiveTab(v)} sx={{ borderBottom: 1, borderColor: "divider" }}>
+          <Tab value="endpoints" label="External Endpoints & Deliveries" />
+          <Tab value="datatransform" label="Data Transform Gateway (Query & SP)" />
+        </Tabs>
+
+        {activeTab === "datatransform" ? (
+          <DataTransformWorkspace platform={platform} />
+        ) : (
+        <>
         {error ? <ErrorPanel title="Integration error" detail={error} onRetry={() => void refresh()} /> : null}
         {notice ? <StatusPanel title="Integration status" detail={notice} /> : null}
 
@@ -125,12 +136,13 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
             <TextField size="small" label="Endpoint Name" value={epName} onChange={(e) => setEpName(e.target.value)} />
             <FormControl size="small" sx={{ minWidth: 160 }}>
               <InputLabel id="int-system-type-label">System Type</InputLabel>
-              <Select labelId="int-system-type-label" label="System Type" inputProps={{ "aria-label": "System Type" }} value={epSystemType} onChange={(e) => setEpSystemType(String(e.target.value) as "T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK")}>
+              <Select labelId="int-system-type-label" label="System Type" inputProps={{ "aria-label": "System Type" }} value={epSystemType} onChange={(e) => setEpSystemType(String(e.target.value) as "T24_ESB" | "AML" | "RPA" | "IDP_OCR" | "WEBHOOK" | "SFTP")}>
                 <MenuItem value="T24_ESB">T24_ESB</MenuItem>
                 <MenuItem value="AML">AML</MenuItem>
                 <MenuItem value="RPA">RPA</MenuItem>
                 <MenuItem value="IDP_OCR">IDP_OCR</MenuItem>
                 <MenuItem value="WEBHOOK">WEBHOOK</MenuItem>
+                <MenuItem value="SFTP">SFTP</MenuItem>
               </Select>
             </FormControl>
             <TextField size="small" label="Base URL" value={epBaseUrl} onChange={(e) => setEpBaseUrl(e.target.value)} />
@@ -188,6 +200,8 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
             ))}
           </Stack>
         </Paper>
+        </>
+        )}
       </Stack>
     </Page>
   );

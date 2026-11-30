@@ -8,20 +8,28 @@ import (
 	"strings"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/governance"
 )
 
 type Handler struct {
 	svc *application.Service
+	gov *governance.Service
 }
 
 func NewHandler(svc *application.Service) *Handler {
-	return &Handler{svc: svc}
+	return &Handler{svc: svc, gov: governance.NewService()}
 }
+
+func (h *Handler) Governance() *governance.Service { return h.gov }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/healthz" || r.URL.Path == "/readyz":
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case strings.HasPrefix(r.URL.Path, "/v1/mdm/change-requests/") ||
+		strings.HasPrefix(r.URL.Path, "/v1/mdm/datasets/") ||
+		r.URL.Path == "/v1/mdm/audit":
+		h.handleGovernance(w, r)
 	case r.URL.Path == "/v1/mdm/datasets" && r.Method == http.MethodGet:
 		ds, err := h.svc.ListDatasets(r.Context(), actorFromRequest(r))
 		if err != nil {

@@ -71,6 +71,28 @@ func WithAuditProjectionProxy(client httpDoer, rawURL string) HandlerOption {
 	}
 }
 
+func WithAllocationProxy(client httpDoer, rawURL string) HandlerOption {
+	return func(h *Handler) error {
+		p, err := newHTTPSOriginProxy(client, rawURL, "Allocation Runtime")
+		if err != nil {
+			return err
+		}
+		h.allocationProxy = p
+		return nil
+	}
+}
+
+func WithDecisionProxy(client httpDoer, rawURL string) HandlerOption {
+	return func(h *Handler) error {
+		p, err := newHTTPSOriginProxy(client, rawURL, "Decision Runtime")
+		if err != nil {
+			return err
+		}
+		h.decisionProxy = p
+		return nil
+	}
+}
+
 func (h *Handler) proxyDocument(w http.ResponseWriter, r *http.Request) {
 	caps, ok := documentRequiredCapabilities(r.Method, r.URL.Path)
 	if !ok {
@@ -78,7 +100,12 @@ func (h *Handler) proxyDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errForbidden)
 		return
 	}
-	h.proxyODSService(w, r, h.documentProxy, "/v1/documents", caps, true)
+	prefix := "/v1/documents"
+	if strings.HasPrefix(r.URL.Path, "/v1/document-templates") {
+		prefix = "/v1/document-templates"
+	}
+	requireIdem := !strings.HasSuffix(r.URL.Path, "/validate") && !strings.HasSuffix(r.URL.Path, "/compare")
+	h.proxyODSService(w, r, h.documentProxy, prefix, caps, requireIdem)
 }
 
 func (h *Handler) proxyIntegration(w http.ResponseWriter, r *http.Request) {
@@ -89,10 +116,18 @@ func (h *Handler) proxyIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefix := "/v1/admin/endpoints"
-	if strings.HasPrefix(r.URL.Path, "/v1/admin/integration") {
+	requireIdem := true
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/v1/admin/integration"):
 		prefix = "/v1/admin/integration"
+	case strings.HasPrefix(r.URL.Path, "/v1/data-transform"):
+		prefix = "/v1/data-transform"
+		requireIdem = false
+	case strings.HasPrefix(r.URL.Path, "/v1/admin/data-transform"):
+		prefix = "/v1/admin/data-transform"
+		requireIdem = false
 	}
-	h.proxyODSService(w, r, h.integrationProxy, prefix, caps, true)
+	h.proxyODSService(w, r, h.integrationProxy, prefix, caps, requireIdem)
 }
 
 func (h *Handler) proxyMasterData(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +149,28 @@ func (h *Handler) proxyAuditProjection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.proxyODSService(w, r, h.auditProjectionProxy, "/v1/audit", caps, false)
+}
+
+func (h *Handler) proxyAllocation(w http.ResponseWriter, r *http.Request) {
+	caps, ok := allocationRequiredCapabilities(r.Method, r.URL.Path)
+	if !ok {
+		setCorrelationHeader(w, r)
+		writeError(w, errForbidden)
+		return
+	}
+	requireIdem := r.Method == http.MethodPost && (r.URL.Path == "/v1/allocations/auto-assign" || r.URL.Path == "/v1/allocations/manual-assign" || r.URL.Path == "/v1/allocations/groups")
+	h.proxyODSService(w, r, h.allocationProxy, "/v1/allocations", caps, requireIdem)
+}
+
+func (h *Handler) proxyDecision(w http.ResponseWriter, r *http.Request) {
+	caps, ok := decisionRequiredCapabilities(r.Method, r.URL.Path)
+	if !ok {
+		setCorrelationHeader(w, r)
+		writeError(w, errForbidden)
+		return
+	}
+	requireIdem := r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/publish") || strings.HasSuffix(r.URL.Path, "/rollback"))
+	h.proxyODSService(w, r, h.decisionProxy, "/v1/decisions", caps, requireIdem)
 }
 
 func (h *Handler) proxyODSService(
@@ -296,15 +353,31 @@ func integrationRequiredCapabilities(method, path string) ([]string, bool) {
 		}
 		return []string{"integration.delivery.write", "integration.endpoint.write"}, true
 	}
+	if strings.HasPrefix(path, "/v1/data-transform/") {
+		return []string{"integration.datatransform.query", "integration.endpoint.read"}, true
+	}
+	if strings.HasPrefix(path, "/v1/admin/data-transform/") {
+		if method == http.MethodGet {
+			return []string{"integration.datatransform.admin", "integration.endpoint.read"}, true
+		}
+		return []string{"integration.datatransform.admin", "integration.endpoint.write"}, true
+	}
 	return nil, false
 }
 
 func masterDataRequiredCapabilities(method, path string) ([]string, bool) {
-	if method == http.MethodGet || (method == http.MethodPost && path == "/v1/mdm/resolve-batch") {
+	if method == http.MethodGet ||
+		(method == http.MethodPost && (path == "/v1/mdm/resolve-batch" || strings.HasSuffix(path, "/search"))) {
 		return []string{"mdm.read"}, true
 	}
 	if method == http.MethodPost && path == "/v1/mdm/consumers/ack" {
 		return []string{"mdm.ack", "mdm.read"}, true
+	}
+	if method == http.MethodPost && (strings.HasSuffix(path, "/change-requests") || strings.HasSuffix(path, "/submit")) {
+		return []string{"mdm.write", "mdm.publish"}, true
+	}
+	if method == http.MethodPost && (strings.HasSuffix(path, "/approve") || strings.HasSuffix(path, "/reject")) {
+		return []string{"mdm.approve", "mdm.publish"}, true
 	}
 	if method == http.MethodPost && strings.HasPrefix(path, "/v1/mdm/publications") {
 		return []string{"mdm.publish"}, true
@@ -320,4 +393,21 @@ func auditProjectionRequiredCapabilities(method, path string) ([]string, bool) {
 		return []string{"audit.projection.rebuild"}, true
 	}
 	return nil, false
+}
+
+func allocationRequiredCapabilities(method, path string) ([]string, bool) {
+	if method == http.MethodGet {
+		return []string{"human.allocation.read", "human.task.read"}, true
+	}
+	if method == http.MethodPost && (path == "/v1/allocations/auto-assign" || path == "/v1/allocations/manual-assign") {
+		return []string{"human.allocation.assign", "human.task.assign"}, true
+	}
+	return []string{"human.allocation.admin"}, true
+}
+
+func decisionRequiredCapabilities(method, path string) ([]string, bool) {
+	if method == http.MethodGet || (method == http.MethodPost && strings.HasSuffix(path, "/evaluate")) {
+		return []string{"authoring.decision.evaluate", "authoring.read"}, true
+	}
+	return []string{"authoring.decision.publish", "authoring.write"}, true
 }

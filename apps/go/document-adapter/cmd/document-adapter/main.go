@@ -13,6 +13,7 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/httpapi"
 	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/postgres"
+	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/template"
 	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
 )
 
@@ -67,6 +68,12 @@ func main() {
 	}
 
 	baseHandler := httpapi.NewHandler(svc)
+	if pgStore != nil {
+		baseHandler.Templates().SetPersistence(template.NewPGStore(pgStore.Pool()))
+		if hydrateErr := baseHandler.Templates().Hydrate(ctx); hydrateErr != nil {
+			logger.Warn("document-adapter template hydrate skipped (migration 002 may not be applied yet)", "error", hydrateErr)
+		}
+	}
 	verifier, err := odsruntime.LoadActorVerifier(
 		os.Getenv("DOCUMENT_ACTOR_PROOF_KEY_ID"),
 		envOr("DOCUMENT_ACTOR_WORKLOAD_ID", "document-adapter"),

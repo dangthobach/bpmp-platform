@@ -9,22 +9,28 @@ import (
 	"strings"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/application"
+	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/datatransform"
 )
 
 const maxBodyBytes = 1 << 20
 
 type Handler struct {
 	svc *application.Service
+	dt  *datatransform.Service
 }
 
 func NewHandler(svc *application.Service) *Handler {
-	return &Handler{svc: svc}
+	return &Handler{svc: svc, dt: datatransform.NewService(nil)}
 }
+
+func (h *Handler) DataTransform() *datatransform.Service { return h.dt }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/healthz" || r.URL.Path == "/readyz":
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case strings.HasPrefix(r.URL.Path, "/v1/data-transform/") || strings.HasPrefix(r.URL.Path, "/v1/admin/data-transform/"):
+		h.handleDataTransform(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/integration/callbacks/"):
 		h.handleCallback(w, r)
 	case r.URL.Path == "/v1/admin/endpoints" && r.Method == http.MethodGet:

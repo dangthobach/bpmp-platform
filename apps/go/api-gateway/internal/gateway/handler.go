@@ -50,7 +50,9 @@ type Handler struct {
 	masterDataProxy      *httpsOriginProxy
 	auditProjectionProxy *httpsOriginProxy
 	organizationProxy    *httpsOriginProxy
-	policyProvider     PolicyProvider
+	allocationProxy      *httpsOriginProxy
+	decisionProxy        *httpsOriginProxy
+	policyProvider       PolicyProvider
 	upstreams          *upstreamController
 	sessionStore       ports.BrowserSessionStore
 	sessionConfig      config.BrowserSession
@@ -202,6 +204,8 @@ func (h *Handler) Routes() http.Handler {
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 			mux.HandleFunc(method+" /v1/documents", h.proxyDocument)
 			mux.HandleFunc(method+" /v1/documents/{rest...}", h.proxyDocument)
+			mux.HandleFunc(method+" /v1/document-templates", h.proxyDocument)
+			mux.HandleFunc(method+" /v1/document-templates/{rest...}", h.proxyDocument)
 		}
 	}
 	if h.integrationProxy != nil {
@@ -209,6 +213,8 @@ func (h *Handler) Routes() http.Handler {
 			mux.HandleFunc(method+" /v1/admin/endpoints", h.proxyIntegration)
 			mux.HandleFunc(method+" /v1/admin/endpoints/{rest...}", h.proxyIntegration)
 			mux.HandleFunc(method+" /v1/admin/integration/{rest...}", h.proxyIntegration)
+			mux.HandleFunc(method+" /v1/data-transform/{rest...}", h.proxyIntegration)
+			mux.HandleFunc(method+" /v1/admin/data-transform/{rest...}", h.proxyIntegration)
 		}
 	}
 	if h.masterDataProxy != nil {
@@ -219,6 +225,17 @@ func (h *Handler) Routes() http.Handler {
 	if h.auditProjectionProxy != nil {
 		mux.HandleFunc("GET /v1/audit/entries", h.proxyAuditProjection)
 		mux.HandleFunc("POST /v1/audit/rebuild", h.proxyAuditProjection)
+	}
+	if h.allocationProxy != nil {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			mux.HandleFunc(method+" /v1/allocations", h.proxyAllocation)
+			mux.HandleFunc(method+" /v1/allocations/{rest...}", h.proxyAllocation)
+		}
+	}
+	if h.decisionProxy != nil {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut} {
+			mux.HandleFunc(method+" /v1/decisions/{rest...}", h.proxyDecision)
+		}
 	}
 	if h.authorizationProxy != nil {
 		mux.HandleFunc("GET /v1/admin/tenants", h.proxyTenantAdmin)

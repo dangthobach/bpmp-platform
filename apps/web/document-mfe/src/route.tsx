@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, StatusPanel, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, StatusPanel, Tab, Tabs, TextField, Typography } from "@ods/shared-ui";
+import { TemplatesWorkspace } from "./TemplatesWorkspace";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
@@ -27,6 +28,8 @@ interface UploadSessionResponse {
 }
 
 function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
+  const [activeTab, setActiveTab] = useState<"documents" | "templates">("documents");
+  const [storageProvider, setStorageProvider] = useState<"CSP" | "ECM" | "S3">("CSP");
   const [ownerRefId, setOwnerRefId] = useState("case-1001");
   const [cases, setCases] = useState<Array<{ id: string; customer_ref: string; workflow_type: string }>>([]);
   const [fileName, setFileName] = useState("kyc-pack.pdf");
@@ -102,6 +105,7 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
         file_name: fileName,
         declared_mime: mimeType,
         declared_size_bytes: parsedSize,
+        storage_provider: storageProvider,
       },
     });
     setBusy(false);
@@ -157,8 +161,17 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
   };
 
   return (
-    <Page title="Document Management & Quarantine">
+    <Page title="Document Management, Templates & Quarantine">
       <Stack spacing={2.5}>
+        <Tabs value={activeTab} onChange={(_, v: "documents" | "templates") => setActiveTab(v)} sx={{ borderBottom: 1, borderColor: "divider" }}>
+          <Tab value="documents" label="Documents & Storage (CSP / ECM)" />
+          <Tab value="templates" label="Document Templates & Analytics" />
+        </Tabs>
+
+        {activeTab === "templates" ? (
+          <TemplatesWorkspace platform={platform} />
+        ) : (
+        <>
         {error ? <ErrorPanel title="Document operation failed" detail={error} onRetry={() => void loadDocuments()} /> : null}
         {notice ? <StatusPanel title="Document status" detail={notice} /> : null}
 
@@ -190,6 +203,14 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
             <TextField label="File Name" value={fileName} onChange={(e) => setFileName(e.target.value)} size="small" />
             <TextField label="MIME Type" value={mimeType} onChange={(e) => setMimeType(e.target.value)} size="small" />
             <TextField label="Declared Size (bytes)" value={sizeBytes} onChange={(e) => setSizeBytes(e.target.value)} size="small" />
+            <FormControl size="small" sx={{ minWidth: 130 }}>
+              <InputLabel id="doc-storage-provider">Storage</InputLabel>
+              <Select labelId="doc-storage-provider" label="Storage" value={storageProvider} onChange={(e) => setStorageProvider(String(e.target.value) as "CSP" | "ECM" | "S3")}>
+                <MenuItem value="CSP">CSP</MenuItem>
+                <MenuItem value="ECM">ECM</MenuItem>
+                <MenuItem value="S3">S3</MenuItem>
+              </Select>
+            </FormControl>
             <Button variant="contained" disabled={busy} onClick={() => void handleCreateUpload()}>Create Session</Button>
           </Stack>
         </Paper>
@@ -223,6 +244,8 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
             ))}
           </Stack>
         </Paper>
+        </>
+        )}
       </Stack>
     </Page>
   );

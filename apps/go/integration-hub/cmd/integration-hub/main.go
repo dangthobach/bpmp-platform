@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/application"
+	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/datatransform"
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/httpapi"
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/outbound"
 	"github.com/dangthobach/bpmp-platform/apps/go/integration-hub/internal/postgres"
@@ -67,6 +68,9 @@ func main() {
 	}
 
 	baseHandler := httpapi.NewHandler(svc)
+	if pgStore != nil {
+		baseHandler.DataTransform().SetPersistence(datatransform.NewPGStore(pgStore.Pool()))
+	}
 	verifier, err := odsruntime.LoadActorVerifier(
 		os.Getenv("INTEGRATION_ACTOR_PROOF_KEY_ID"),
 		envOr("INTEGRATION_ACTOR_WORKLOAD_ID", "integration-hub"),

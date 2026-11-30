@@ -15,6 +15,8 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
