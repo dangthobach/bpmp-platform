@@ -3,8 +3,11 @@ import {
   ArrowLeft,
   ArrowRight,
   ArchiveRestore,
+  Code2,
+  Cpu,
   FilePlus2,
   GitCompare,
+  Layers,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -21,6 +24,8 @@ import { Dialog } from "../../components/Dialog";
 import { EmptyState, ErrorState, LoadingRows } from "../../components/Feedback";
 import { IconButton } from "../../components/IconButton";
 import { StatusBadge } from "../../components/StatusBadge";
+import { DataTable, type DataTableColumn } from "../../components/ui/DataTable";
+import { Badge, FormField } from "../../components/ui/Primitives";
 import { useRuntimeConfig } from "../../config/ConfigContext";
 import { useDirectoryLabels } from "../../hooks/useDirectoryLabels";
 import {
@@ -90,6 +95,18 @@ export function ConfigurationPage() {
   const [notice, setNotice] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(new Set());
+  const [activePolicyTab, setActivePolicyTab] = useState<string>("general");
+
+  const ownerFields = useMemo(() => policyFieldsFor(owner), [owner]);
+  const ownerGroups = useMemo(
+    () => [...new Set(ownerFields.map(({ group }) => group))],
+    [ownerFields],
+  );
+  const modalTabs = useMemo(
+    () => ["general", ...ownerGroups, "preview"],
+    [ownerGroups],
+  );
+  const activeTabIndex = Math.max(0, modalTabs.indexOf(activePolicyTab));
 
   const profiles = useQuery({
     queryKey: ["configuration-profiles", identity?.tenantId, pageToken, config.defaultPageSize],
@@ -506,61 +523,241 @@ export function ConfigurationPage() {
         onClose={closeDialog}
         size="wide"
         footer={
-          <>
-            <Button onClick={closeDialog}>Cancel</Button>
-            <Button variant="primary" type="submit" form="configuration-policy-form" disabled={activeMutation}>
-              {activeMutation ? "Saving" : "Save draft"}
-            </Button>
-          </>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Button
+                icon={ArrowLeft}
+                size="sm"
+                type="button"
+                disabled={activeTabIndex <= 0}
+                onClick={() => setActivePolicyTab(modalTabs[Math.max(0, activeTabIndex - 1)] ?? "general")}
+              >
+                Previous
+              </Button>
+              <Button
+                icon={ArrowRight}
+                size="sm"
+                type="button"
+                disabled={activeTabIndex >= modalTabs.length - 1}
+                onClick={() => setActivePolicyTab(modalTabs[Math.min(modalTabs.length - 1, activeTabIndex + 1)] ?? "general")}
+              >
+                Next section
+              </Button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Button type="button" onClick={closeDialog}>Cancel</Button>
+              <Button variant="primary" type="submit" form="configuration-policy-form" loading={activeMutation}>
+                {activeMutation ? "Saving..." : "Save draft"}
+              </Button>
+            </div>
+          </div>
         }
       >
-        <form id="configuration-policy-form" onSubmit={submitPolicy} className="configuration-form">
-          <div className="field-grid">
-            {dialog === "create" ? (
-              <>
-                <TextField label="Profile name" value={name} onChange={setName} />
-                <SelectField
-                  label="Owner"
-                  value={owner}
-                  options={configurationOwners}
-                  onChange={(value) => {
-                    const nextOwner = value as ConfigurationOwner;
-                    setOwner(nextOwner);
-                    setPolicyForm(emptyPolicyForm(nextOwner));
-                  }}
-                />
-                <SelectField
-                  label="Scope type"
-                  value={scopeType}
-                  options={scopeTypes}
-                  onChange={(value) => setScopeType(value as ConfigurationScopeType)}
-                />
-                <TextField label="Scope reference" value={scopeReference} onChange={setScopeReference} />
-              </>
-            ) : null}
-            <TextField label="Schema version" value={schemaVersion} onChange={setSchemaVersion} type="number" />
-            <TextField label="Policy version" value={policyVersion} onChange={setPolicyVersion} />
-            <TextField label="Reason" value={reason} onChange={setReason} />
+        <form id="configuration-policy-form" onSubmit={submitPolicy} noValidate style={{ margin: "-16px -22px" }}>
+          <div className="ui-tabbed-modal">
+            <nav className="ui-tabbed-modal__nav" aria-label="Configuration sections">
+              <button
+                type="button"
+                className={`ui-tabbed-modal__tab ${activePolicyTab === "general" ? "is-active" : ""}`}
+                onClick={() => setActivePolicyTab("general")}
+              >
+                <span className="ui-tabbed-modal__tab-left">
+                  <Layers size={14} />
+                  <span>General & Scope</span>
+                </span>
+                <Badge tone="neutral">
+                  {[dialog === "create" ? name : "ok", scopeReference, schemaVersion, policyVersion, reason]
+                    .filter((v) => String(v).trim().length > 0).length}/5
+                </Badge>
+              </button>
+
+              {ownerGroups.map((group) => {
+                const groupFields = ownerFields.filter((f) => f.group === group);
+                const filledCount = groupFields.filter((f) => (policyForm[f.key] ?? "").trim().length > 0).length;
+                return (
+                  <button
+                    key={group}
+                    type="button"
+                    className={`ui-tabbed-modal__tab ${activePolicyTab === group ? "is-active" : ""}`}
+                    onClick={() => setActivePolicyTab(group)}
+                  >
+                    <span className="ui-tabbed-modal__tab-left">
+                      <Cpu size={14} />
+                      <span>{group}</span>
+                    </span>
+                    <Badge tone={filledCount === groupFields.length ? "success" : "neutral"}>
+                      {filledCount}/{groupFields.length}
+                    </Badge>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                className={`ui-tabbed-modal__tab ${activePolicyTab === "preview" ? "is-active" : ""}`}
+                onClick={() => setActivePolicyTab("preview")}
+              >
+                <span className="ui-tabbed-modal__tab-left">
+                  <Code2 size={14} />
+                  <span>JSON Preview</span>
+                </span>
+              </button>
+            </nav>
+
+            <div className="ui-tabbed-modal__content">
+              {activePolicyTab === "general" ? (
+                <>
+                  <div className="ui-tabbed-modal__section-head">
+                    <h3>General & Scope</h3>
+                    <p>Identify the target service owner, scope binding, and change metadata for this configuration draft.</p>
+                  </div>
+                  <div className="ui-form-grid ui-form-grid--2">
+                    {dialog === "create" ? (
+                      <>
+                        <FormField label="Profile name" required>
+                          <input
+                            className="ui-input"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="e.g. engine-production-default"
+                          />
+                        </FormField>
+                        <FormField label="Owner" required>
+                          <select
+                            className="ui-select"
+                            value={owner}
+                            onChange={(e) => {
+                              const nextOwner = e.target.value as ConfigurationOwner;
+                              setOwner(nextOwner);
+                              setPolicyForm(emptyPolicyForm(nextOwner));
+                              setActivePolicyTab("general");
+                            }}
+                          >
+                            {configurationOwners.map((item) => (
+                              <option key={item} value={item}>{item}</option>
+                            ))}
+                          </select>
+                        </FormField>
+                        <FormField label="Scope type" required>
+                          <select
+                            className="ui-select"
+                            value={scopeType}
+                            onChange={(e) => setScopeType(e.target.value as ConfigurationScopeType)}
+                          >
+                            {scopeTypes.map((item) => (
+                              <option key={item} value={item}>{item}</option>
+                            ))}
+                          </select>
+                        </FormField>
+                        <FormField label="Scope reference" required hint="Tenant UUID, workflow key, or environment ID.">
+                          <input
+                            className="ui-input"
+                            value={scopeReference}
+                            onChange={(e) => setScopeReference(e.target.value)}
+                            placeholder="00000000-0000-4000-8000-000000000001"
+                          />
+                        </FormField>
+                      </>
+                    ) : null}
+                    <FormField label="Schema version" required>
+                      <input
+                        className="ui-input"
+                        type="number"
+                        min={1}
+                        value={schemaVersion}
+                        onChange={(e) => setSchemaVersion(e.target.value)}
+                      />
+                    </FormField>
+                    <FormField label="Policy version" required hint="Semantic or monotonic label (e.g. 1.0.0).">
+                      <input
+                        className="ui-input"
+                        value={policyVersion}
+                        onChange={(e) => setPolicyVersion(e.target.value)}
+                        placeholder="e.g. 2026.12.1"
+                      />
+                    </FormField>
+                    <FormField label="Change reason" required fullWidth hint="Recorded in the immutable configuration audit trail.">
+                      <textarea
+                        className="ui-textarea"
+                        rows={2}
+                        value={reason}
+                        onChange={(e) => setReason(e.target.value)}
+                        placeholder="Describe why this profile or draft is being created..."
+                      />
+                    </FormField>
+                  </div>
+                </>
+              ) : activePolicyTab === "preview" ? (
+                <>
+                  <div className="ui-tabbed-modal__section-head">
+                    <h3>Draft Payload Preview</h3>
+                    <p>Live JSON snapshot of the configuration values currently entered across all sections.</p>
+                  </div>
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 14,
+                      borderRadius: 8,
+                      border: "1px solid var(--line)",
+                      background: "var(--surface-subtle)",
+                      fontSize: 12,
+                      overflow: "auto",
+                      maxHeight: 360,
+                    }}
+                  >
+                    {JSON.stringify(
+                      {
+                        name: dialog === "create" ? name : detail.data?.profile.name,
+                        owner,
+                        scope: { type: scopeType, reference: scopeReference },
+                        schema_version: Number(schemaVersion) || schemaVersion,
+                        policy_version: policyVersion,
+                        reason,
+                        policy_fields: policyForm,
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </>
+              ) : (
+                <>
+                  <div className="ui-tabbed-modal__section-head">
+                    <h3>{activePolicyTab}</h3>
+                    <p>Configure {activePolicyTab.toLowerCase()} runtime parameters for {owner}.</p>
+                  </div>
+                  <div className="ui-form-grid ui-form-grid--2">
+                    {ownerFields
+                      .filter((field) => field.group === activePolicyTab)
+                      .map((field) => {
+                        const isText =
+                          field.integer === false ||
+                          field.key.includes("key_scope") ||
+                          field.key.includes("worker_id");
+                        const unitMatch = field.label.match(/\(([^)]+)\)$/);
+                        const cleanLabel = unitMatch ? field.label.replace(/\s*\([^)]+\)$/, "") : field.label;
+                        const unit = unitMatch?.[1] ?? (field.label.toLowerCase().includes("bytes") ? "bytes" : undefined);
+                        return (
+                          <FormField key={field.key} label={cleanLabel} unit={unit} required>
+                            <input
+                              className="ui-input"
+                              type={isText ? "text" : "number"}
+                              min={isText ? undefined : 1}
+                              value={policyForm[field.key] ?? ""}
+                              onChange={(e) =>
+                                setPolicyForm((current) => ({ ...current, [field.key]: e.target.value }))
+                              }
+                              placeholder={isText ? "Enter value" : "Positive integer"}
+                            />
+                          </FormField>
+                        );
+                      })}
+                  </div>
+                </>
+              )}
+              <MutationError local={formError} remote={mutationError} />
+            </div>
           </div>
-          {[...new Set(policyFieldsFor(owner).map(({ group }) => group))].map((group) => (
-            <fieldset key={group} className="configuration-fields">
-              <legend>{group}</legend>
-              <div className="field-grid">
-                {policyFieldsFor(owner).filter((field) => field.group === group).map((field) => (
-                  <TextField
-                    key={field.key}
-                    label={field.label}
-                    value={policyForm[field.key] ?? ""}
-                    onChange={(value) => setPolicyForm((current) => ({ ...current, [field.key]: value }))}
-                    type={field.integer === false ||
-                      field.key.includes("key_scope") ||
-                      field.key.includes("worker_id") ? "text" : "number"}
-                  />
-                ))}
-              </div>
-            </fieldset>
-          ))}
-          <MutationError local={formError} remote={mutationError} />
         </form>
       </Dialog>
 
@@ -779,26 +976,56 @@ function ProfileList({
 
 function VersionTable({ versions }: { versions: ConfigurationVersion[] }) {
   const { formatActor } = useDirectoryLabels();
+  const columns: DataTableColumn<ConfigurationVersion>[] = [
+    {
+      id: "version",
+      header: "Version",
+      sortValue: (v) => v.ordinal,
+      searchValue: (v) => `v${v.ordinal} ${v.config_version}`,
+      accessor: (v) => (
+        <div>
+          <strong>v{v.ordinal}</strong>
+          <span className="cell-secondary mono">{v.config_version}</span>
+        </div>
+      ),
+    },
+    {
+      id: "policy",
+      header: "Policy",
+      sortValue: (v) => v.policy_version,
+      accessor: (v) => <span>{v.policy_version}</span>,
+    },
+    {
+      id: "status",
+      header: "Status",
+      sortValue: (v) => v.status,
+      accessor: (v) => <StatusBadge status={v.status} />,
+    },
+    {
+      id: "created_by",
+      header: "Created by",
+      sortValue: (v) => formatActor(v.created_by).label,
+      accessor: (v) => {
+        const actor = formatActor(v.created_by);
+        return <span title={actor.title}>{actor.label}</span>;
+      },
+    },
+    {
+      id: "reason",
+      header: "Reason",
+      sortValue: (v) => v.reason,
+      accessor: (v) => <span>{v.reason || "—"}</span>,
+    },
+  ];
   return (
-    <div className="table-scroll">
-      <table>
-        <thead><tr><th>Version</th><th>Policy</th><th>Status</th><th>Created by</th><th>Reason</th></tr></thead>
-        <tbody>
-          {versions.map((version) => {
-            const actor = formatActor(version.created_by);
-            return (
-              <tr key={version.id}>
-                <td><strong>v{version.ordinal}</strong><span className="cell-secondary mono">{version.config_version}</span></td>
-                <td>{version.policy_version}</td>
-                <td><StatusBadge status={version.status} /></td>
-                <td title={actor.title}>{actor.label}</td>
-                <td>{version.reason}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      data={versions}
+      columns={columns}
+      getRowId={(v) => v.id}
+      searchPlaceholder="Filter versions by policy, actor, or reason..."
+      exportFileName="configuration-versions"
+      defaultPageSize={10}
+    />
   );
 }
 

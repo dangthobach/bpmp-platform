@@ -361,6 +361,22 @@ func (h *Handler) authorizationCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/v1/access/users" {
 		requiredCapability = "identity.user.read"
+	} else if r.URL.Path == "/v1/access/users/by-attribute" {
+		requiredCapability = "identity.attributes.read"
+	} else if strings.HasPrefix(r.URL.Path, "/v1/access/users/") && strings.HasSuffix(r.URL.Path, "/attributes") {
+		if r.Method == http.MethodGet {
+			requiredCapability = "identity.attributes.read"
+		} else {
+			requiredCapability = "identity.attributes.manage"
+		}
+	} else if r.URL.Path == "/v1/access/attribute-definitions" {
+		if r.Method == http.MethodGet {
+			requiredCapability = "identity.attributes.schema.read"
+		} else {
+			requiredCapability = "identity.attributes.schema.manage"
+		}
+	} else if r.URL.Path == "/v1/access/revoke" || strings.HasPrefix(r.URL.Path, "/v1/access/revoke/") {
+		requiredCapability = "authz.revoke"
 	} else if r.URL.Path == "/v1/access/identity/profiles" || strings.HasPrefix(r.URL.Path, "/v1/access/identity/profiles/") {
 		requiredCapability = "identity.profile.manage"
 	} else if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/roles/") {

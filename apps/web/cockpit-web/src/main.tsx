@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { loadRuntimeConfig } from "./config/runtime";
 import "./styles.css";
+import "./styles/ui-system.css";
 
 const root = createRoot(document.getElementById("root")!);
 

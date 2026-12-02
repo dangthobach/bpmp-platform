@@ -1,17 +1,48 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CirclePlus, GitBranch, LockKeyhole, RefreshCw, ShieldCheck, Upload } from "lucide-react";
+import {
+  Check,
+  CirclePlus,
+  FileClock,
+  GitBranch,
+  KeyRound,
+  Layers,
+  LockKeyhole,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  Users,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useApi } from "../../api/ApiContext";
 import { useAuth } from "../../auth/AuthContext";
 import { Button } from "../../components/Button";
-import { EmptyState, ErrorState, LoadingRows } from "../../components/Feedback";
+import { EmptyState, ErrorState } from "../../components/Feedback";
 import { StatusBadge } from "../../components/StatusBadge";
+import { DataTable, type DataTableColumn } from "../../components/ui/DataTable";
+import { PageLoader } from "../../components/ui/Loading";
+import {
+  Badge,
+  FormField,
+  KpiCard,
+  MultiSelect,
+  SectionCard,
+  Tabs,
+} from "../../components/ui/Primitives";
+import { useToast } from "../../components/ui/Toast";
 import { useRuntimeConfig } from "../../config/ConfigContext";
-import { authorizationCatalogEntrySchema, policyGrantSchema, type AuthorizationCatalogEntry, type AuthorizationCatalogVersion } from "./types";
+import {
+  authorizationCatalogEntrySchema,
+  policyGrantSchema,
+  type AuthorizationCatalogEntry,
+  type AuthorizationCatalogVersion,
+  type CatalogAcknowledgement,
+  type CatalogAuditEntry,
+} from "./types";
 
 type PolicyDraft = {
   id: string;
-  role: string;
+  roles: string[];
   actorIds: string;
   catalogEntryKey: string;
   effect: "ALLOW" | "DENY";
@@ -25,15 +56,27 @@ type PolicyDraft = {
   writableFields: string[];
 };
 
+type AccessTab = "policies" | "catalog" | "rollout" | "audit";
+
 function entryKey(entry: AuthorizationCatalogEntry) {
   return `${entry.owner_id}/${entry.resource_type}/${entry.action}/${entry.capability}`;
 }
 
 function newGrant(): PolicyDraft {
   return {
-    id: crypto.randomUUID(), role: "", actorIds: "", catalogEntryKey: "", effect: "ALLOW",
-    branchIds: [], branchIncludesDescendants: true, queueIds: [], ownScope: false,
-    resourceIds: [], tenantScope: false, readableFields: [], writableFields: [],
+    id: crypto.randomUUID(),
+    roles: [],
+    actorIds: "",
+    catalogEntryKey: "",
+    effect: "ALLOW",
+    branchIds: [],
+    branchIncludesDescendants: true,
+    queueIds: [],
+    ownScope: false,
+    resourceIds: [],
+    tenantScope: false,
+    readableFields: [],
+    writableFields: [],
   };
 }
 
@@ -42,6 +85,9 @@ export function AccessPage() {
   const config = useRuntimeConfig();
   const { identity } = useAuth();
   const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const [activeTab, setActiveTab] = useState<AccessTab>("policies");
   const [enabledEntries, setEnabledEntries] = useState<Set<string>>(new Set());
   const [grants, setGrants] = useState<PolicyDraft[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState("");
@@ -49,7 +95,6 @@ export function AccessPage() {
   const [editingDraft, setEditingDraft] = useState<AuthorizationCatalogVersion | null>(null);
   const [publishReason, setPublishReason] = useState("");
   const [draftReason, setDraftReason] = useState("");
-  const [notice, setNotice] = useState("");
   const [formError, setFormError] = useState("");
 
   useEffect(() => {
@@ -60,44 +105,62 @@ export function AccessPage() {
     setGrants([]);
     setDraftReason("");
     setPublishReason("");
+    setFormError("");
   }, [identity?.tenantId]);
 
   const ownerEntries = useQuery({
     queryKey: ["authz-owner-catalog", identity?.tenantId],
     queryFn: () => api.listAuthorizationCatalogEntries(),
-    enabled: Boolean(identity), staleTime: config.staleTimeMs,
+    enabled: Boolean(identity),
+    staleTime: config.staleTimeMs,
+  });
+  const registeredRoles = useQuery({
+    queryKey: ["authz-roles", identity?.tenantId],
+    queryFn: () => api.listAuthorizationRoles(),
+    enabled: Boolean(identity),
+    staleTime: config.staleTimeMs,
   });
   const versions = useQuery({
     queryKey: ["authz-catalog-versions", identity?.tenantId],
     queryFn: () => api.listAuthorizationCatalogVersions(),
-    enabled: Boolean(identity), staleTime: 0,
+    enabled: Boolean(identity),
+    staleTime: 0,
   });
   const catalogAudit = useQuery({
     queryKey: ["authz-catalog-audit", identity?.tenantId],
     queryFn: () => api.listAuthorizationCatalogAudit(100),
-    enabled: Boolean(identity), staleTime: 0,
+    enabled: Boolean(identity),
+    staleTime: 0,
   });
   const assignmentGroups = useQuery({
     queryKey: ["human-assignment-groups", identity?.tenantId],
     queryFn: () => api.listAccessQueues(),
-    enabled: Boolean(identity), staleTime: config.staleTimeMs,
+    enabled: Boolean(identity),
+    staleTime: config.staleTimeMs,
   });
   const organizations = useQuery({
     queryKey: ["organizations", identity?.tenantId, "authz-scope"],
     queryFn: () => api.listOrganizations(0, config.maxPageSize),
-    enabled: Boolean(identity), staleTime: config.staleTimeMs,
+    enabled: Boolean(identity),
+    staleTime: config.staleTimeMs,
   });
+
   const effectiveOrganizationId = selectedOrganizationId || organizations.data?.[0]?.id || "";
   const organization = useQuery({
     queryKey: ["organization", identity?.tenantId, effectiveOrganizationId],
     queryFn: () => api.getOrganization(effectiveOrganizationId),
-    enabled: Boolean(identity && effectiveOrganizationId), staleTime: config.staleTimeMs,
+    enabled: Boolean(identity && effectiveOrganizationId),
+    staleTime: config.staleTimeMs,
   });
 
   const entries = ownerEntries.data ?? [];
   const enabledOwnerEntries = useMemo(
     () => entries.filter((entry) => enabledEntries.has(entryKey(entry))),
     [entries, enabledEntries],
+  );
+  const roleOptions = useMemo(
+    () => (registeredRoles.data ?? []).map((role) => ({ value: role.code, label: role.code, meta: role.name })),
+    [registeredRoles.data],
   );
   const branches = useMemo(
     () => (organization.data?.nodes ?? []).filter((node) => node.kind === "BRANCH" && node.is_active),
@@ -117,38 +180,64 @@ export function AccessPage() {
       const queue = [...selectedIds];
       while (queue.length) {
         for (const childId of children.get(queue.shift()!) ?? []) {
-          if (!reachable.has(childId)) { reachable.add(childId); queue.push(childId); }
+          if (!reachable.has(childId)) {
+            reachable.add(childId);
+            queue.push(childId);
+          }
         }
       }
       return activeBranches.filter((branch) => reachable.has(branch.id));
     };
   }, [organization.data]);
-  const currentVersion = versions.data?.find((version) => version.id === selectedVersionId)
-    ?? versions.data?.find((version) => version.state === "PUBLISHED")
-    ?? versions.data?.[0];
+
   const publishedVersion = versions.data?.find((version) => version.state === "PUBLISHED");
+  const currentVersion =
+    versions.data?.find((version) => version.id === selectedVersionId) ??
+    publishedVersion ??
+    versions.data?.[0];
+
   const acknowledgements = useQuery({
     queryKey: ["authz-catalog-acknowledgements", identity?.tenantId, currentVersion?.id],
     queryFn: () => api.listAuthorizationCatalogAcknowledgements(currentVersion!.id),
-    enabled: Boolean(identity && currentVersion?.state === "PUBLISHED"), staleTime: 0,
+    enabled: Boolean(identity && currentVersion?.state === "PUBLISHED"),
+    staleTime: 0,
   });
 
-  const refreshVersions = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["authz-catalog-versions", identity?.tenantId] }),
-    queryClient.invalidateQueries({ queryKey: ["authz-catalog-audit", identity?.tenantId] }),
-  ]);
+  const refreshVersions = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["authz-catalog-versions", identity?.tenantId] }),
+      queryClient.invalidateQueries({ queryKey: ["authz-catalog-audit", identity?.tenantId] }),
+    ]);
+
   const draftMutation = useMutation({
     mutationFn: () => {
       const selected = entries.filter((entry) => enabledEntries.has(entryKey(entry)));
-      if (selected.length === 0) throw new Error("Chọn ít nhất một action đã được owner đăng ký.");
+      if (selected.length === 0) {
+        throw new Error("Enable at least one registered action in the Action Catalog tab.");
+      }
       const policyGrants = grants.map((grant) => {
-        const target = entries.find((entry) => entryKey(entry) === grant.catalogEntryKey && enabledEntries.has(entryKey(entry)));
-        if (!target) throw new Error("Mỗi policy phải trỏ tới action đang bật trong catalog.");
-        const actorIds = grant.actorIds.split(/[\n,;]/).map((actorId) => actorId.trim()).filter(Boolean);
-        const roles = grant.role.split(/[\n,;]/).map((role) => role.trim()).filter(Boolean);
-        if (actorIds.length === 0 && roles.length === 0) throw new Error("Mỗi policy cần ít nhất một role hoặc actor ID.");
-        const hasNarrowScope = grant.branchIds.length > 0 || grant.queueIds.length > 0 || grant.ownScope || grant.resourceIds.length > 0;
-        if (grant.tenantScope === hasNarrowScope) throw new Error("Mỗi policy phải chọn rõ scope toàn tenant hoặc ít nhất một scope giới hạn.");
+        const target = entries.find(
+          (entry) => entryKey(entry) === grant.catalogEntryKey && enabledEntries.has(entryKey(entry)),
+        );
+        if (!target) {
+          throw new Error("Every policy grant must target an enabled catalog action.");
+        }
+        const actorIds = grant.actorIds
+          .split(/[\n,;]/)
+          .map((actorId) => actorId.trim())
+          .filter(Boolean);
+        const roles = grant.roles.map((r) => r.trim()).filter(Boolean);
+        if (actorIds.length === 0 && roles.length === 0) {
+          throw new Error("Every policy grant requires at least one role code or actor ID.");
+        }
+        const hasNarrowScope =
+          grant.branchIds.length > 0 ||
+          grant.queueIds.length > 0 ||
+          grant.ownScope ||
+          grant.resourceIds.length > 0;
+        if (grant.tenantScope === hasNarrowScope) {
+          throw new Error("Choose either Tenant-wide scope OR at least one narrow scope per policy.");
+        }
         return {
           grant_id: grant.id,
           owner_id: target.owner_id,
@@ -178,63 +267,103 @@ export function AccessPage() {
         : api.createAuthorizationCatalogDraft(snapshot, draftReason);
     },
     onSuccess: async (created) => {
-      setNotice(`${editingDraft ? "Đã cập nhật" : "Đã tạo"} catalog draft v${created.version_num}.`);
-      setFormError(""); setSelectedVersionId(created.id);
+      toast.success(
+        editingDraft ? `Updated draft v${created.version_num}` : `Created catalog draft v${created.version_num}`,
+        "Proceed to Versions & Rollout to validate and publish.",
+      );
+      setFormError("");
+      setSelectedVersionId(created.id);
       setEditingDraft(null);
       setDraftReason("");
       await refreshVersions();
+      setActiveTab("rollout");
     },
-    onError: (error) => setFormError(error instanceof Error ? error.message : "Không tạo được draft."),
+    onError: (error) => {
+      const msg = error instanceof Error ? error.message : "Failed to save catalog draft.";
+      setFormError(msg);
+      toast.error("Draft save failed", msg);
+    },
   });
+
   const validateMutation = useMutation({
     mutationFn: (version: AuthorizationCatalogVersion) => api.validateAuthorizationCatalog(version.id),
-    onSuccess: async (result) => { setNotice(`Catalog v${result.state === "VALIDATED" ? currentVersion?.version_num : ""} đã validate.`); setFormError(""); await refreshVersions(); },
-    onError: (error) => setFormError(error instanceof Error ? error.message : "Validate thất bại."),
-  });
-  const publishMutation = useMutation({
-    mutationFn: (version: AuthorizationCatalogVersion) => api.publishAuthorizationCatalog(version.id, version.version_num, publishReason),
-    onSuccess: async (result) => {
-      setNotice(`Đã ký và phát hành ${result.policy_version} (bundle ${result.bundle_sequence}).`);
-      setPublishReason(""); setFormError(""); await refreshVersions();
+    onSuccess: async () => {
+      toast.success("Catalog validated", "Ready to sign and publish.");
+      setFormError("");
+      await refreshVersions();
     },
-    onError: (error) => setFormError(error instanceof Error ? error.message : "Publish thất bại."),
+    onError: (error) => {
+      const msg = error instanceof Error ? error.message : "Validation failed.";
+      setFormError(msg);
+      toast.error("Validation failed", msg);
+    },
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: (version: AuthorizationCatalogVersion) =>
+      api.publishAuthorizationCatalog(version.id, version.version_num, publishReason),
+    onSuccess: async (result) => {
+      toast.success(
+        `Published ${result.policy_version}`,
+        `Signed bundle sequence ${result.bundle_sequence} is now active.`,
+      );
+      setPublishReason("");
+      setFormError("");
+      await refreshVersions();
+    },
+    onError: (error) => {
+      const msg = error instanceof Error ? error.message : "Publish failed.";
+      setFormError(msg);
+      toast.error("Publish failed", msg);
+    },
   });
 
   function toggleEntry(entry: AuthorizationCatalogEntry) {
     const key = entryKey(entry);
     setEnabledEntries((current) => {
       const next = new Set(current);
-      if (next.has(key)) next.delete(key); else next.add(key);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   }
 
   function patchGrant(id: string, patch: Partial<PolicyDraft>) {
-    setGrants((current) => current.map((grant) => {
-      if (grant.id !== id) return grant;
-      const updated = { ...grant, ...patch };
-      if (patch.tenantScope === true) {
-        updated.branchIds = []; updated.queueIds = []; updated.ownScope = false; updated.resourceIds = [];
-      } else if (patch.branchIds || patch.queueIds || patch.ownScope || patch.resourceIds) {
-        const hasNarrowScope = updated.branchIds.length > 0 || updated.queueIds.length > 0 || updated.ownScope || updated.resourceIds.length > 0;
-        if (hasNarrowScope) updated.tenantScope = false;
-      }
-      return updated;
-    }));
+    setGrants((current) =>
+      current.map((grant) => {
+        if (grant.id !== id) return grant;
+        const updated = { ...grant, ...patch };
+        if (patch.tenantScope === true) {
+          updated.branchIds = [];
+          updated.queueIds = [];
+          updated.ownScope = false;
+          updated.resourceIds = [];
+        } else if (patch.branchIds || patch.queueIds || patch.ownScope || patch.resourceIds) {
+          const hasNarrowScope =
+            updated.branchIds.length > 0 ||
+            updated.queueIds.length > 0 ||
+            updated.ownScope ||
+            updated.resourceIds.length > 0;
+          if (hasNarrowScope) updated.tenantScope = false;
+        }
+        return updated;
+      }),
+    );
   }
 
   function selectGrantEntry(id: string, selectedEntryKey: string) {
     const entry = entries.find((candidate) => entryKey(candidate) === selectedEntryKey);
     const supported = new Set(entry?.supported_scope_types ?? []);
+    const existing = grants.find((g) => g.id === id);
     patchGrant(id, {
       catalogEntryKey: selectedEntryKey,
       readableFields: [],
       writableFields: [],
-      branchIds: supported.has("branch") ? grants.find((grant) => grant.id === id)?.branchIds ?? [] : [],
-      queueIds: supported.has("queue") ? grants.find((grant) => grant.id === id)?.queueIds ?? [] : [],
-      resourceIds: supported.has("resource") ? grants.find((grant) => grant.id === id)?.resourceIds ?? [] : [],
-      tenantScope: grants.find((grant) => grant.id === id)?.tenantScope ?? false,
-      ownScope: supported.has("own") ? grants.find((grant) => grant.id === id)?.ownScope ?? false : false,
+      branchIds: supported.has("branch") ? existing?.branchIds ?? [] : [],
+      queueIds: supported.has("queue") ? existing?.queueIds ?? [] : [],
+      resourceIds: supported.has("resource") ? existing?.resourceIds ?? [] : [],
+      tenantScope: existing?.tenantScope ?? false,
+      ownScope: supported.has("own") ? existing?.ownScope ?? false : false,
     });
   }
 
@@ -250,192 +379,789 @@ export function AccessPage() {
     const loadedGrants = version.snapshot.policy_grants.flatMap((value) => {
       const parsed = policyGrantSchema.safeParse(value);
       if (!parsed.success) return [];
-      const catalogEntry = entries.find((entry) =>
-        entry.owner_id === parsed.data.owner_id
-        && entry.resource_type === parsed.data.resource_type
-        && entry.action === parsed.data.action
-        && parsed.data.required_capabilities.includes(entry.capability));
-      return [{
-        id: parsed.data.grant_id,
-        role: parsed.data.roles.join("\n"),
-        actorIds: parsed.data.actor_ids.join("\n"),
-        catalogEntryKey: catalogEntry ? entryKey(catalogEntry) : "",
-        effect: parsed.data.effect,
-        branchIds: parsed.data.branch_scope_ids,
-        branchIncludesDescendants: parsed.data.branch_includes_descendants,
-        queueIds: parsed.data.queue_scope_ids,
-        ownScope: parsed.data.own_scope,
-        resourceIds: parsed.data.resource_scope_ids,
-        tenantScope: parsed.data.tenant_scope,
-        readableFields: parsed.data.readable_fields,
-        writableFields: parsed.data.writable_fields,
-      } satisfies PolicyDraft];
+      const catalogEntry = entries.find(
+        (entry) =>
+          entry.owner_id === parsed.data.owner_id &&
+          entry.resource_type === parsed.data.resource_type &&
+          entry.action === parsed.data.action &&
+          parsed.data.required_capabilities.includes(entry.capability),
+      );
+      return [
+        {
+          id: parsed.data.grant_id,
+          roles: parsed.data.roles,
+          actorIds: parsed.data.actor_ids.join("\n"),
+          catalogEntryKey: catalogEntry ? entryKey(catalogEntry) : "",
+          effect: parsed.data.effect,
+          branchIds: parsed.data.branch_scope_ids,
+          branchIncludesDescendants: parsed.data.branch_includes_descendants,
+          queueIds: parsed.data.queue_scope_ids,
+          ownScope: parsed.data.own_scope,
+          resourceIds: parsed.data.resource_scope_ids,
+          tenantScope: parsed.data.tenant_scope,
+          readableFields: parsed.data.readable_fields,
+          writableFields: parsed.data.writable_fields,
+        } satisfies PolicyDraft,
+      ];
     });
     setEnabledEntries(new Set(snapshotEntries.filter((entry) => entry.enabled).map(entryKey)));
     setGrants(loadedGrants);
     setEditingDraft(asNewDraft ? null : version);
     setSelectedVersionId(asNewDraft ? "" : version.id);
-    setNotice(asNewDraft
-      ? `Đã sao chép cấu hình v${version.version_num} vào form. Lưu sẽ tạo draft version mới; version đã publish không thay đổi.`
-      : `Đã nạp draft v${version.version_num} vào biểu mẫu.`);
     setFormError("");
+    setActiveTab("policies");
+    toast.info(
+      asNewDraft ? `Cloned v${version.version_num} into new draft` : `Loaded draft v${version.version_num}`,
+      "Modify policies and save when ready.",
+    );
   }
 
-  if (ownerEntries.isPending || versions.isPending) return <LoadingRows />;
+  const catalogColumns: DataTableColumn<AuthorizationCatalogEntry>[] = [
+    {
+      id: "action",
+      header: "Resource / Action",
+      sortValue: (e) => `${e.resource_type}.${e.action}`,
+      searchValue: (e) => `${e.resource_type}.${e.action} ${e.manifest_version}`,
+      accessor: (e) => (
+        <div>
+          <strong>{e.resource_type}.{e.action}</strong>
+          <div style={{ fontSize: 11.5, color: "var(--muted)" }}>Manifest {e.manifest_version}</div>
+        </div>
+      ),
+    },
+    {
+      id: "owner",
+      header: "Service Owner",
+      sortValue: (e) => e.owner_id,
+      accessor: (e) => <Badge tone="neutral">{e.owner_id}</Badge>,
+    },
+    {
+      id: "capability",
+      header: "Capability",
+      sortValue: (e) => e.capability,
+      accessor: (e) => <code style={{ fontSize: 12 }}>{e.capability}</code>,
+    },
+    {
+      id: "scopes",
+      header: "Supported Scopes",
+      searchValue: (e) => e.supported_scope_types.join(" "),
+      accessor: (e) => (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+          {(e.supported_scope_types.length ? e.supported_scope_types : ["tenant"]).map((scope) => (
+            <Badge key={scope} tone="info">{scope}</Badge>
+          ))}
+        </div>
+      ),
+    },
+    {
+      id: "enabled",
+      header: "Enabled",
+      align: "center",
+      width: 90,
+      sortValue: (e) => (enabledEntries.has(entryKey(e)) ? 1 : 0),
+      accessor: (e) => (
+        <input
+          type="checkbox"
+          aria-label={`Enable ${e.resource_type}.${e.action}`}
+          checked={enabledEntries.has(entryKey(e))}
+          onChange={() => toggleEntry(e)}
+        />
+      ),
+    },
+  ];
+
+  const ackColumns: DataTableColumn<CatalogAcknowledgement>[] = [
+    {
+      id: "consumer",
+      header: "Consumer",
+      sortValue: (a) => `${a.consumer_type} ${a.consumer_id}`,
+      accessor: (a) => (
+        <span>
+          <strong>{a.consumer_type}</strong> · {a.consumer_id}
+        </span>
+      ),
+    },
+    {
+      id: "sequence",
+      header: "Bundle Seq",
+      sortValue: (a) => a.bundle_sequence,
+      accessor: (a) => <Badge tone="info">#{a.bundle_sequence}</Badge>,
+    },
+    {
+      id: "hash",
+      header: "Content Hash",
+      sortValue: (a) => a.bundle_content_hash,
+      accessor: (a) => <code style={{ fontSize: 11.5 }}>{a.bundle_content_hash.slice(0, 18)}…</code>,
+    },
+    {
+      id: "applied",
+      header: "Applied At",
+      sortValue: (a) => a.acknowledged_at_epoch_ms,
+      accessor: (a) => <span>{new Date(a.acknowledged_at_epoch_ms).toLocaleString()}</span>,
+    },
+  ];
+
+  const auditColumns: DataTableColumn<CatalogAuditEntry>[] = [
+    {
+      id: "time",
+      header: "Timestamp",
+      sortValue: (i) => i.occurred_at,
+      accessor: (i) => <span>{new Date(i.occurred_at).toLocaleString()}</span>,
+    },
+    {
+      id: "action",
+      header: "Action",
+      sortValue: (i) => i.action,
+      accessor: (i) => <StatusBadge status={i.action} />,
+    },
+    {
+      id: "version",
+      header: "Version",
+      sortValue: (i) => i.version_num,
+      accessor: (i) => <Badge tone="neutral">v{i.version_num}</Badge>,
+    },
+    {
+      id: "actor",
+      header: "Actor",
+      sortValue: (i) => i.actor_ref,
+      accessor: (i) => <span className="mono">{i.actor_ref}</span>,
+    },
+    {
+      id: "reason",
+      header: "Reason",
+      sortValue: (i) => i.reason ?? "",
+      accessor: (i) => <span>{i.reason || "—"}</span>,
+    },
+    {
+      id: "request",
+      header: "Request ID",
+      sortValue: (i) => i.request_id,
+      accessor: (i) => <code style={{ fontSize: 11.5 }}>{i.request_id}</code>,
+    },
+  ];
+
+  if (ownerEntries.isPending || versions.isPending) {
+    return <PageLoader label="Loading Access Control" sublabel="Fetching owner manifests, policies, and catalog versions..." />;
+  }
   if (ownerEntries.isError || versions.isError) {
     const error = ownerEntries.error ?? versions.error;
-    return <ErrorState message={error instanceof Error ? error.message : "Không tải được Access catalog."} retry={() => { void ownerEntries.refetch(); void versions.refetch(); }} />;
+    return (
+      <ErrorState
+        message={error instanceof Error ? error.message : "Failed to load Access catalog."}
+        retry={() => {
+          void ownerEntries.refetch();
+          void versions.refetch();
+        }}
+      />
+    );
   }
 
   return (
     <div className="access-page">
       <header className="page-header">
         <div>
-          <h1>Access control</h1>
-          <p>Quản lý action/resource catalog và policy theo version. Quyền chỉ có hiệu lực sau khi bundle được ký và publish.</p>
+          <h1>Access Control & Policies</h1>
+          <p>
+            Manage service-registered action catalogs, role/actor policy grants, and signed bundle rollouts.
+            Changes take effect at runtime only after validation and cryptographic publish.
+          </p>
         </div>
-        <div className="access-version-chip">
-          <ShieldCheck size={17} aria-hidden="true" />
-          <span>{versions.data?.find((version) => version.state === "PUBLISHED")?.version_num
-            ? `Catalog v${versions.data.find((version) => version.state === "PUBLISHED")?.version_num} đang phát hành`
-            : "Chưa có catalog được phát hành"}</span>
+        <div className="page-header__actions">
+          <Button
+            icon={RefreshCw}
+            onClick={() => {
+              void refreshVersions();
+              void ownerEntries.refetch();
+              void registeredRoles.refetch();
+            }}
+          >
+            Refresh
+          </Button>
+          {publishedVersion ? (
+            <Button onClick={() => loadDraft(publishedVersion, true)}>
+              Clone from v{publishedVersion.version_num}
+            </Button>
+          ) : null}
+          <Button
+            icon={CirclePlus}
+            variant="primary"
+            onClick={() => {
+              setActiveTab("policies");
+              setGrants((current) => [...current, newGrant()]);
+            }}
+          >
+            Add policy
+          </Button>
         </div>
       </header>
 
-      {notice && <div className="access-notice" role="status">{notice}</div>}
-      {formError && <div className="form-error" role="alert">{formError}</div>}
+      <div className="ui-kpi-grid">
+        <KpiCard
+          icon={ShieldCheck}
+          label="Published Catalog"
+          value={publishedVersion ? `v${publishedVersion.version_num}` : "Not published"}
+          sublabel={publishedVersion ? `${publishedVersion.snapshot.policy_grants.length} active grants` : "Draft required"}
+        />
+        <KpiCard
+          icon={KeyRound}
+          label="Draft Policies"
+          value={grants.length}
+          sublabel={editingDraft ? `Editing draft v${editingDraft.version_num}` : "Unsaved form state"}
+          tone="info"
+        />
+        <KpiCard
+          icon={Layers}
+          label="Enabled Actions"
+          value={`${enabledEntries.size} / ${entries.length}`}
+          sublabel="Owner manifest actions"
+        />
+        <KpiCard
+          icon={Users}
+          label="Registered Roles"
+          value={registeredRoles.data?.length ?? 0}
+          sublabel="Available for policy grants"
+        />
+      </div>
 
-      <section className="access-section">
-        <div className="access-section__heading">
-          <div><span className="access-step">1</span><div><h2>Permission catalog</h2><p>Action do service owner đăng ký; tenant chỉ bật/tắt và cấu hình trong phạm vi manifest.</p></div></div>
-          <span className="access-count">{enabledEntries.size} đang chọn</span>
-        </div>
-        {entries.length === 0 ? (
-          <EmptyState title="Chưa có owner manifest" detail="Service owner cần đăng ký resource/action manifest trước khi tạo catalog tenant." />
-        ) : (
-          <div className="access-table-wrap">
-            <table className="access-table">
-              <thead><tr><th>Action / resource</th><th>Owner</th><th>Capability</th><th>Scope hỗ trợ</th><th>Bật</th></tr></thead>
-              <tbody>{entries.map((entry) => <tr key={entryKey(entry)}>
-                <td><strong>{entry.resource_type}.{entry.action}</strong><small>Manifest {entry.manifest_version}</small></td>
-                <td>{entry.owner_id}</td>
-                <td><code>{entry.capability}</code></td>
-                <td>{entry.supported_scope_types.length ? entry.supported_scope_types.join(", ") : "tenant"}</td>
-                <td><input aria-label={`Bật ${entry.resource_type}.${entry.action}`} type="checkbox" checked={enabledEntries.has(entryKey(entry))} onChange={() => toggleEntry(entry)} /></td>
-              </tr>)}</tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      {formError ? <div className="form-error" role="alert" style={{ marginBottom: 14 }}>{formError}</div> : null}
 
-      <section className="access-section">
-        <div className="access-section__heading">
-          <div><span className="access-step">2</span><div><h2>Role policies</h2><p>Rule scope branch theo cây parent/child; queue được giao với branch khi cùng khai báo.</p></div></div>
-          <div className="access-heading-actions">
-            {publishedVersion && <Button onClick={() => loadDraft(publishedVersion, true)}>Tạo draft từ v{publishedVersion.version_num}</Button>}
-            <Button icon={CirclePlus} onClick={() => setGrants((current) => [...current, newGrant()])}>Thêm policy</Button>
-          </div>
-        </div>
-        {(organizations.data?.length ?? 0) > 1 && <label className="access-organization-select">Organization<select value={effectiveOrganizationId} onChange={(event) => setSelectedOrganizationId(event.target.value)}>{organizations.data?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
-        {grants.length === 0 ? <EmptyState title="Chưa có policy grant" detail="Thêm role và action để tạo allow/deny rule cho catalog đang bật." /> : (
-          <div className="access-policy-list">
-            {grants.map((grant, index) => {
-              const selectedEntry = entries.find((entry) => entryKey(entry) === grant.catalogEntryKey);
-              const supportedScopes = new Set(selectedEntry?.supported_scope_types ?? []);
-              const matchedBranches = branchScopePreview(grant.branchIds, grant.branchIncludesDescendants);
-              const inactiveScopeIds = grant.branchIds.filter((id) => !branches.some((branch) => branch.id === id));
-              return <article className="access-policy-card" key={grant.id}>
-                <div className="access-policy-card__heading"><strong>Policy {index + 1}</strong><button type="button" className="link-button" onClick={() => setGrants((current) => current.filter((item) => item.id !== grant.id))}>Xóa</button></div>
-                <div className="access-form-grid">
-                  <label>Role codes<input value={grant.role} onChange={(event) => patchGrant(grant.id, { role: event.target.value })} placeholder="branch_reviewer" /><small>Nhập nhiều role, mỗi dòng hoặc dấu phẩy một role.</small></label>
-                  <label>Actor IDs<textarea value={grant.actorIds} onChange={(event) => patchGrant(grant.id, { actorIds: event.target.value })} rows={2} placeholder="user UUID hoặc subject ID" /><small>Grant khớp actor trực tiếp hoặc một trong các role ở trên.</small></label>
-                  <label>Resource / action<select value={grant.catalogEntryKey} onChange={(event) => selectGrantEntry(grant.id, event.target.value)}>
-                    <option value="">Chọn action đã bật</option>{enabledOwnerEntries.map((entry) => <option value={entryKey(entry)} key={entryKey(entry)}>{entry.owner_id} · {entry.resource_type}.{entry.action} · {entry.capability}</option>)}
-                  </select></label>
-                  <label>Decision<select value={grant.effect} onChange={(event) => patchGrant(grant.id, { effect: event.target.value as PolicyDraft["effect"] })}><option value="ALLOW">Allow</option><option value="DENY">Deny</option></select></label>
-                  {selectedEntry && <label className="access-tenant-scope"><span><input type="checkbox" checked={grant.tenantScope} onChange={(event) => patchGrant(grant.id, { tenantScope: event.target.checked })} /> Toàn tenant</span><small>Cho phép trên mọi branch, queue và resource của tenant. Chọn rõ ràng; bật mục này sẽ xóa các scope hẹp hơn.</small></label>}
-                  <label>Branch scope{supportedScopes.has("branch") ? <><select multiple value={grant.branchIds} onChange={(event) => patchGrant(grant.id, { branchIds: Array.from(event.target.selectedOptions, (option) => option.value) })}>
-                    {inactiveScopeIds.map((id) => <option key={id} value={id}>{id} · không còn active trong organization đang chọn</option>)}
-                    {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.path} · {branch.name}</option>)}
-                  </select><small>Không chọn branch nghĩa là tenant scope. Chọn branch cha sẽ áp dụng descendants theo policy.</small></> : <small>{selectedEntry ? "Owner chưa khai báo branch scope cho action này." : "Chọn action để xem scope được hỗ trợ."}</small>}</label>
-                  <label>Queue / assignment group scope{supportedScopes.has("queue") ? assignmentGroups.isError ? <small>Không tải được assignment group từ Human Runtime.</small> : <><select multiple value={grant.queueIds} onChange={(event) => patchGrant(grant.id, { queueIds: Array.from(event.target.selectedOptions, (option) => option.value) })}>
-                    {(assignmentGroups.data ?? []).map((group) => <option key={group.group_id} value={group.group_id}>{group.group_id} · {group.policy_count} policies</option>)}
-                  </select><small>Danh sách là candidate groups trong assignment policies của Human Runtime. Khi có branch và group, cả hai phải cùng khớp.</small></> : <small>{selectedEntry ? "Owner chưa khai báo queue scope cho action này." : "Chọn action để xem scope được hỗ trợ."}</small>}</label>
-                  {supportedScopes.has("resource") && <label>Resource IDs<input value={grant.resourceIds.join(", ")} onChange={(event) => patchGrant(grant.id, { resourceIds: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} placeholder="(tùy chọn)" /></label>}
+      <Tabs
+        activeId={activeTab}
+        onChange={(id) => setActiveTab(id as AccessTab)}
+        tabs={[
+          { id: "policies", label: "Role Policies", icon: KeyRound, count: grants.length },
+          { id: "catalog", label: "Action Catalog", icon: Layers, count: enabledEntries.size },
+          { id: "rollout", label: "Versions & Rollout", icon: GitBranch, count: versions.data?.length ?? 0 },
+          { id: "audit", label: "Audit History", icon: FileClock, count: catalogAudit.data?.length ?? 0 },
+        ]}
+      />
+
+      {activeTab === "policies" ? (
+        <SectionCard
+          title="Role & Actor Policy Grants"
+          subtitle="Define allow/deny rules against enabled catalog actions. Branch scopes evaluate parent/child hierarchy; queues intersect with branches when combined."
+          actions={
+            <>
+              {(organizations.data?.length ?? 0) > 1 ? (
+                <select
+                  className="dt-filter-select"
+                  aria-label="Organization scope context"
+                  value={effectiveOrganizationId}
+                  onChange={(e) => setSelectedOrganizationId(e.target.value)}
+                >
+                  {organizations.data?.map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+              ) : null}
+              <Button icon={CirclePlus} onClick={() => setGrants((current) => [...current, newGrant()])}>
+                Add policy
+              </Button>
+            </>
+          }
+          noPadding
+        >
+          {grants.length === 0 ? (
+            <EmptyState
+              title="No policy grants in draft"
+              detail="Add a policy grant or clone from the currently published catalog version."
+              action={
+                <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                  {publishedVersion ? (
+                    <Button onClick={() => loadDraft(publishedVersion, true)}>
+                      Clone v{publishedVersion.version_num}
+                    </Button>
+                  ) : null}
+                  <Button icon={CirclePlus} variant="primary" onClick={() => setGrants([newGrant()])}>
+                    Add first policy
+                  </Button>
                 </div>
-                <div className="access-policy-options">
-                  {grant.branchIds.length > 0 && <label><input type="checkbox" checked={grant.branchIncludesDescendants} onChange={(event) => patchGrant(grant.id, { branchIncludesDescendants: event.target.checked })} /> Bao gồm branch con</label>}
-                  {supportedScopes.has("own") && <label><input type="checkbox" checked={grant.ownScope} onChange={(event) => patchGrant(grant.id, { ownScope: event.target.checked })} /> Chỉ resource do actor tạo</label>}
-                </div>
-                {grant.branchIds.length > 0 && <aside className="access-scope-preview" aria-label={`Scope preview policy ${index + 1}`}>
-                  <strong>Branch scope preview</strong>
-                  {organization.isPending ? <p>Đang tải cây tổ chức hiện hành…</p> : organization.isError ? <p>Không tải được cây tổ chức; chưa thể xem trước phạm vi branch.</p> : <>
-                    <p>{matchedBranches.length} branch đang hoạt động khớp theo cây tổ chức {organization.data?.version !== undefined ? `(phiên bản ${organization.data.version})` : ""}.</p>
-                    {inactiveScopeIds.length > 0 && <p role="alert">{inactiveScopeIds.length} branch đã chọn không còn hoạt động hoặc không thuộc organization này; cần bỏ khỏi policy trước khi lưu.</p>}
-                    <ul>{matchedBranches.map((branch) => <li key={branch.id}>{branch.path} · {branch.name}</li>)}</ul>
-                    <small>Đây là xem trước từ cấu hình nháp và cây tổ chức hiện tại, không phải quyết định cấp quyền. Authz validate và evaluator tại service mới quyết định. Nhiều branch trong cùng policy là OR; branch kết hợp queue/resource/own là AND.</small>
-                  </>}
-                </aside>}
-                {selectedEntry && grant.effect === "ALLOW" && <div className="access-field-grants">
-                  <fieldset><legend>Field được đọc</legend>{selectedEntry.readable_fields.length ? selectedEntry.readable_fields.map((field) => <label key={field}><input type="checkbox" checked={grant.readableFields.includes(field)} onChange={() => patchGrant(grant.id, { readableFields: toggleArray(grant.readableFields, field) })} />{field}</label>) : <small>Owner không khai báo field đọc.</small>}</fieldset>
-                  <fieldset><legend>Field được sửa</legend>{selectedEntry.writable_fields.length ? selectedEntry.writable_fields.map((field) => <label key={field}><input type="checkbox" checked={grant.writableFields.includes(field)} onChange={() => patchGrant(grant.id, { writableFields: toggleArray(grant.writableFields, field) })} />{field}</label>) : <small>Owner không khai báo field sửa.</small>}</fieldset>
-                </div>}
-              </article>;
-            })}
-          </div>
-        )}
-        <div className="access-draft-footer">
-          <span><LockKeyhole size={16} aria-hidden="true" /> Các thay đổi hiện nằm trong form; chưa có hiệu lực runtime.</span>
-          <label>Lý do thay đổi<input value={draftReason} onChange={(event) => setDraftReason(event.target.value)} maxLength={1000} placeholder="Vì sao cần thay đổi catalog hoặc policy?" /></label>
-          <Button icon={CirclePlus} variant="primary" onClick={() => draftMutation.mutate()} disabled={draftMutation.isPending || entries.length === 0 || draftReason.trim().length === 0}>
-            {draftMutation.isPending ? "Đang lưu…" : editingDraft ? `Cập nhật draft v${editingDraft.version_num}` : "Tạo catalog draft"}
-          </Button>
-        </div>
-      </section>
+              }
+            />
+          ) : (
+            <div className="access-policy-list">
+              {grants.map((grant, index) => {
+                const selectedEntry = entries.find((entry) => entryKey(entry) === grant.catalogEntryKey);
+                const supportedScopes = new Set(selectedEntry?.supported_scope_types ?? []);
+                const matchedBranches = branchScopePreview(grant.branchIds, grant.branchIncludesDescendants);
+                const inactiveScopeIds = grant.branchIds.filter(
+                  (id) => !branches.some((branch) => branch.id === id),
+                );
+                return (
+                  <article className="access-policy-card" key={grant.id}>
+                    <div className="access-policy-card__heading">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <strong>Policy #{index + 1}</strong>
+                        <Badge tone={grant.effect === "ALLOW" ? "success" : "danger"}>{grant.effect}</Badge>
+                        {grant.tenantScope ? <Badge tone="info">Tenant-wide</Badge> : null}
+                      </div>
+                      <Button
+                        icon={Trash2}
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setGrants((current) => current.filter((item) => item.id !== grant.id))}
+                      >
+                        Remove
+                      </Button>
+                    </div>
 
-      <section className="access-section">
-        <div className="access-section__heading">
-          <div><span className="access-step">3</span><div><h2>Validate & publish</h2><p>Publish ký bundle theo version; consumers cần tải/acknowledge trước khi UI báo đồng bộ hoàn tất.</p></div></div>
-          <Button icon={RefreshCw} onClick={() => { void refreshVersions(); void ownerEntries.refetch(); }}>Refresh</Button>
-        </div>
-        {(versions.data ?? []).length === 0 ? <EmptyState title="Chưa có catalog version" detail="Tạo draft ở bước trên để bắt đầu vòng đời version." /> : (
-          <div className="access-lifecycle">
-            <div className="access-version-list" role="list" aria-label="Catalog versions">
-              {versions.data?.map((version) => <button type="button" key={version.id} className={`access-version-row ${currentVersion?.id === version.id ? "is-selected" : ""}`} onClick={() => setSelectedVersionId(version.id)}>
-                <span><strong>v{version.version_num}</strong><small>{new Date(version.created_at).toLocaleString()}</small></span><StatusBadge status={version.state} />
-              </button>)}
+                    <div className="ui-form-grid ui-form-grid--3">
+                      <FormField
+                        label="Role codes"
+                        hint="Pick registered roles or press Enter to add a custom role code."
+                      >
+                        <MultiSelect
+                          options={roleOptions}
+                          value={grant.roles}
+                          onChange={(roles) => patchGrant(grant.id, { roles })}
+                          placeholder="Select roles..."
+                        />
+                      </FormField>
+
+                      <FormField
+                        label="Actor IDs (optional)"
+                        hint="One UUID or subject ID per line (matches direct actor OR roles)."
+                      >
+                        <textarea
+                          className="ui-textarea ui-textarea--mono"
+                          rows={2}
+                          value={grant.actorIds}
+                          onChange={(e) => patchGrant(grant.id, { actorIds: e.target.value })}
+                          placeholder="00000000-0000-4000-8000-000000000002"
+                        />
+                      </FormField>
+
+                      <FormField
+                        label="Resource / Action"
+                        required
+                        hint={enabledOwnerEntries.length === 0 ? "Enable actions in the Action Catalog tab first." : undefined}
+                      >
+                        <select
+                          className="ui-select"
+                          value={grant.catalogEntryKey}
+                          onChange={(e) => selectGrantEntry(grant.id, e.target.value)}
+                        >
+                          <option value="">Select enabled action...</option>
+                          {enabledOwnerEntries.map((entry) => (
+                            <option value={entryKey(entry)} key={entryKey(entry)}>
+                              {entry.owner_id} · {entry.resource_type}.{entry.action} ({entry.capability})
+                            </option>
+                          ))}
+                        </select>
+                      </FormField>
+
+                      <FormField label="Decision">
+                        <select
+                          className="ui-select"
+                          value={grant.effect}
+                          onChange={(e) =>
+                            patchGrant(grant.id, { effect: e.target.value as PolicyDraft["effect"] })
+                          }
+                        >
+                          <option value="ALLOW">Allow</option>
+                          <option value="DENY">Deny</option>
+                        </select>
+                      </FormField>
+
+                      <FormField
+                        label="Branch scope"
+                        hint={
+                          !selectedEntry
+                            ? "Select an action first to inspect supported scopes."
+                            : !supportedScopes.has("branch")
+                              ? "Owner manifest does not declare branch scope for this action."
+                              : "Select one or more branches (Ctrl/Cmd+Click for multiple)."
+                        }
+                      >
+                        {supportedScopes.has("branch") ? (
+                          <select
+                            className="ui-select"
+                            multiple
+                            style={{ minHeight: 88 }}
+                            value={grant.branchIds}
+                            onChange={(e) =>
+                              patchGrant(grant.id, {
+                                branchIds: Array.from(e.target.selectedOptions, (option) => option.value),
+                              })
+                            }
+                          >
+                            {inactiveScopeIds.map((id) => (
+                              <option key={id} value={id}>{id} (inactive)</option>
+                            ))}
+                            {branches.map((branch) => (
+                              <option key={branch.id} value={branch.id}>
+                                {branch.path} · {branch.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input className="ui-input" disabled value="Not supported by action" />
+                        )}
+                      </FormField>
+
+                      <FormField
+                        label="Queue / assignment group scope"
+                        hint={
+                          !selectedEntry
+                            ? "Select an action first to inspect supported scopes."
+                            : !supportedScopes.has("queue")
+                              ? "Owner manifest does not declare queue scope for this action."
+                              : "Candidate groups from Human Runtime assignment policies."
+                        }
+                      >
+                        {supportedScopes.has("queue") && !assignmentGroups.isError ? (
+                          <select
+                            className="ui-select"
+                            multiple
+                            style={{ minHeight: 88 }}
+                            value={grant.queueIds}
+                            onChange={(e) =>
+                              patchGrant(grant.id, {
+                                queueIds: Array.from(e.target.selectedOptions, (option) => option.value),
+                              })
+                            }
+                          >
+                            {(assignmentGroups.data ?? []).map((group) => (
+                              <option key={group.group_id} value={group.group_id}>
+                                {group.group_id} ({group.policy_count} policies)
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            className="ui-input"
+                            disabled
+                            value={assignmentGroups.isError ? "Queues unavailable" : "Not supported by action"}
+                          />
+                        )}
+                      </FormField>
+
+                      {supportedScopes.has("resource") ? (
+                        <FormField label="Resource IDs (optional)" fullWidth>
+                          <input
+                            className="ui-input"
+                            value={grant.resourceIds.join(", ")}
+                            onChange={(e) =>
+                              patchGrant(grant.id, {
+                                resourceIds: e.target.value
+                                  .split(",")
+                                  .map((item) => item.trim())
+                                  .filter(Boolean),
+                              })
+                            }
+                            placeholder="Comma-separated resource IDs"
+                          />
+                        </FormField>
+                      ) : null}
+                    </div>
+
+                    {selectedEntry ? (
+                      <div className="access-policy-options">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={grant.tenantScope}
+                            onChange={(e) => patchGrant(grant.id, { tenantScope: e.target.checked })}
+                          />
+                          Tenant-wide scope (clears narrow scopes)
+                        </label>
+                        {grant.branchIds.length > 0 ? (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={grant.branchIncludesDescendants}
+                              onChange={(e) =>
+                                patchGrant(grant.id, { branchIncludesDescendants: e.target.checked })
+                              }
+                            />
+                            Include child branches
+                          </label>
+                        ) : null}
+                        {supportedScopes.has("own") ? (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={grant.ownScope}
+                              onChange={(e) => patchGrant(grant.id, { ownScope: e.target.checked })}
+                            />
+                            Own resources only
+                          </label>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {grant.branchIds.length > 0 ? (
+                      <aside className="access-scope-preview" aria-label={`Scope preview policy ${index + 1}`}>
+                        <strong>Branch scope preview</strong>
+                        {organization.isPending ? (
+                          <p>Loading organization hierarchy...</p>
+                        ) : organization.isError ? (
+                          <p>Organization tree unavailable; cannot preview branch descendants.</p>
+                        ) : (
+                          <>
+                            <p>
+                              {matchedBranches.length} active branch(es) matched
+                              {organization.data?.version !== undefined ? ` (org version ${organization.data.version})` : ""}.
+                            </p>
+                            {inactiveScopeIds.length > 0 ? (
+                              <p role="alert" style={{ color: "var(--danger)" }}>
+                                {inactiveScopeIds.length} selected branch(es) are inactive or outside this organization.
+                              </p>
+                            ) : null}
+                            <ul>
+                              {matchedBranches.map((branch) => (
+                                <li key={branch.id}>{branch.path} · {branch.name}</li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                      </aside>
+                    ) : null}
+
+                    {selectedEntry && grant.effect === "ALLOW" && (selectedEntry.readable_fields.length > 0 || selectedEntry.writable_fields.length > 0) ? (
+                      <div className="access-field-grants">
+                        <fieldset>
+                          <legend>Readable fields</legend>
+                          {selectedEntry.readable_fields.length ? (
+                            selectedEntry.readable_fields.map((field) => (
+                              <label key={field}>
+                                <input
+                                  type="checkbox"
+                                  checked={grant.readableFields.includes(field)}
+                                  onChange={() =>
+                                    patchGrant(grant.id, {
+                                      readableFields: toggleArray(grant.readableFields, field),
+                                    })
+                                  }
+                                />
+                                {field}
+                              </label>
+                            ))
+                          ) : (
+                            <small>None declared by owner.</small>
+                          )}
+                        </fieldset>
+                        <fieldset>
+                          <legend>Writable fields</legend>
+                          {selectedEntry.writable_fields.length ? (
+                            selectedEntry.writable_fields.map((field) => (
+                              <label key={field}>
+                                <input
+                                  type="checkbox"
+                                  checked={grant.writableFields.includes(field)}
+                                  onChange={() =>
+                                    patchGrant(grant.id, {
+                                      writableFields: toggleArray(grant.writableFields, field),
+                                    })
+                                  }
+                                />
+                                {field}
+                              </label>
+                            ))
+                          ) : (
+                            <small>None declared by owner.</small>
+                          )}
+                        </fieldset>
+                      </div>
+                    ) : null}
+                  </article>
+                );
+              })}
             </div>
-            {currentVersion && <div className="access-version-detail">
-              <div className="access-version-detail__top"><div><strong>Catalog v{currentVersion.version_num}</strong><StatusBadge status={currentVersion.state} /></div><span>Policy version: {currentVersion.state === "PUBLISHED" ? `access-v${currentVersion.version_num}` : "chưa phát hành"}</span></div>
-              <p>{currentVersion.snapshot.entries.length} catalog entries · {currentVersion.snapshot.policy_grants.length} policy grants</p>
-              {currentVersion.state === "DRAFT" && <Button icon={Check} onClick={() => validateMutation.mutate(currentVersion)} disabled={validateMutation.isPending}>{validateMutation.isPending ? "Đang validate…" : "Validate draft"}</Button>}
-              {currentVersion.state === "DRAFT" && <Button onClick={() => loadDraft(currentVersion)} disabled={editingDraft?.id === currentVersion.id}>Nạp và chỉnh sửa draft</Button>}
-              {currentVersion.state === "VALIDATED" && <div className="access-publish-row"><label>Publish reason<input value={publishReason} onChange={(event) => setPublishReason(event.target.value)} maxLength={1000} placeholder="Lý do thay đổi quyền" /></label><Button icon={Upload} variant="primary" onClick={() => publishMutation.mutate(currentVersion)} disabled={publishMutation.isPending || publishReason.trim().length === 0}>{publishMutation.isPending ? "Đang ký/publish…" : "Publish signed bundle"}</Button></div>}
-              {currentVersion.state === "PUBLISHED" && <div className="access-published-note"><GitBranch size={16} aria-hidden="true" /> Bundle đã ký và publish. Acknowledgement phản ánh consumer đã verify và cài bundle; danh sách này không đại diện cho inventory consumer bắt buộc.</div>}
-              {currentVersion.state === "PUBLISHED" && (acknowledgements.isPending ? <LoadingRows /> : acknowledgements.isError ? <ErrorState message="Không tải được trạng thái consumer." retry={() => { void acknowledgements.refetch(); }} /> : (acknowledgements.data ?? []).length === 0 ? <p>Chưa nhận acknowledgement cho version này.</p> : <div className="access-table-wrap"><table className="access-table"><thead><tr><th>Consumer</th><th>Bundle sequence</th><th>Hash</th><th>Đã áp dụng lúc</th></tr></thead><tbody>{acknowledgements.data.map((ack) => <tr key={`${ack.consumer_id}/${ack.bundle_sequence}`}><td>{ack.consumer_type} · {ack.consumer_id}</td><td>{ack.bundle_sequence}</td><td><code>{ack.bundle_content_hash.slice(0, 16)}…</code></td><td>{new Date(ack.acknowledged_at_epoch_ms).toLocaleString()}</td></tr>)}</tbody></table></div>)}
-            </div>}
-          </div>
-        )}
-      </section>
+          )}
 
-      <section className="access-section">
-        <div className="access-section__heading">
-          <div><span className="access-step">4</span><div><h2>Lịch sử catalog và policy</h2><p>Audit do Authz ghi cho thay đổi lifecycle; không thay thế audit thao tác nghiệp vụ ở từng owner service.</p></div></div>
-          <Button icon={RefreshCw} onClick={() => { void catalogAudit.refetch(); }}>Refresh</Button>
-        </div>
-        {catalogAudit.isPending ? <LoadingRows /> : catalogAudit.isError ? (
-          <ErrorState message={catalogAudit.error instanceof Error ? catalogAudit.error.message : "Không tải được lịch sử Authz."} retry={() => { void catalogAudit.refetch(); }} />
-        ) : (catalogAudit.data ?? []).length === 0 ? (
-          <EmptyState title="Chưa có thay đổi được ghi nhận" detail="Các lần tạo, sửa, validate và publish catalog sẽ xuất hiện tại đây." />
-        ) : (
-          <div className="access-table-wrap"><table className="access-table">
-            <thead><tr><th>Thời điểm</th><th>Thao tác</th><th>Version</th><th>Actor</th><th>Lý do</th><th>Request</th></tr></thead>
-            <tbody>{catalogAudit.data.map((item) => <tr key={`${item.request_id}/${item.action}/${item.occurred_at}`}>
-              <td>{new Date(item.occurred_at).toLocaleString()}</td><td><StatusBadge status={item.action} /></td><td>v{item.version_num}</td><td>{item.actor_ref}</td><td>{item.reason || "—"}</td><td><code>{item.request_id}</code></td>
-            </tr>)}</tbody>
-          </table></div>
-        )}
-      </section>
+          <div
+            className="access-draft-footer"
+            style={{ display: "grid", gridTemplateColumns: "minmax(200px, 1fr) minmax(240px, 1.2fr) auto", gap: 14, alignItems: "center" }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--muted)" }}>
+              <LockKeyhole size={15} aria-hidden="true" />
+              Changes remain local in this form until saved as a draft.
+            </span>
+            <input
+              className="ui-input"
+              value={draftReason}
+              onChange={(e) => setDraftReason(e.target.value)}
+              maxLength={1000}
+              placeholder="Change reason (required to save draft)..."
+              aria-label="Draft change reason"
+            />
+            <Button
+              icon={CirclePlus}
+              variant="primary"
+              loading={draftMutation.isPending}
+              onClick={() => draftMutation.mutate()}
+              disabled={entries.length === 0 || draftReason.trim().length === 0}
+            >
+              {editingDraft ? `Update draft v${editingDraft.version_num}` : "Create catalog draft"}
+            </Button>
+          </div>
+        </SectionCard>
+      ) : null}
+
+      {activeTab === "catalog" ? (
+        <DataTable
+          title="Registered Action Catalog"
+          subtitle="Actions declared by service owner manifests. Enable actions here before referencing them in policy grants."
+          data={entries}
+          columns={catalogColumns}
+          getRowId={(e) => entryKey(e)}
+          searchPlaceholder="Search action, resource, owner, or capability..."
+          exportFileName="access-action-catalog"
+          emptyTitle="No owner manifests registered"
+          emptyDetail="Service owners must register resource/action manifests before tenant catalogs can be configured."
+          headerActions={<Badge tone="success">{enabledEntries.size} enabled</Badge>}
+        />
+      ) : null}
+
+      {activeTab === "rollout" ? (
+        <SectionCard
+          title="Catalog Versions & Signed Bundle Rollout"
+          subtitle="Validate drafts, publish signed bundles, and inspect consumer acknowledgements."
+          actions={
+            <Button icon={RefreshCw} size="sm" onClick={() => void refreshVersions()}>
+              Refresh
+            </Button>
+          }
+          noPadding
+        >
+          {(versions.data ?? []).length === 0 ? (
+            <EmptyState
+              title="No catalog versions yet"
+              detail="Save a catalog draft from the Role Policies tab to start the version lifecycle."
+            />
+          ) : (
+            <div className="access-lifecycle">
+              <div className="access-version-list" role="list" aria-label="Catalog versions">
+                {versions.data?.map((version) => (
+                  <button
+                    type="button"
+                    key={version.id}
+                    className={`access-version-row ${currentVersion?.id === version.id ? "is-selected" : ""}`}
+                    onClick={() => setSelectedVersionId(version.id)}
+                  >
+                    <span>
+                      <strong>v{version.version_num}</strong>
+                      <small>{new Date(version.created_at).toLocaleString()}</small>
+                    </span>
+                    <StatusBadge status={version.state} />
+                  </button>
+                ))}
+              </div>
+              {currentVersion ? (
+                <div className="access-version-detail">
+                  <div className="access-version-detail__top">
+                    <div>
+                      <strong>Catalog v{currentVersion.version_num}</strong>
+                      <StatusBadge status={currentVersion.state} />
+                    </div>
+                    <span>
+                      Policy version:{" "}
+                      {currentVersion.state === "PUBLISHED" ? `access-v${currentVersion.version_num}` : "Unpublished"}
+                    </span>
+                  </div>
+                  <p>
+                    {currentVersion.snapshot.entries.length} catalog entries ·{" "}
+                    {currentVersion.snapshot.policy_grants.length} policy grants
+                  </p>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    {currentVersion.state === "DRAFT" ? (
+                      <>
+                        <Button
+                          icon={Check}
+                          variant="primary"
+                          loading={validateMutation.isPending}
+                          onClick={() => validateMutation.mutate(currentVersion)}
+                        >
+                          Validate draft
+                        </Button>
+                        <Button
+                          onClick={() => loadDraft(currentVersion)}
+                          disabled={editingDraft?.id === currentVersion.id}
+                        >
+                          Load into editor
+                        </Button>
+                      </>
+                    ) : null}
+                    {currentVersion.state === "PUBLISHED" ? (
+                      <Button onClick={() => loadDraft(currentVersion, true)}>
+                        Clone as new draft
+                      </Button>
+                    ) : null}
+                  </div>
+                  {currentVersion.state === "VALIDATED" ? (
+                    <div className="ui-form-grid ui-form-grid--2" style={{ alignItems: "end" }}>
+                      <FormField label="Publish reason" required>
+                        <input
+                          className="ui-input"
+                          value={publishReason}
+                          onChange={(e) => setPublishReason(e.target.value)}
+                          maxLength={1000}
+                          placeholder="Reason for publishing this policy bundle"
+                        />
+                      </FormField>
+                      <Button
+                        icon={Upload}
+                        variant="primary"
+                        loading={publishMutation.isPending}
+                        onClick={() => publishMutation.mutate(currentVersion)}
+                        disabled={publishReason.trim().length === 0}
+                      >
+                        Publish signed bundle
+                      </Button>
+                    </div>
+                  ) : null}
+                  {currentVersion.state === "PUBLISHED" ? (
+                    <>
+                      <div className="access-published-note">
+                        <GitBranch size={16} aria-hidden="true" /> Signed bundle published. Consumer
+                        acknowledgements below reflect services that have verified and installed this bundle.
+                      </div>
+                      <DataTable
+                        data={acknowledgements.data ?? []}
+                        columns={ackColumns}
+                        getRowId={(a) => `${a.consumer_id}/${a.bundle_sequence}`}
+                        loading={acknowledgements.isPending}
+                        error={acknowledgements.isError ? "Failed to load consumer acknowledgements." : null}
+                        onRetry={() => void acknowledgements.refetch()}
+                        emptyTitle="No acknowledgements yet"
+                        emptyDetail="Waiting for downstream consumers to verify and apply this bundle."
+                        searchable={false}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          )}
+        </SectionCard>
+      ) : null}
+
+      {activeTab === "audit" ? (
+        <DataTable
+          title="Catalog & Policy Audit History"
+          subtitle="Immutable Authz lifecycle events recorded for draft creation, validation, and bundle publishing."
+          data={catalogAudit.data ?? []}
+          columns={auditColumns}
+          getRowId={(i) => `${i.request_id}/${i.action}/${i.occurred_at}`}
+          loading={catalogAudit.isPending}
+          error={
+            catalogAudit.isError
+              ? catalogAudit.error instanceof Error
+                ? catalogAudit.error.message
+                : "Failed to load audit log."
+              : null
+          }
+          onRetry={() => void catalogAudit.refetch()}
+          searchPlaceholder="Search actor, action, reason, or request ID..."
+          exportFileName="access-audit-history"
+          headerActions={
+            <Button icon={RefreshCw} size="sm" onClick={() => void catalogAudit.refetch()}>
+              Refresh
+            </Button>
+          }
+        />
+      ) : null}
     </div>
   );
 }

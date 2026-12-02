@@ -24,6 +24,8 @@ pub struct AuthenticatedSubject(pub Subject);
 #[derive(Debug, Deserialize)]
 struct Claims {
     sub: String,
+    #[serde(default)]
+    actor_id: Option<String>,
     tenant_id: String,
     #[allow(dead_code)]
     exp: usize,
@@ -51,7 +53,8 @@ pub async fn identity_middleware(mut req: Request, next: Next) -> Response {
         Ok(u) => u,
         Err(_) => return unauthorized(&metadata),
     };
-    let user_id = match Uuid::parse_str(&claims.sub) {
+    let raw_user_id = claims.actor_id.as_deref().unwrap_or(&claims.sub);
+    let user_id = match Uuid::parse_str(raw_user_id) {
         Ok(u) => u,
         Err(_) => return unauthorized(&metadata),
     };

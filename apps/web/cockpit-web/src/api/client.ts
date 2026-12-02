@@ -451,6 +451,168 @@ export class BpmpApiClient {
     return parsed.data;
   }
 
+  async provisionIdentityProfile(input: { username: string; issuer: string; subject: string }) {
+    return this.request<{
+      tenant_id: string;
+      user_id: string;
+      username: string;
+      active: boolean;
+      version: number;
+      attributes_version: number;
+      roles: string[];
+    }>("/v1/access/identity/profiles", { method: "POST", body: input });
+  }
+
+  async updateIdentityProfile(
+    userId: string,
+    input: { username: string; issuer: string; subject: string; active: boolean; expected_version: number },
+  ) {
+    return this.request<{
+      tenant_id: string;
+      user_id: string;
+      username: string;
+      active: boolean;
+      version: number;
+      attributes_version: number;
+      roles: string[];
+    }>(`/v1/access/identity/profiles/${encodeURIComponent(userId)}`, { method: "PUT", body: input });
+  }
+
+  async assignIdentityRole(userId: string, roleId: string, expectedVersion: number) {
+    return this.request<Record<string, unknown>>(
+      `/v1/access/users/${encodeURIComponent(userId)}/roles/${encodeURIComponent(roleId)}`,
+      { method: "POST", body: { role_id: roleId, expected_version: expectedVersion } },
+    );
+  }
+
+  async revokeIdentityRole(userId: string, roleId: string, expectedVersion: number) {
+    return this.request<Record<string, unknown>>(
+      `/v1/access/users/${encodeURIComponent(userId)}/roles/${encodeURIComponent(roleId)}`,
+      { method: "DELETE", body: { role_id: roleId, expected_version: expectedVersion } },
+    );
+  }
+
+  async getUserAttributes(userId: string) {
+    const raw = await this.request<unknown>(`/v1/access/users/${encodeURIComponent(userId)}/attributes`);
+    const parsed = z
+      .object({
+        tenant_id: z.string(),
+        user_id: z.string(),
+        attributes_version: z.number(),
+        attributes: z.record(z.string(), z.array(z.string())),
+      })
+      .safeParse(raw);
+    if (!parsed.success) throw new ApiError("Invalid user attributes response", 502, "");
+    return parsed.data;
+  }
+
+  async replaceUserAttributes(
+    userId: string,
+    expectedAttributesVersion: number,
+    attributes: Record<string, string[]>,
+  ) {
+    const raw = await this.request<unknown>(`/v1/access/users/${encodeURIComponent(userId)}/attributes`, {
+      method: "PUT",
+      body: { expected_attributes_version: expectedAttributesVersion, attributes },
+    });
+    const parsed = z
+      .object({
+        tenant_id: z.string(),
+        user_id: z.string(),
+        attributes_version: z.number(),
+        attributes: z.record(z.string(), z.array(z.string())),
+      })
+      .safeParse(raw);
+    if (!parsed.success) throw new ApiError("Invalid user attributes update response", 502, "");
+    return parsed.data;
+  }
+
+  async lookupUsersByAttribute(params: {
+    key: string;
+    value?: string | undefined;
+    minInt?: string | undefined;
+    maxInt?: string | undefined;
+    limit?: number | undefined;
+  }) {
+    const query = new URLSearchParams({ key: params.key });
+    if (params.value) query.set("value", params.value);
+    if (params.minInt) query.set("min_int", params.minInt);
+    if (params.maxInt) query.set("max_int", params.maxInt);
+    if (params.limit) query.set("limit", String(params.limit));
+    const raw = await this.request<unknown>(`/v1/access/users/by-attribute?${query.toString()}`);
+    const parsed = z
+      .object({ tenant_id: z.string(), key: z.string(), user_ids: z.array(z.string()) })
+      .safeParse(raw);
+    if (!parsed.success) throw new ApiError("Invalid attribute lookup response", 502, "");
+    return parsed.data;
+  }
+
+  async listAttributeDefinitions() {
+    const raw = await this.request<unknown>("/v1/access/attribute-definitions");
+    const parsed = z
+      .array(
+        z.object({
+          id: z.string(),
+          tenant_id: z.string(),
+          attribute_key: z.string(),
+          value_type: z.string(),
+          max_values: z.number(),
+          workflow_namespaces: z.array(z.string()),
+          description: z.string(),
+          is_active: z.boolean(),
+          version: z.number(),
+        }),
+      )
+      .safeParse(raw);
+    if (!parsed.success) throw new ApiError("Invalid attribute definitions response", 502, "");
+    return parsed.data;
+  }
+
+  async upsertAttributeDefinition(input: {
+    attribute_key: string;
+    value_type: "string" | "integer" | "boolean";
+    max_values: number;
+    workflow_namespaces: string[];
+    description: string;
+    is_active: boolean;
+  }) {
+    return this.request<Record<string, unknown>>("/v1/access/attribute-definitions", {
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async revokeUserAccess(userId: string, expectedVersion: number, reason: string) {
+    await this.request<unknown>("/v1/access/revoke", {
+      method: "POST",
+      body: { user_id: userId, expected_version: expectedVersion, reason },
+    });
+  }
+
+  async clearUserRevocation(userId: string, expectedVersion: number, reason: string) {
+    const query = new URLSearchParams({
+      expected_version: String(expectedVersion),
+      reason,
+    });
+    await this.request<unknown>(`/v1/access/revoke/${encodeURIComponent(userId)}?${query.toString()}`, {
+      method: "DELETE",
+    });
+  }
+
+  async createAuthorizationRole(input: { code: string; name: string }) {
+    return this.request<{ role_id: string }>("/v1/access/roles", { method: "POST", body: input });
+  }
+
+  async createAuthorizationPermission(input: {
+    code: string;
+    resource_type: string;
+    action: string;
+    scope?: "own" | "branch" | "all";
+    role_id?: string;
+  }) {
+    return this.request<{ permission_id: string }>("/v1/access/permissions", { method: "POST", body: input });
+  }
+
   async listAuthorizationCatalogVersions(): Promise<AuthorizationCatalogVersion[]> {
     const raw = await this.request<unknown>("/v1/access/catalog/versions");
     const parsed = z.array(authorizationCatalogVersionSchema).safeParse(raw);
@@ -542,21 +704,21 @@ export class BpmpApiClient {
       limit: String(Math.min(limit, this.config.maxPageSize)),
     });
     return this.organizationRequest(
-      `/api/v1/organizations?${query.toString()}`,
+      `/v1/organizations?${query.toString()}`,
       organizationListSchema,
     );
   }
 
   getOrganization(organizationId: string) {
     return this.organizationRequest(
-      `/api/v1/organizations/${encodeURIComponent(organizationId)}`,
+      `/v1/organizations/${encodeURIComponent(organizationId)}`,
       organizationDetailSchema,
     );
   }
 
   createOrganization(input: CreateOrganizationInput) {
     return this.organizationRequest(
-      "/api/v1/organizations",
+      "/v1/organizations",
       createOrganizationResponseSchema,
       { method: "POST", body: input },
     );
@@ -564,7 +726,7 @@ export class BpmpApiClient {
 
   addOrganizationNode(input: AddOrganizationNodeInput) {
     return this.organizationRequest(
-      `/api/v1/organizations/${encodeURIComponent(input.organizationId)}/nodes`,
+      `/v1/organizations/${encodeURIComponent(input.organizationId)}/nodes`,
       addNodeResponseSchema,
       {
         method: "POST",
@@ -581,7 +743,7 @@ export class BpmpApiClient {
 
   moveOrganizationNode(input: MoveOrganizationNodeInput) {
     return this.organizationRequest(
-      `/api/v1/organizations/${encodeURIComponent(input.organizationId)}/nodes/${encodeURIComponent(input.nodeId)}/move`,
+      `/v1/organizations/${encodeURIComponent(input.organizationId)}/nodes/${encodeURIComponent(input.nodeId)}/move`,
       emptyResponseSchema,
       {
         method: "POST",
@@ -810,13 +972,15 @@ export class BpmpApiClient {
     const headers = new Headers({
       Accept: "application/json",
       "X-Request-ID": requestId,
+      "X-Correlation-ID": requestId,
       "X-Tenant-ID": identity.tenantId,
+      "X-BPMP-Tenant-ID": identity.tenantId,
     });
     addSessionCsrf(headers, method);
     if (options.body !== undefined) headers.set("Content-Type", "application/json");
     try {
       const response = await fetch(
-        new URL(path, this.config.organizationApiBaseUrl),
+        new URL(path, this.config.apiBaseUrl),
         {
           method,
           headers,
@@ -825,8 +989,9 @@ export class BpmpApiClient {
           ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         },
       );
-      const contentType = response.headers.get("Content-Type") ?? "";
-      if (contentType && !contentType.toLowerCase().includes("application/json")) {
+      const contentType = (response.headers.get("Content-Type") ?? "").toLowerCase();
+      const isJson = contentType.includes("application/json") || contentType.includes("application/problem+json");
+      if (contentType && !isJson) {
         throw new ApiError(
           "Organization API route is unavailable",
           response.ok ? 502 : response.status,
@@ -834,6 +999,13 @@ export class BpmpApiClient {
         );
       }
       const raw: unknown = await response.json().catch(() => null);
+      const correlationId = response.headers.get("X-Request-ID") ?? response.headers.get("X-Correlation-ID") ?? requestId;
+      if (!response.ok) {
+        const problem = problemDetailsSchema.safeParse(raw);
+        if (problem.success) {
+          throw new ApiError(problem.data.detail || problem.data.title || "Organization request failed", response.status, correlationId);
+        }
+      }
       const envelope = z.object({
         data: z.unknown().nullable(),
         error_code: z.string(),
@@ -841,7 +1013,6 @@ export class BpmpApiClient {
         request_id: z.string(),
         timestamp: z.number(),
       }).safeParse(raw);
-      const correlationId = response.headers.get("X-Request-ID") ?? requestId;
       if (!envelope.success) {
         throw new ApiError("Invalid organization API response", 502, correlationId);
       }

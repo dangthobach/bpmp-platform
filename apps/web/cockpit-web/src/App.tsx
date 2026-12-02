@@ -6,6 +6,8 @@ import { ApiError } from "./api/client";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { Button } from "./components/Button";
 import { ConnectionDialog } from "./components/ConnectionDialog";
+import { GlobalTopProgressBar, PageLoader } from "./components/ui/Loading";
+import { ToastProvider } from "./components/ui/Toast";
 import { ConfigProvider, useBrowserConfigurationUpdater } from "./config/ConfigContext";
 import type { RuntimeConfig } from "./config/runtime";
 import { AuditPage } from "./features/audit/AuditPage";
@@ -39,13 +41,16 @@ export function App({ config }: { config: RuntimeConfig }) {
     <ConfigProvider config={config}>
       <AuthProvider>
         <QueryClientProvider client={queryClient}>
-          <ApiProvider>
-            <BrowserConfigurationBoundary>
-              <RealtimeProvider>
-                <AuthenticatedApp />
-              </RealtimeProvider>
-            </BrowserConfigurationBoundary>
-          </ApiProvider>
+          <ToastProvider>
+            <GlobalTopProgressBar />
+            <ApiProvider>
+              <BrowserConfigurationBoundary>
+                <RealtimeProvider>
+                  <AuthenticatedApp />
+                </RealtimeProvider>
+              </BrowserConfigurationBoundary>
+            </ApiProvider>
+          </ToastProvider>
         </QueryClientProvider>
       </AuthProvider>
     </ConfigProvider>
@@ -71,11 +76,11 @@ function BrowserConfigurationBoundary({ children }: PropsWithChildren) {
   }, [apply, configuration.data]);
   if (identity && configuration.isPending) {
     return (
-      <main className="connection-screen" aria-busy="true">
-        <section className="connection-panel" role="status">
-          <h1>Loading runtime configuration</h1>
-        </section>
-      </main>
+      <PageLoader
+        fullscreen
+        label="Loading runtime configuration"
+        sublabel="Connecting to BPMP platform services..."
+      />
     );
   }
   if (identity && configuration.isError) {

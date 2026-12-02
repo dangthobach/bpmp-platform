@@ -599,61 +599,49 @@ p {
 
 table {
   width: 100%;
-  min-width: 920px;
   border-collapse: collapse;
-  table-layout: fixed;
+  table-layout: auto;
 }
 
 th {
   height: 38px;
   padding: 0 12px;
   border-bottom: 1px solid var(--line);
-  background: #f8f9f8;
-  color: #616a64;
+  background: var(--surface-subtle, #f8f9f8);
+  color: var(--muted);
   text-align: left;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
 td {
-  height: 60px;
-  padding: 8px 12px;
+  min-height: 48px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--soft-line);
-  color: #303732;
+  color: var(--ink);
   font-size: 13px;
   vertical-align: middle;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 tbody tr:hover {
-  background: #f8fbf9;
+  background: var(--row-hover, #f8fbf9);
 }
 
 tbody tr.is-selected {
-  background: #eef8f2;
+  background: var(--row-selected, #eef8f2);
 }
 
 tbody tr:last-child td {
   border-bottom: 0;
 }
 
-th:first-child,
-td:first-child {
-  width: 46px;
-}
-
-th:nth-child(2) {
-  width: 18%;
-}
-
-th:nth-child(3),
-th:nth-child(4) {
-  width: 15%;
-}
-
-.selection-cell {
+th.selection-cell,
+td.selection-cell {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
   text-align: center;
 }
 
@@ -1713,10 +1701,7 @@ button.bpmn-canvas__node:hover, .bpmn-canvas__node.is-selected { border-color: v
 .access-step { display: grid; width: 27px; height: 27px; flex: 0 0 27px; place-items: center; border-radius: 50%; background: var(--green-100); color: var(--green-700); font-size: 12px; font-weight: 700; }
 .access-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .access-table-wrap { width: 100%; overflow: auto; }
-.access-table { min-width: 820px; table-layout: auto; }
-.access-table th:first-child, .access-table td:first-child { width: auto; }
-.access-table th:nth-child(2), .access-table th:nth-child(3), .access-table th:nth-child(4) { width: auto; }
-.access-table th:last-child, .access-table td:last-child { width: 64px; text-align: center; }
+.access-table { width: 100%; table-layout: auto; }
 .access-table td strong, .access-table td small { display: block; }
 .access-table td small { margin-top: 4px; color: var(--muted); font-size: 11px; }
 .access-table td code { padding: 3px 5px; border-radius: 4px; background: #f1f4f2; font-size: 11px; }
@@ -1870,24 +1855,25 @@ button.bpmn-canvas__node:hover, .bpmn-canvas__node.is-selected { border-color: v
   margin-top: 0;
 }
 
-.configuration-form {
+.task-policy-editor .configuration-form {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1rem 1.25rem;
   padding: 1.25rem 1.5rem 1.5rem;
+  align-items: start;
 }
 
-.configuration-form label {
+.task-policy-editor .configuration-form label {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
   min-width: 0;
-  color: #3d4841;
+  color: var(--ink-secondary, #3d4841);
   font-size: 0.78rem;
   font-weight: 650;
 }
 
-.configuration-form label small {
+.task-policy-editor .configuration-form label small {
   color: var(--muted);
   font-size: 0.72rem;
   font-weight: 400;

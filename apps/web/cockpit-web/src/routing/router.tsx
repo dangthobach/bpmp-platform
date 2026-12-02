@@ -13,6 +13,11 @@ function snapshot(): string {
   return window.location.pathname;
 }
 
+export function navigate(to: string): void {
+  window.history.pushState(null, "", to);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 export function usePathname(): string {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
