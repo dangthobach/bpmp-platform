@@ -88,10 +88,10 @@ pub fn prepare_abort_and_reconcile(
     }
     match state.lifecycle {
         Lifecycle::Initial => return Err(GovernanceTransitionError::WorkflowNotStarted),
-        Lifecycle::Completed | Lifecycle::TerminatedForCompliance => {
+        Lifecycle::Completed | Lifecycle::Cancelled | Lifecycle::TerminatedForCompliance => {
             return Err(GovernanceTransitionError::WorkflowAlreadyTerminal);
         }
-        Lifecycle::Active { .. } => {}
+        Lifecycle::Active { .. } | Lifecycle::Suspended { .. } => {}
     }
 
     let decision = decide_abort_and_reconcile(

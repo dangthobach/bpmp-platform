@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use bpmp_governance_domain::{CompensationLedgerEntry, CompensationStatus};
 use thiserror::Error;
 
 #[allow(clippy::missing_errors_doc)]
-pub trait CompensationStorePort {
+pub trait CompensationStorePort: Send + Sync {
     fn pending_entries(
         &self,
         tenant_id: &str,
@@ -18,9 +20,34 @@ pub trait CompensationStorePort {
     ) -> Result<(), CompensationRuntimeError>;
 }
 
+impl<T: CompensationStorePort + ?Sized> CompensationStorePort for Arc<T> {
+    fn pending_entries(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        limit: usize,
+    ) -> Result<Vec<CompensationLedgerEntry>, CompensationRuntimeError> {
+        (**self).pending_entries(tenant_id, instance_id, limit)
+    }
+
+    fn mark_compensated(
+        &self,
+        entry: &CompensationLedgerEntry,
+        completed_at_epoch_ms: u64,
+    ) -> Result<(), CompensationRuntimeError> {
+        (**self).mark_compensated(entry, completed_at_epoch_ms)
+    }
+}
+
 #[allow(clippy::missing_errors_doc)]
-pub trait CompensationExecutorPort {
+pub trait CompensationExecutorPort: Send + Sync {
     fn compensate(&self, entry: &CompensationLedgerEntry) -> Result<(), CompensationRuntimeError>;
+}
+
+impl<T: CompensationExecutorPort + ?Sized> CompensationExecutorPort for Arc<T> {
+    fn compensate(&self, entry: &CompensationLedgerEntry) -> Result<(), CompensationRuntimeError> {
+        (**self).compensate(entry)
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

@@ -180,6 +180,19 @@ pub trait RemoteTaskCompletionPort: Send + Sync {
         outputs: BTreeMap<String, WorkflowValue>,
         occurred_at_epoch_ms: u64,
     ) -> Result<(), RemoteTaskError>;
+
+    /// Propagates a business BPMN error reported by a remote worker so an
+    /// attached error boundary event can intercept it instead of retrying.
+    fn fail_with_bpmn_error(
+        &self,
+        _claim: &RemoteTaskClaim,
+        _error_code: &str,
+        _occurred_at_epoch_ms: u64,
+    ) -> Result<(), RemoteTaskError> {
+        Err(RemoteTaskError::Completion(
+            "bpmn error dispatch is not configured".into(),
+        ))
+    }
 }
 
 impl<T: RemoteTaskCompletionPort + ?Sized> RemoteTaskCompletionPort for Arc<T> {
@@ -190,6 +203,15 @@ impl<T: RemoteTaskCompletionPort + ?Sized> RemoteTaskCompletionPort for Arc<T> {
         occurred_at_epoch_ms: u64,
     ) -> Result<(), RemoteTaskError> {
         (**self).complete(claim, outputs, occurred_at_epoch_ms)
+    }
+
+    fn fail_with_bpmn_error(
+        &self,
+        claim: &RemoteTaskClaim,
+        error_code: &str,
+        occurred_at_epoch_ms: u64,
+    ) -> Result<(), RemoteTaskError> {
+        (**self).fail_with_bpmn_error(claim, error_code, occurred_at_epoch_ms)
     }
 }
 

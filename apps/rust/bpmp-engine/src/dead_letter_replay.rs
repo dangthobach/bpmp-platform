@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bpmp_domain_core::{NodeId, TenantId};
 use thiserror::Error;
 
@@ -18,7 +20,7 @@ pub enum DeadLetterReplayOutcome {
 }
 
 #[allow(clippy::missing_errors_doc)]
-pub trait DeadLetterReplayStorePort {
+pub trait DeadLetterReplayStorePort: Send + Sync {
     fn load(&self, dead_letter_id: &str) -> Result<DeadLetterEntry, DeadLetterReplayError>;
     fn replay_result(
         &self,
@@ -34,13 +36,47 @@ pub trait DeadLetterReplayStorePort {
     ) -> Result<(), DeadLetterReplayError>;
 }
 
+impl<T: DeadLetterReplayStorePort + ?Sized> DeadLetterReplayStorePort for Arc<T> {
+    fn load(&self, dead_letter_id: &str) -> Result<DeadLetterEntry, DeadLetterReplayError> {
+        (**self).load(dead_letter_id)
+    }
+
+    fn replay_result(
+        &self,
+        tenant_id: &TenantId,
+        dead_letter_id: &str,
+        replay_id: &str,
+    ) -> Result<Option<NodeId>, DeadLetterReplayError> {
+        (**self).replay_result(tenant_id, dead_letter_id, replay_id)
+    }
+
+    fn commit_replay(
+        &self,
+        dead_letter_id: &str,
+        replay_id: &str,
+        node_id: &NodeId,
+    ) -> Result<(), DeadLetterReplayError> {
+        (**self).commit_replay(dead_letter_id, replay_id, node_id)
+    }
+}
+
 #[allow(clippy::missing_errors_doc)]
-pub trait DeadLetterReplayExecutorPort {
+pub trait DeadLetterReplayExecutorPort: Send + Sync {
     fn replay_node(
         &self,
         replay_id: &str,
         entry: &DeadLetterEntry,
     ) -> Result<(), DeadLetterReplayError>;
+}
+
+impl<T: DeadLetterReplayExecutorPort + ?Sized> DeadLetterReplayExecutorPort for Arc<T> {
+    fn replay_node(
+        &self,
+        replay_id: &str,
+        entry: &DeadLetterEntry,
+    ) -> Result<(), DeadLetterReplayError> {
+        (**self).replay_node(replay_id, entry)
+    }
 }
 
 pub struct DeadLetterReplayRuntime<S, E> {

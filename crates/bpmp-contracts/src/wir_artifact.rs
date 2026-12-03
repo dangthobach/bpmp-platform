@@ -155,6 +155,12 @@ fn canonicalize(wir: &mut WorkflowIntermediateRepresentation) {
             Some(crate::wir::v1::node::Kind::ParallelGateway(gateway)) => {
                 gateway.target_node_ids.sort_unstable();
             }
+            Some(crate::wir::v1::node::Kind::CallActivity(call)) => {
+                call.input_mappings
+                    .sort_unstable_by(|left, right| left.target_variable.cmp(&right.target_variable));
+                call.output_mappings
+                    .sort_unstable_by(|left, right| left.target_variable.cmp(&right.target_variable));
+            }
             _ => {}
         }
     }
@@ -233,6 +239,7 @@ mod tests {
             case_models: Vec::new(),
             properties: Vec::new(),
             resource_scope_binding: None,
+            compilation_profile: 0,
         }
     }
 

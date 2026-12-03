@@ -2,10 +2,58 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use thiserror::Error;
 
-use crate::{
-    CaseId, CaseModelId, NodeId, PlanItemId, ResolvedConfigSnapshot, ScopeInstanceId, SentryId,
-    TaskType, TenantId, WorkflowType, WorkflowVersion,
+use crate::agenda::{
+    AgendaOperation, ExecutionAgenda, ScopedVariableView, has_reachable_active_work_for_join,
+    write_scoped_variable,
 };
+use crate::feel::{FeelExpr, VariableMapping, eval_feel, eval_feel_bool};
+use crate::{
+    CaseId, CaseModelId, InstanceId, NodeId, PlanItemId, ResolvedConfigSnapshot, ScopeInstanceId,
+    SentryId, TaskType, TenantId, WorkflowType, WorkflowVersion,
+};
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum CompilationProfile {
+    #[default]
+    Strict,
+    Standard,
+}
+
+/// Finite, canonical IEEE-754 f64 wrapper implementing `Eq` and `Ord` for deterministic state.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct OrderedFloat(u64);
+
+impl OrderedFloat {
+    /// Creates a canonical finite float wrapper, normalizing `-0.0` to `+0.0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NonFiniteFloat`] for `NaN` or infinite values.
+    pub fn new(value: f64) -> Result<Self, DomainError> {
+        if !value.is_finite() {
+            return Err(DomainError::NonFiniteFloat);
+        }
+        let normalized = if value == 0.0 { 0.0 } else { value };
+        Ok(Self(normalized.to_bits()))
+    }
+
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        f64::from_bits(self.0)
+    }
+}
+
+impl Ord for OrderedFloat {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.value().total_cmp(&other.value())
+    }
+}
+
+impl PartialOrd for OrderedFloat {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Node {
@@ -36,6 +84,8 @@ pub enum Node {
     CallActivity {
         called_workflow: WorkflowType,
         called_version: Option<WorkflowVersion>,
+        input_mappings: Vec<VariableMapping>,
+        output_mappings: Vec<VariableMapping>,
         next: NodeId,
     },
     SubProcess {
@@ -58,10 +108,10 @@ pub enum Node {
     InclusiveSplit {
         transitions: Vec<GuardedTransition>,
         coverage: Option<GatewayCoverage>,
-        join: NodeId,
+        join: Option<NodeId>,
     },
     InclusiveJoin {
-        split: NodeId,
+        split: Option<NodeId>,
         next: NodeId,
     },
     End,
@@ -72,6 +122,7 @@ pub struct GuardedTransition {
     pub target: NodeId,
     pub guard: Option<GuardExpression>,
     pub expression: Option<BooleanExpression>,
+    pub feel_expression: Option<FeelExpr>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -102,10 +153,15 @@ pub enum ComparisonOperator {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum WorkflowValue {
+    Null,
     Boolean(bool),
     Integer(i64),
+    Float(OrderedFloat),
+    Decimal(String),
     String(String),
+    Timestamp(i64),
     List(Vec<Self>),
+    Map(BTreeMap<String, Self>),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -134,6 +190,7 @@ pub struct WorkflowDefinition {
     pub workflow_type: WorkflowType,
     pub workflow_version: WorkflowVersion,
     pub start_node: NodeId,
+    compilation_profile: CompilationProfile,
     nodes: BTreeMap<NodeId, Node>,
     decision_tables: BTreeMap<String, DecisionTable>,
     boundary_events: BTreeMap<NodeId, Vec<BoundaryEventDefinition>>,
@@ -225,6 +282,7 @@ pub struct WorkflowExecutionContracts {
     pub node_metadata: Vec<(NodeId, NodeExecutionMetadata)>,
     pub properties: Vec<ExtensionProperty>,
     pub case_models: Vec<CaseDefinition>,
+    pub compilation_profile: CompilationProfile,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -305,6 +363,7 @@ pub struct MultiInstanceDefinition {
     pub cardinality_expression: Option<String>,
     pub max_parallelism: Option<u32>,
     pub completion_condition: Option<BooleanExpression>,
+    pub completion_feel_expression: Option<FeelExpr>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -341,6 +400,14 @@ pub struct ActiveExecutionScope {
     pub start_node_id: NodeId,
     pub parent_scope_instance_id: Option<ScopeInstanceId>,
     pub invocation: u64,
+    pub local_variables: BTreeMap<String, WorkflowValue>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ActiveChildWorkflow {
+    pub child_instance_id: InstanceId,
+    pub called_workflow: WorkflowType,
+    pub called_version: Option<WorkflowVersion>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -426,6 +493,7 @@ impl WorkflowDefinition {
             node_metadata,
             properties,
             case_models,
+            compilation_profile,
         } = contracts;
         let mut indexed = BTreeMap::new();
         for (node_id, node) in nodes {
@@ -446,7 +514,7 @@ impl WorkflowDefinition {
         }
 
         for (node_id, node) in &indexed {
-            validate_gateway_node(node_id, node, &indexed)?;
+            validate_gateway_node(node_id, node, &indexed, compilation_profile)?;
             if let Node::DecisionTask {
                 decision_table_id, ..
             } = node
@@ -531,6 +599,7 @@ impl WorkflowDefinition {
             workflow_type,
             workflow_version,
             start_node,
+            compilation_profile,
             nodes: indexed,
             decision_tables: indexed_tables,
             boundary_events: indexed_boundaries,
@@ -540,6 +609,15 @@ impl WorkflowDefinition {
         };
         definition.validate_reachability()?;
         Ok(definition)
+    }
+
+    #[must_use]
+    pub const fn compilation_profile(&self) -> CompilationProfile {
+        self.compilation_profile
+    }
+
+    pub(crate) fn nodes_iter(&self) -> impl Iterator<Item = (&NodeId, &Node)> {
+        self.nodes.iter()
     }
 
     fn validate_reachability(&self) -> Result<(), DomainError> {
@@ -765,12 +843,13 @@ fn validate_gateway_node(
     node_id: &NodeId,
     node: &Node,
     indexed: &BTreeMap<NodeId, Node>,
+    profile: CompilationProfile,
 ) -> Result<(), DomainError> {
     match node {
         Node::ExclusiveGateway {
             transitions,
             coverage,
-        } => validate_gateway(node_id, transitions, coverage.as_ref()),
+        } => validate_gateway(node_id, transitions, coverage.as_ref(), profile),
         Node::ParallelSplit { targets, join } => {
             validate_parallel_split(node_id, targets)?;
             reciprocal_pair(
@@ -791,20 +870,44 @@ fn validate_gateway_node(
             coverage,
             join,
         } => {
-            validate_inclusive_gateway(node_id, transitions, coverage.as_ref())?;
-            reciprocal_pair(
-                indexed.get(join),
-                |paired| matches!(paired, Node::InclusiveJoin { split, .. } if split == node_id),
-                node_id,
-                join,
-            )
+            validate_inclusive_gateway(node_id, transitions, coverage.as_ref(), profile)?;
+            if let Some(join_id) = join {
+                reciprocal_pair(
+                    indexed.get(join_id),
+                    |paired| {
+                        matches!(paired, Node::InclusiveJoin { split: Some(split), .. } if split == node_id)
+                    },
+                    node_id,
+                    join_id,
+                )
+            } else if profile == CompilationProfile::Standard {
+                Ok(())
+            } else {
+                Err(DomainError::InvalidGatewayPair {
+                    gateway: node_id.clone(),
+                    paired: node_id.clone(),
+                })
+            }
         }
-        Node::InclusiveJoin { split, .. } => reciprocal_pair(
-            indexed.get(split),
-            |paired| matches!(paired, Node::InclusiveSplit { join, .. } if join == node_id),
-            node_id,
-            split,
-        ),
+        Node::InclusiveJoin { split, .. } => {
+            if let Some(split_id) = split {
+                reciprocal_pair(
+                    indexed.get(split_id),
+                    |paired| {
+                        matches!(paired, Node::InclusiveSplit { join: Some(join), .. } if join == node_id)
+                    },
+                    node_id,
+                    split_id,
+                )
+            } else if profile == CompilationProfile::Standard {
+                Ok(())
+            } else {
+                Err(DomainError::InvalidGatewayPair {
+                    gateway: node_id.clone(),
+                    paired: node_id.clone(),
+                })
+            }
+        }
         Node::Start { .. }
         | Node::ServiceTask { .. }
         | Node::UserTask { .. }
@@ -836,7 +939,12 @@ fn validate_gateway(
     node_id: &NodeId,
     transitions: &[GuardedTransition],
     coverage: Option<&GatewayCoverage>,
+    profile: CompilationProfile,
 ) -> Result<(), DomainError> {
+    if transitions.len() == 1 && profile == CompilationProfile::Standard && transitions[0].is_default()
+    {
+        return Ok(());
+    }
     if transitions.len() < 2 {
         return Err(DomainError::GatewayRequiresBranches(node_id.clone()));
     }
@@ -845,12 +953,15 @@ fn validate_gateway(
         .filter(|transition| transition.is_default())
         .count();
     match defaults {
-        0 => validate_gateway_coverage(
-            node_id,
-            transitions,
-            coverage
-                .ok_or_else(|| DomainError::GatewayRequiresDefaultOrCoverage(node_id.clone()))?,
-        )?,
+        0 => {
+            if let Some(coverage) = coverage {
+                validate_gateway_coverage(node_id, transitions, coverage)?;
+            } else if profile != CompilationProfile::Standard {
+                return Err(DomainError::GatewayRequiresDefaultOrCoverage(
+                    node_id.clone(),
+                ));
+            }
+        }
         1 => {
             if coverage.is_some() {
                 return Err(DomainError::GatewayCoverageWithDefault(node_id.clone()));
@@ -1186,6 +1297,10 @@ impl Node {
             Self::End => Box::new(std::iter::empty()),
         }
     }
+
+    pub(crate) fn targets_vec(&self) -> Vec<NodeId> {
+        self.targets().cloned().collect()
+    }
 }
 
 fn validate_parallel_split(node_id: &NodeId, targets: &[NodeId]) -> Result<(), DomainError> {
@@ -1210,6 +1325,7 @@ fn validate_inclusive_gateway(
     node_id: &NodeId,
     transitions: &[GuardedTransition],
     coverage: Option<&GatewayCoverage>,
+    profile: CompilationProfile,
 ) -> Result<(), DomainError> {
     if transitions.len() < 2 {
         return Err(DomainError::GatewayRequiresBranches(node_id.clone()));
@@ -1221,7 +1337,7 @@ fn validate_inclusive_gateway(
             actual: default_count,
         });
     }
-    if default_count == 0 && coverage.is_none() {
+    if default_count == 0 && coverage.is_none() && profile != CompilationProfile::Standard {
         return Err(DomainError::GatewayRequiresDefaultOrCoverage(
             node_id.clone(),
         ));
@@ -1254,6 +1370,13 @@ pub enum Command {
         tenant_id: TenantId,
         occurred_at_epoch_ms: u64,
     },
+    StartChildWorkflow {
+        tenant_id: TenantId,
+        parent_instance_id: InstanceId,
+        parent_node_id: NodeId,
+        root_instance_id: InstanceId,
+        occurred_at_epoch_ms: u64,
+    },
     CompleteServiceTask {
         node_id: NodeId,
         outputs: BTreeMap<String, WorkflowValue>,
@@ -1268,6 +1391,7 @@ pub enum Command {
     },
     CompleteScriptTask {
         node_id: NodeId,
+        outputs: BTreeMap<String, WorkflowValue>,
         occurred_at_epoch_ms: u64,
     },
     CompleteMultiInstanceIteration {
@@ -1277,6 +1401,30 @@ pub enum Command {
     },
     TriggerBoundaryEvent {
         boundary_event_id: NodeId,
+        occurred_at_epoch_ms: u64,
+    },
+    SuspendWorkflow {
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    ResumeWorkflow {
+        occurred_at_epoch_ms: u64,
+    },
+    CancelWorkflow {
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    SetVariables {
+        scope_instance_id: Option<ScopeInstanceId>,
+        variables: BTreeMap<String, WorkflowValue>,
+        local: bool,
+        occurred_at_epoch_ms: u64,
+    },
+    CompleteCallActivity {
+        node_id: NodeId,
+        child_instance_id: InstanceId,
+        outputs: BTreeMap<String, WorkflowValue>,
+        error_code: Option<String>,
         occurred_at_epoch_ms: u64,
     },
 }
@@ -1316,6 +1464,9 @@ pub enum DomainEvent {
         resource_branch_id: Option<String>,
         resource_branch_ancestry: Vec<String>,
         organization_version: u64,
+        parent_instance_id: Option<InstanceId>,
+        parent_node_id: Option<NodeId>,
+        root_instance_id: Option<InstanceId>,
         occurred_at_epoch_ms: u64,
     },
     ServiceTaskActivated {
@@ -1357,6 +1508,7 @@ pub enum DomainEvent {
     },
     ScriptTaskCompleted {
         node_id: NodeId,
+        outputs: BTreeMap<String, WorkflowValue>,
         occurred_at_epoch_ms: u64,
     },
     DecisionTaskEvaluated {
@@ -1367,7 +1519,7 @@ pub enum DomainEvent {
     },
     GatewaySplitActivated {
         gateway_id: NodeId,
-        join_gateway_id: NodeId,
+        join_gateway_id: Option<NodeId>,
         selected_targets: Vec<NodeId>,
         occurred_at_epoch_ms: u64,
     },
@@ -1457,13 +1609,65 @@ pub enum DomainEvent {
         reconciliation_count: u32,
         occurred_at_epoch_ms: u64,
     },
+    WorkflowSuspended {
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    WorkflowResumed {
+        occurred_at_epoch_ms: u64,
+    },
+    WorkflowCancelled {
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    VariablesUpdated {
+        scope_instance_id: Option<ScopeInstanceId>,
+        variables: BTreeMap<String, WorkflowValue>,
+        local: bool,
+        occurred_at_epoch_ms: u64,
+    },
+    ScopeCancelled {
+        scope_instance_id: ScopeInstanceId,
+        scope_node_id: NodeId,
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    ChildWorkflowRequested {
+        node_id: NodeId,
+        called_workflow: WorkflowType,
+        called_version: Option<WorkflowVersion>,
+        child_instance_id: InstanceId,
+        root_instance_id: Option<InstanceId>,
+        input_variables: BTreeMap<String, WorkflowValue>,
+        occurred_at_epoch_ms: u64,
+    },
+    ChildWorkflowCompleted {
+        node_id: NodeId,
+        child_instance_id: InstanceId,
+        outputs: BTreeMap<String, WorkflowValue>,
+        occurred_at_epoch_ms: u64,
+    },
+    ChildWorkflowCancelRequested {
+        node_id: NodeId,
+        child_instance_id: InstanceId,
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    ErrorPropagated {
+        origin_node_id: NodeId,
+        error_code: String,
+        handled_by_boundary_event_id: NodeId,
+        occurred_at_epoch_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Lifecycle {
     Initial,
     Active { active_node: NodeId },
+    Suspended { active_node: NodeId },
     Completed,
+    Cancelled,
     TerminatedForCompliance,
 }
 
@@ -1477,6 +1681,9 @@ pub struct InstanceState {
     pub resource_branch_ancestry: Vec<String>,
     /// Organization aggregate revision used to resolve this workflow scope.
     pub organization_version: u64,
+    pub parent_instance_id: Option<InstanceId>,
+    pub parent_node_id: Option<NodeId>,
+    pub root_instance_id: Option<InstanceId>,
     pub variables: BTreeMap<String, WorkflowValue>,
     pub active_tokens: BTreeMap<NodeId, u32>,
     pub pending_gateway_joins: BTreeMap<NodeId, PendingGatewayJoin>,
@@ -1484,7 +1691,20 @@ pub struct InstanceState {
     pub active_boundary_subscriptions: BTreeMap<NodeId, ActiveBoundarySubscription>,
     pub active_scopes: BTreeMap<ScopeInstanceId, ActiveExecutionScope>,
     pub scope_invocation_counts: BTreeMap<NodeId, u64>,
+    pub active_child_workflows: BTreeMap<NodeId, ActiveChildWorkflow>,
+    pub node_loop_counts: BTreeMap<NodeId, u32>,
     pub active_cases: BTreeMap<CaseId, ActiveCase>,
+}
+
+impl InstanceState {
+    /// Materializes effective variables for a given execution scope (shadowing root).
+    #[must_use]
+    pub fn resolve_scoped_variables(
+        &self,
+        scope_id: Option<&ScopeInstanceId>,
+    ) -> BTreeMap<String, WorkflowValue> {
+        ScopedVariableView::new(&self.variables, &self.active_scopes, scope_id).flatten()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1501,6 +1721,9 @@ impl Default for InstanceState {
             resource_branch_id: None,
             resource_branch_ancestry: Vec::new(),
             organization_version: 0,
+            parent_instance_id: None,
+            parent_node_id: None,
+            root_instance_id: None,
             variables: BTreeMap::new(),
             active_tokens: BTreeMap::new(),
             pending_gateway_joins: BTreeMap::new(),
@@ -1508,6 +1731,8 @@ impl Default for InstanceState {
             active_boundary_subscriptions: BTreeMap::new(),
             active_scopes: BTreeMap::new(),
             scope_invocation_counts: BTreeMap::new(),
+            active_child_workflows: BTreeMap::new(),
+            node_loop_counts: BTreeMap::new(),
             active_cases: BTreeMap::new(),
         }
     }
@@ -1566,41 +1791,87 @@ pub fn decide(
                 occurred_at_epoch_ms,
             },
             Lifecycle::Initial,
-        ) => {
-            if tenant_id != &definition.tenant_id {
-                return Err(DomainError::TenantMismatch {
-                    expected: definition.tenant_id.clone(),
-                    actual: tenant_id.clone(),
-                });
-            }
-            let Node::Start { next } = definition.node(&definition.start_node)? else {
-                return Err(DomainError::InvalidStartNode(definition.start_node.clone()));
-            };
-            let mut events = vec![DomainEvent::WorkflowStarted {
-                tenant_id: tenant_id.clone(),
-                workflow_type: definition.workflow_type.clone(),
-                workflow_version: definition.workflow_version.clone(),
-                start_node_id: definition.start_node.clone(),
-                initial_variables: context.variables.clone(),
-                resource_branch_id: None,
-                resource_branch_ancestry: Vec::new(),
-                organization_version: 0,
-                occurred_at_epoch_ms: *occurred_at_epoch_ms,
-            }];
-            let mut variables = state_variables_with_context(state, context.variables);
-            let mut routing = RoutingState::from(state);
-            events.extend(activation_events(
-                definition,
-                next,
-                &mut variables,
-                &mut routing,
-                context.configuration,
-                *occurred_at_epoch_ms,
-                None,
-            )?);
-            events
+        ) => start_workflow_decision(
+            definition,
+            state,
+            tenant_id,
+            None,
+            None,
+            None,
+            context,
+            *occurred_at_epoch_ms,
+        )?,
+        (
+            Command::StartChildWorkflow {
+                tenant_id,
+                parent_instance_id,
+                parent_node_id,
+                root_instance_id,
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Initial,
+        ) => start_workflow_decision(
+            definition,
+            state,
+            tenant_id,
+            Some(parent_instance_id.clone()),
+            Some(parent_node_id.clone()),
+            Some(root_instance_id),
+            context,
+            *occurred_at_epoch_ms,
+        )?,
+        (Command::StartWorkflow { .. } | Command::StartChildWorkflow { .. }, _) => {
+            return Err(DomainError::AlreadyStarted);
         }
-        (Command::StartWorkflow { .. }, _) => return Err(DomainError::AlreadyStarted),
+        (
+            Command::SuspendWorkflow {
+                reason,
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Active { .. },
+        ) => vec![DomainEvent::WorkflowSuspended {
+            reason: reason.clone(),
+            occurred_at_epoch_ms: *occurred_at_epoch_ms,
+        }],
+        (
+            Command::ResumeWorkflow {
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Suspended { .. },
+        ) => vec![DomainEvent::WorkflowResumed {
+            occurred_at_epoch_ms: *occurred_at_epoch_ms,
+        }],
+        (Command::ResumeWorkflow { .. }, Lifecycle::Active { .. }) => {
+            return Err(DomainError::WorkflowNotSuspended);
+        }
+        (
+            Command::CancelWorkflow {
+                reason,
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Active { .. } | Lifecycle::Suspended { .. },
+        ) => cancel_workflow_decision(definition, state, reason, *occurred_at_epoch_ms),
+        (
+            Command::SetVariables {
+                scope_instance_id,
+                variables,
+                local,
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Active { .. } | Lifecycle::Suspended { .. },
+        ) => {
+            if let Some(scope_id) = scope_instance_id
+                && !state.active_scopes.contains_key(scope_id)
+            {
+                return Err(DomainError::ScopeInstanceNotActive(scope_id.clone()));
+            }
+            vec![DomainEvent::VariablesUpdated {
+                scope_instance_id: scope_instance_id.clone(),
+                variables: variables.clone(),
+                local: *local,
+                occurred_at_epoch_ms: *occurred_at_epoch_ms,
+            }]
+        }
         (
             Command::CompleteServiceTask {
                 node_id,
@@ -1615,11 +1886,10 @@ pub fn decide(
             .unwrap_or_default()
             > 0 =>
         {
-            let (Node::ServiceTask { next, .. } | Node::CallActivity { next, .. }) =
-                definition.node(node_id)?
-            else {
+            let Node::ServiceTask { next, .. } = definition.node(node_id)? else {
                 return Err(DomainError::NodeIsNotServiceTask(node_id.clone()));
             };
+            let scope_id = definition.active_scope_for_node(state, node_id)?;
             let mut events = vec![DomainEvent::ServiceTaskCompleted {
                 node_id: node_id.clone(),
                 outputs: outputs.clone(),
@@ -1627,16 +1897,35 @@ pub fn decide(
             }];
             let mut variables = state_variables_with_context(state, context.variables);
             let mut routing = RoutingState::from(state);
+            for (name, value) in outputs {
+                write_scoped_variable(
+                    &mut variables,
+                    &mut routing.active_scopes,
+                    scope_id.as_ref(),
+                    name.clone(),
+                    value.clone(),
+                    false,
+                )?;
+            }
             routing.complete_task(node_id)?;
             disarm_boundary_events(node_id, &mut routing, *occurred_at_epoch_ms, &mut events);
-            events.extend(activation_events(
+            let mut agenda = ExecutionAgenda::new();
+            for name in outputs.keys() {
+                agenda.record_changed_variable(name.clone());
+            }
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: next.clone(),
+                scope_id,
+            });
+            events.extend(run_agenda(
                 definition,
-                next,
+                &mut agenda,
                 &mut variables,
                 &mut routing,
                 context.configuration,
+                state.root_instance_id.as_ref(),
+                state.sequence,
                 *occurred_at_epoch_ms,
-                definition.active_scope_for_node(state, node_id)?,
             )?);
             events
         }
@@ -1672,6 +1961,7 @@ pub fn decide(
                     result_variable.clone(),
                 ));
             }
+            let scope_id = definition.active_scope_for_node(state, node_id)?;
             let mut events = vec![DomainEvent::UserTaskCompleted {
                 node_id: node_id.clone(),
                 decision: decision.clone(),
@@ -1681,28 +1971,52 @@ pub fn decide(
                 occurred_at_epoch_ms: *occurred_at_epoch_ms,
             }];
             let mut variables = state_variables_with_context(state, context.variables);
-            variables.insert(
+            let mut routing = RoutingState::from(state);
+            write_scoped_variable(
+                &mut variables,
+                &mut routing.active_scopes,
+                scope_id.as_ref(),
                 result_variable.clone(),
                 WorkflowValue::String(decision.clone()),
-            );
-            variables.extend(outputs.clone());
-            let mut routing = RoutingState::from(state);
+                false,
+            )?;
+            for (name, value) in outputs {
+                write_scoped_variable(
+                    &mut variables,
+                    &mut routing.active_scopes,
+                    scope_id.as_ref(),
+                    name.clone(),
+                    value.clone(),
+                    false,
+                )?;
+            }
             routing.complete_task(node_id)?;
             disarm_boundary_events(node_id, &mut routing, *occurred_at_epoch_ms, &mut events);
-            events.extend(activation_events(
+            let mut agenda = ExecutionAgenda::new();
+            agenda.record_changed_variable(result_variable.clone());
+            for name in outputs.keys() {
+                agenda.record_changed_variable(name.clone());
+            }
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: next.clone(),
+                scope_id,
+            });
+            events.extend(run_agenda(
                 definition,
-                next,
+                &mut agenda,
                 &mut variables,
                 &mut routing,
                 context.configuration,
+                state.root_instance_id.as_ref(),
+                state.sequence,
                 *occurred_at_epoch_ms,
-                definition.active_scope_for_node(state, node_id)?,
             )?);
             events
         }
         (
             Command::CompleteScriptTask {
                 node_id,
+                outputs,
                 occurred_at_epoch_ms,
             },
             Lifecycle::Active { .. },
@@ -1716,25 +2030,65 @@ pub fn decide(
             let Node::ScriptTask { next, .. } = definition.node(node_id)? else {
                 return Err(DomainError::NodeIsNotScriptTask(node_id.clone()));
             };
+            let scope_id = definition.active_scope_for_node(state, node_id)?;
             let mut events = vec![DomainEvent::ScriptTaskCompleted {
                 node_id: node_id.clone(),
+                outputs: outputs.clone(),
                 occurred_at_epoch_ms: *occurred_at_epoch_ms,
             }];
             let mut variables = state_variables_with_context(state, context.variables);
             let mut routing = RoutingState::from(state);
+            for (name, value) in outputs {
+                write_scoped_variable(
+                    &mut variables,
+                    &mut routing.active_scopes,
+                    scope_id.as_ref(),
+                    name.clone(),
+                    value.clone(),
+                    false,
+                )?;
+            }
             routing.complete_task(node_id)?;
             disarm_boundary_events(node_id, &mut routing, *occurred_at_epoch_ms, &mut events);
-            events.extend(activation_events(
+            let mut agenda = ExecutionAgenda::new();
+            for name in outputs.keys() {
+                agenda.record_changed_variable(name.clone());
+            }
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: next.clone(),
+                scope_id,
+            });
+            events.extend(run_agenda(
                 definition,
-                next,
+                &mut agenda,
                 &mut variables,
                 &mut routing,
                 context.configuration,
+                state.root_instance_id.as_ref(),
+                state.sequence,
                 *occurred_at_epoch_ms,
-                definition.active_scope_for_node(state, node_id)?,
             )?);
             events
         }
+        (
+            Command::CompleteCallActivity {
+                node_id,
+                child_instance_id,
+                outputs,
+                error_code,
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Active { .. },
+        ) => complete_call_activity_decision(
+            definition,
+            state,
+            node_id,
+            child_instance_id,
+            outputs,
+            error_code.as_deref(),
+            context,
+            *occurred_at_epoch_ms,
+        )?,
         (
             Command::CompleteServiceTask { node_id, .. }
             | Command::CompleteUserTask { node_id, .. }
@@ -1776,17 +2130,39 @@ pub fn decide(
             | Command::CompleteUserTask { .. }
             | Command::CompleteScriptTask { .. }
             | Command::CompleteMultiInstanceIteration { .. }
-            | Command::TriggerBoundaryEvent { .. },
+            | Command::TriggerBoundaryEvent { .. }
+            | Command::CompleteCallActivity { .. }
+            | Command::SuspendWorkflow { .. }
+            | Command::ResumeWorkflow { .. }
+            | Command::CancelWorkflow { .. }
+            | Command::SetVariables { .. },
             Lifecycle::Initial,
         ) => {
             return Err(DomainError::NotStarted);
+        }
+        (
+            Command::SuspendWorkflow { .. }
+            | Command::CompleteServiceTask { .. }
+            | Command::CompleteUserTask { .. }
+            | Command::CompleteScriptTask { .. }
+            | Command::CompleteMultiInstanceIteration { .. }
+            | Command::TriggerBoundaryEvent { .. }
+            | Command::CompleteCallActivity { .. },
+            Lifecycle::Suspended { .. },
+        ) => {
+            return Err(DomainError::WorkflowSuspended);
         }
         (
             Command::CompleteServiceTask { .. }
             | Command::CompleteUserTask { .. }
             | Command::CompleteScriptTask { .. }
             | Command::CompleteMultiInstanceIteration { .. }
-            | Command::TriggerBoundaryEvent { .. },
+            | Command::TriggerBoundaryEvent { .. }
+            | Command::CompleteCallActivity { .. }
+            | Command::SuspendWorkflow { .. }
+            | Command::ResumeWorkflow { .. }
+            | Command::CancelWorkflow { .. }
+            | Command::SetVariables { .. },
             Lifecycle::Completed,
         ) => {
             return Err(DomainError::AlreadyCompleted);
@@ -1796,7 +2172,27 @@ pub fn decide(
             | Command::CompleteUserTask { .. }
             | Command::CompleteScriptTask { .. }
             | Command::CompleteMultiInstanceIteration { .. }
-            | Command::TriggerBoundaryEvent { .. },
+            | Command::TriggerBoundaryEvent { .. }
+            | Command::CompleteCallActivity { .. }
+            | Command::SuspendWorkflow { .. }
+            | Command::ResumeWorkflow { .. }
+            | Command::CancelWorkflow { .. }
+            | Command::SetVariables { .. },
+            Lifecycle::Cancelled,
+        ) => {
+            return Err(DomainError::AlreadyCancelled);
+        }
+        (
+            Command::CompleteServiceTask { .. }
+            | Command::CompleteUserTask { .. }
+            | Command::CompleteScriptTask { .. }
+            | Command::CompleteMultiInstanceIteration { .. }
+            | Command::TriggerBoundaryEvent { .. }
+            | Command::CompleteCallActivity { .. }
+            | Command::SuspendWorkflow { .. }
+            | Command::ResumeWorkflow { .. }
+            | Command::CancelWorkflow { .. }
+            | Command::SetVariables { .. },
             Lifecycle::TerminatedForCompliance,
         ) => {
             return Err(DomainError::TerminatedForCompliance);
@@ -1814,6 +2210,231 @@ pub fn decide(
             configured_limit: context.configuration.engine.max_events_per_decision,
         });
     }
+    Ok(events)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_workflow_decision(
+    definition: &WorkflowDefinition,
+    state: &InstanceState,
+    tenant_id: &TenantId,
+    parent_instance_id: Option<InstanceId>,
+    parent_node_id: Option<NodeId>,
+    root_instance_id: Option<&InstanceId>,
+    context: DecisionContext<'_>,
+    occurred_at_epoch_ms: u64,
+) -> Result<Vec<DomainEvent>, DomainError> {
+    if tenant_id != &definition.tenant_id {
+        return Err(DomainError::TenantMismatch {
+            expected: definition.tenant_id.clone(),
+            actual: tenant_id.clone(),
+        });
+    }
+    let Node::Start { next } = definition.node(&definition.start_node)? else {
+        return Err(DomainError::InvalidStartNode(definition.start_node.clone()));
+    };
+    let mut events = vec![DomainEvent::WorkflowStarted {
+        tenant_id: tenant_id.clone(),
+        workflow_type: definition.workflow_type.clone(),
+        workflow_version: definition.workflow_version.clone(),
+        start_node_id: definition.start_node.clone(),
+        initial_variables: context.variables.clone(),
+        resource_branch_id: None,
+        resource_branch_ancestry: Vec::new(),
+        organization_version: 0,
+        parent_instance_id,
+        parent_node_id,
+        root_instance_id: root_instance_id.cloned(),
+        occurred_at_epoch_ms,
+    }];
+    let mut variables = state_variables_with_context(state, context.variables);
+    let mut routing = RoutingState::from(state);
+    let mut agenda = ExecutionAgenda::new();
+    agenda.plan(AgendaOperation::ContinueNode {
+        node_id: next.clone(),
+        scope_id: None,
+    });
+    events.extend(run_agenda(
+        definition,
+        &mut agenda,
+        &mut variables,
+        &mut routing,
+        context.configuration,
+        root_instance_id,
+        state.sequence,
+        occurred_at_epoch_ms,
+    )?);
+    Ok(events)
+}
+
+fn cancel_workflow_decision(
+    definition: &WorkflowDefinition,
+    state: &InstanceState,
+    reason: &str,
+    occurred_at_epoch_ms: u64,
+) -> Vec<DomainEvent> {
+    let mut events = Vec::new();
+    // Cancel active user tasks.
+    for node_id in state.active_tokens.keys() {
+        if matches!(definition.nodes.get(node_id), Some(Node::UserTask { .. })) {
+            events.push(DomainEvent::UserTaskCancelled {
+                node_id: node_id.clone(),
+                reason: format!("workflow_cancelled:{reason}"),
+                occurred_at_epoch_ms,
+            });
+        }
+    }
+    // Cancel active child workflows.
+    for (node_id, child) in &state.active_child_workflows {
+        events.push(DomainEvent::ChildWorkflowCancelRequested {
+            node_id: node_id.clone(),
+            child_instance_id: child.child_instance_id.clone(),
+            reason: format!("workflow_cancelled:{reason}"),
+            occurred_at_epoch_ms,
+        });
+    }
+    // Disarm all boundary subscriptions grouped by owner.
+    let mut by_owner = BTreeMap::<NodeId, Vec<NodeId>>::new();
+    for (boundary_id, sub) in &state.active_boundary_subscriptions {
+        by_owner
+            .entry(sub.attached_node_id.clone())
+            .or_default()
+            .push(boundary_id.clone());
+    }
+    for (owner, boundary_event_ids) in by_owner {
+        events.push(DomainEvent::BoundaryEventsDisarmed {
+            attached_node_id: owner,
+            boundary_event_ids,
+            occurred_at_epoch_ms,
+        });
+    }
+    // Cancel scopes deepest-first (longest scope_instance_id first, then lexicographical).
+    let mut scopes: Vec<_> = state.active_scopes.iter().collect();
+    scopes.sort_by(|(a, _), (b, _)| {
+        b.as_str()
+            .len()
+            .cmp(&a.as_str().len())
+            .then_with(|| a.cmp(b))
+    });
+    for (scope_instance_id, scope) in scopes {
+        events.push(DomainEvent::ScopeCancelled {
+            scope_instance_id: scope_instance_id.clone(),
+            scope_node_id: scope.scope_node_id.clone(),
+            reason: reason.to_owned(),
+            occurred_at_epoch_ms,
+        });
+    }
+    events.push(DomainEvent::WorkflowCancelled {
+        reason: reason.to_owned(),
+        occurred_at_epoch_ms,
+    });
+    events
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_call_activity_decision(
+    definition: &WorkflowDefinition,
+    state: &InstanceState,
+    node_id: &NodeId,
+    child_instance_id: &InstanceId,
+    outputs: &BTreeMap<String, WorkflowValue>,
+    error_code: Option<&str>,
+    context: DecisionContext<'_>,
+    occurred_at_epoch_ms: u64,
+) -> Result<Vec<DomainEvent>, DomainError> {
+    let Node::CallActivity {
+        output_mappings,
+        next,
+        ..
+    } = definition.node(node_id)?
+    else {
+        return Err(DomainError::NodeIsNotCallActivity(node_id.clone()));
+    };
+    let active_child = state
+        .active_child_workflows
+        .get(node_id)
+        .ok_or_else(|| DomainError::TaskNotActive(node_id.clone()))?;
+    if &active_child.child_instance_id != child_instance_id {
+        return Err(DomainError::ChildWorkflowMismatch {
+            node: node_id.clone(),
+            expected: active_child.child_instance_id.clone(),
+            actual: child_instance_id.clone(),
+        });
+    }
+    let scope_id = definition.active_scope_for_node(state, node_id)?;
+    let mut variables = state_variables_with_context(state, context.variables);
+    let mut routing = RoutingState::from(state);
+    let mut events = Vec::new();
+    let mut agenda = ExecutionAgenda::new();
+
+    if let Some(code) = error_code {
+        routing.active_child_workflows.remove(node_id);
+        agenda.plan(AgendaOperation::PropagateError {
+            from_scope_id: scope_id,
+            origin_node: node_id.clone(),
+            error_code: code.to_owned(),
+        });
+        events.extend(run_agenda(
+            definition,
+            &mut agenda,
+            &mut variables,
+            &mut routing,
+            context.configuration,
+            state.root_instance_id.as_ref(),
+            state.sequence,
+            occurred_at_epoch_ms,
+        )?);
+        return Ok(events);
+    }
+
+    let mapped_outputs = if output_mappings.is_empty() {
+        outputs.clone()
+    } else {
+        let mut mapped = BTreeMap::new();
+        for mapping in output_mappings {
+            let value = eval_feel(
+                &mapping.source_expr,
+                outputs,
+                context.configuration.engine.max_expression_eval_steps,
+            )?;
+            mapped.insert(mapping.target_variable.clone(), value);
+        }
+        mapped
+    };
+    for (name, value) in &mapped_outputs {
+        write_scoped_variable(
+            &mut variables,
+            &mut routing.active_scopes,
+            scope_id.as_ref(),
+            name.clone(),
+            value.clone(),
+            false,
+        )?;
+        agenda.record_changed_variable(name.clone());
+    }
+    routing.active_child_workflows.remove(node_id);
+    routing.complete_task(node_id)?;
+    events.push(DomainEvent::ChildWorkflowCompleted {
+        node_id: node_id.clone(),
+        child_instance_id: child_instance_id.clone(),
+        outputs: mapped_outputs,
+        occurred_at_epoch_ms,
+    });
+    disarm_boundary_events(node_id, &mut routing, occurred_at_epoch_ms, &mut events);
+    agenda.plan(AgendaOperation::ContinueNode {
+        node_id: next.clone(),
+        scope_id,
+    });
+    events.extend(run_agenda(
+        definition,
+        &mut agenda,
+        &mut variables,
+        &mut routing,
+        context.configuration,
+        state.root_instance_id.as_ref(),
+        state.sequence,
+        occurred_at_epoch_ms,
+    )?);
     Ok(events)
 }
 
@@ -2028,7 +2649,14 @@ fn complete_multi_instance_iteration(
         .and_then(|metadata| metadata.multi_instance.as_ref())
         .ok_or_else(|| DomainError::MultiInstanceNotActive(node_id.clone()))?;
     let completion_condition_satisfied = !progress.completed
-        && evaluate_multi_instance_completion(node_id, spec, &routing, state, context.variables)?;
+        && evaluate_multi_instance_completion(
+            node_id,
+            spec,
+            &routing,
+            state,
+            context.variables,
+            context.configuration.engine.max_expression_eval_steps,
+        )?;
     if progress.completed || completion_condition_satisfied {
         let cancelled_iterations = if completion_condition_satisfied {
             routing
@@ -2048,14 +2676,20 @@ fn complete_multi_instance_iteration(
         });
         disarm_boundary_events(node_id, &mut routing, occurred_at_epoch_ms, &mut events);
         let mut variables = state_variables_with_context(state, context.variables);
-        events.extend(activation_events(
+        let mut agenda = ExecutionAgenda::new();
+        agenda.plan(AgendaOperation::ContinueNode {
+            node_id: next.clone(),
+            scope_id: definition.active_scope_for_node(state, node_id)?,
+        });
+        events.extend(run_agenda(
             definition,
-            next,
+            &mut agenda,
             &mut variables,
             &mut routing,
             context.configuration,
+            state.root_instance_id.as_ref(),
+            state.sequence,
             occurred_at_epoch_ms,
-            definition.active_scope_for_node(state, node_id)?,
         )?);
     } else {
         let active = routing
@@ -2083,10 +2717,11 @@ fn evaluate_multi_instance_completion(
     routing: &RoutingState,
     state: &InstanceState,
     context_variables: &BTreeMap<String, WorkflowValue>,
+    max_expr_steps: u32,
 ) -> Result<bool, DomainError> {
-    let Some(condition) = spec.completion_condition.as_ref() else {
+    if spec.completion_condition.is_none() && spec.completion_feel_expression.is_none() {
         return Ok(false);
-    };
+    }
     let active = routing
         .active_multi_instances
         .get(node_id)
@@ -2111,9 +2746,16 @@ fn evaluate_multi_instance_completion(
         ),
     );
     variables.insert("nrOfTerminatedInstances".into(), WorkflowValue::Integer(0));
-    condition.evaluate(&variables)
+    if let Some(feel) = spec.completion_feel_expression.as_ref() {
+        eval_feel_bool(feel, &variables, max_expr_steps)
+    } else if let Some(condition) = spec.completion_condition.as_ref() {
+        condition.evaluate(&variables)
+    } else {
+        Ok(false)
+    }
 }
 
+#[allow(clippy::too_many_lines)]
 fn trigger_boundary_event(
     definition: &WorkflowDefinition,
     state: &InstanceState,
@@ -2142,15 +2784,11 @@ fn trigger_boundary_event(
     let multi_instance = state.active_multi_instances.get(owner);
     let active_scope = state
         .active_scopes
-        .values()
-        .find(|scope| &scope.scope_node_id == owner);
+        .iter()
+        .find(|(_, scope)| &scope.scope_node_id == owner)
+        .map(|(id, scope)| (id.clone(), scope.parent_scope_instance_id.clone()));
     if normal_tokens == 0 && multi_instance.is_none() && active_scope.is_none() {
         return Err(DomainError::BoundaryOwnerNotActive(owner.clone()));
-    }
-    if boundary.cancel_activity && active_scope.is_some() {
-        return Err(DomainError::InterruptingScopeBoundaryUnsupported(
-            owner.clone(),
-        ));
     }
 
     let cancelled_iterations = if boundary.cancel_activity {
@@ -2170,26 +2808,63 @@ fn trigger_boundary_event(
         cancelled_task_tokens,
         occurred_at_epoch_ms,
     }];
-    if boundary.cancel_activity && matches!(definition.node(owner)?, Node::UserTask { .. }) {
-        events.push(DomainEvent::UserTaskCancelled {
-            node_id: owner.clone(),
-            reason: format!("boundary:{}", boundary.id),
-            occurred_at_epoch_ms,
+    let mut routing = RoutingState::from(state);
+    let mut agenda = ExecutionAgenda::new();
+
+    if boundary.cancel_activity {
+        if let Some((scope_instance_id, parent_scope_id)) = active_scope {
+            agenda.plan(AgendaOperation::DestroyScope {
+                scope_instance_id,
+                reason: format!("boundary:{}", boundary.id),
+            });
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: boundary.target.clone(),
+                scope_id: parent_scope_id,
+            });
+        } else {
+            if matches!(definition.node(owner)?, Node::UserTask { .. }) {
+                events.push(DomainEvent::UserTaskCancelled {
+                    node_id: owner.clone(),
+                    reason: format!("boundary:{}", boundary.id),
+                    occurred_at_epoch_ms,
+                });
+            }
+            if let Some(child) = routing.active_child_workflows.remove(owner) {
+                events.push(DomainEvent::ChildWorkflowCancelRequested {
+                    node_id: owner.clone(),
+                    child_instance_id: child.child_instance_id,
+                    reason: format!("boundary:{}", boundary.id),
+                    occurred_at_epoch_ms,
+                });
+            }
+            routing.cancel_activity(owner, cancelled_task_tokens)?;
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: boundary.target.clone(),
+                scope_id: definition.active_scope_for_node(state, owner)?,
+            });
+        }
+    } else {
+        let target_scope = if let Some((_, parent_scope_id)) = active_scope {
+            parent_scope_id
+        } else {
+            definition.active_scope_for_node(state, owner)?
+        };
+        agenda.plan(AgendaOperation::ContinueNode {
+            node_id: boundary.target.clone(),
+            scope_id: target_scope,
         });
     }
-    let mut routing = RoutingState::from(state);
-    if boundary.cancel_activity {
-        routing.cancel_activity(owner, cancelled_task_tokens)?;
-    }
+
     let mut variables = state_variables_with_context(state, context.variables);
-    events.extend(activation_events(
+    events.extend(run_agenda(
         definition,
-        &boundary.target,
+        &mut agenda,
         &mut variables,
         &mut routing,
         context.configuration,
+        state.root_instance_id.as_ref(),
+        state.sequence,
         occurred_at_epoch_ms,
-        definition.active_scope_for_node(state, owner)?,
     )?);
     Ok(events)
 }
@@ -2391,361 +3066,831 @@ fn disarm_boundary_events(
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn activation_events(
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn run_agenda(
     definition: &WorkflowDefinition,
-    node_id: &NodeId,
+    agenda: &mut ExecutionAgenda,
     variables: &mut BTreeMap<String, WorkflowValue>,
     routing: &mut RoutingState,
     configuration: &ResolvedConfigSnapshot,
+    root_instance_id: Option<&InstanceId>,
+    base_sequence: u64,
     occurred_at_epoch_ms: u64,
-    initial_scope_instance_id: Option<ScopeInstanceId>,
 ) -> Result<Vec<DomainEvent>, DomainError> {
-    let mut pending = vec![(node_id.clone(), initial_scope_instance_id)];
     let mut events = Vec::new();
-    let max_steps = definition.nodes.len().saturating_mul(4).max(1);
+    let max_steps = definition
+        .nodes
+        .len()
+        .saturating_mul(4)
+        .max(16)
+        .saturating_add(configuration.engine.max_loop_iterations as usize);
     let mut steps = 0_usize;
-    while let Some((current, current_scope_instance_id)) = pending.pop() {
-        steps = steps.saturating_add(1);
-        if steps > max_steps {
-            return Err(DomainError::AutomaticTransitionLimitExceeded(
-                node_id.clone(),
-            ));
-        }
-        match definition.node(&current)? {
-            Node::ServiceTask { task_type, next } => {
-                if let Some(spec) = definition
-                    .node_execution_metadata(&current)
-                    .and_then(|metadata| metadata.multi_instance.as_ref())
-                {
-                    let completed = start_multi_instance(
-                        &current,
-                        task_type,
-                        spec,
-                        variables,
-                        routing,
-                        configuration,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                    if completed {
-                        pending.push((next.clone(), current_scope_instance_id.clone()));
-                    } else {
-                        arm_boundary_events(
-                            definition,
-                            &current,
-                            routing,
-                            occurred_at_epoch_ms,
-                            &mut events,
-                        )?;
-                    }
-                } else {
-                    routing.activate_task(&current)?;
-                    events.push(DomainEvent::ServiceTaskActivated {
-                        node_id: current.clone(),
-                        task_type: task_type.clone(),
-                        occurred_at_epoch_ms,
-                    });
-                    arm_boundary_events(
-                        definition,
-                        &current,
-                        routing,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                }
-            }
-            Node::UserTask {
-                task_type,
-                assignment_policy_ref,
-                form_key,
-                result_variable: _,
-                next,
-            } => {
-                if let Some(spec) = definition
-                    .node_execution_metadata(&current)
-                    .and_then(|metadata| metadata.multi_instance.as_ref())
-                {
-                    let completed = start_multi_instance(
-                        &current,
-                        task_type,
-                        spec,
-                        variables,
-                        routing,
-                        configuration,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                    if completed {
-                        pending.push((next.clone(), current_scope_instance_id.clone()));
-                    } else {
-                        arm_boundary_events(
-                            definition,
-                            &current,
-                            routing,
-                            occurred_at_epoch_ms,
-                            &mut events,
-                        )?;
-                    }
-                } else {
-                    routing.activate_task(&current)?;
-                    events.push(DomainEvent::UserTaskActivated {
-                        node_id: current.clone(),
-                        task_type: task_type.clone(),
-                        assignment_policy_ref: assignment_policy_ref.clone(),
-                        form_key: form_key.clone(),
-                        occurred_at_epoch_ms,
-                    });
-                    arm_boundary_events(
-                        definition,
-                        &current,
-                        routing,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                }
-            }
-            Node::ScriptTask {
-                task_type,
-                implementation_ref,
-                implementation_version,
-                next,
-            } => {
-                if let Some(spec) = definition
-                    .node_execution_metadata(&current)
-                    .and_then(|metadata| metadata.multi_instance.as_ref())
-                {
-                    let completed = start_multi_instance(
-                        &current,
-                        task_type,
-                        spec,
-                        variables,
-                        routing,
-                        configuration,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                    if completed {
-                        pending.push((next.clone(), current_scope_instance_id.clone()));
-                    } else {
-                        arm_boundary_events(
-                            definition,
-                            &current,
-                            routing,
-                            occurred_at_epoch_ms,
-                            &mut events,
-                        )?;
-                    }
-                } else {
-                    routing.activate_task(&current)?;
-                    events.push(DomainEvent::ScriptTaskActivated {
-                        node_id: current.clone(),
-                        task_type: task_type.clone(),
-                        implementation_ref: implementation_ref.clone(),
-                        implementation_version: implementation_version.clone(),
-                        occurred_at_epoch_ms,
-                    });
-                    arm_boundary_events(
-                        definition,
-                        &current,
-                        routing,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                }
-            }
-            Node::CallActivity {
-                called_workflow,
-                called_version,
-                next,
-            } => {
-                let task_type = TaskType::new(match called_version {
-                    Some(version) => format!("call:{called_workflow}@{version}"),
-                    None => format!("call:{called_workflow}"),
-                })
-                .expect("validated call activity produces a non-empty task type");
-                if let Some(spec) = definition
-                    .node_execution_metadata(&current)
-                    .and_then(|metadata| metadata.multi_instance.as_ref())
-                {
-                    let completed = start_multi_instance(
-                        &current,
-                        &task_type,
-                        spec,
-                        variables,
-                        routing,
-                        configuration,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                    if completed {
-                        pending.push((next.clone(), current_scope_instance_id.clone()));
-                    } else {
-                        arm_boundary_events(
-                            definition,
-                            &current,
-                            routing,
-                            occurred_at_epoch_ms,
-                            &mut events,
-                        )?;
-                    }
-                } else {
-                    routing.activate_task(&current)?;
-                    events.push(DomainEvent::ServiceTaskActivated {
-                        node_id: current.clone(),
-                        task_type,
-                        occurred_at_epoch_ms,
-                    });
-                    arm_boundary_events(
-                        definition,
-                        &current,
-                        routing,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    )?;
-                }
-            }
-            Node::DecisionTask {
-                decision_table_id,
-                next,
-            } => {
-                let outputs = evaluate_decision_table(
-                    definition
-                        .decision_tables
-                        .get(decision_table_id)
-                        .ok_or_else(|| {
-                            DomainError::MissingDecisionTable(decision_table_id.clone())
-                        })?,
-                    variables,
-                )?;
-                variables.extend(outputs.clone());
-                events.push(DomainEvent::DecisionTaskEvaluated {
-                    node_id: current,
-                    decision_table_id: decision_table_id.clone(),
-                    outputs,
-                    occurred_at_epoch_ms,
-                });
-                pending.push((next.clone(), current_scope_instance_id.clone()));
-            }
-            Node::End => {
-                if let Some(owner_scope_id) = definition.owner_scope_id(&current) {
-                    let scope_instance_id = current_scope_instance_id
-                        .ok_or_else(|| DomainError::ScopeContextMissing(current.clone()))?;
-                    let completed_scope =
-                        routing.complete_scope(&scope_instance_id, owner_scope_id)?;
-                    events.push(DomainEvent::ScopeCompleted {
-                        scope_instance_id,
-                        scope_node_id: owner_scope_id.clone(),
-                        end_node_id: current,
-                        occurred_at_epoch_ms,
-                    });
-                    disarm_boundary_events(
-                        owner_scope_id,
-                        routing,
-                        occurred_at_epoch_ms,
-                        &mut events,
-                    );
-                    pending.push((
-                        definition.sub_process_exit(owner_scope_id)?.clone(),
-                        completed_scope.parent_scope_instance_id,
-                    ));
-                } else if routing.has_outstanding_work() {
-                    events.push(DomainEvent::WorkflowBranchCompleted {
-                        end_node_id: current,
-                        occurred_at_epoch_ms,
-                    });
-                } else {
-                    events.push(DomainEvent::WorkflowCompleted {
-                        occurred_at_epoch_ms,
-                    });
-                }
-            }
-            Node::Start { next } => {
-                if definition.owner_scope_id(&current).is_none()
-                    || current_scope_instance_id.is_none()
-                {
-                    return Err(DomainError::TransitionToStartNode(current));
-                }
-                pending.push((next.clone(), current_scope_instance_id));
-            }
-            Node::ExclusiveGateway { transitions, .. } => {
-                pending.push((
-                    select_transition(&current, transitions, variables)?.clone(),
-                    current_scope_instance_id,
+    let max_expr_steps = configuration.engine.max_expression_eval_steps;
+
+    loop {
+        while let Some(operation) = agenda.pop_next() {
+            steps = steps.saturating_add(1);
+            if steps > max_steps {
+                return Err(DomainError::AutomaticTransitionLimitExceeded(
+                    definition.start_node.clone(),
                 ));
             }
-            Node::ParallelSplit { targets, join } => {
-                routing.open_join(join, targets.len())?;
-                events.push(DomainEvent::GatewaySplitActivated {
-                    gateway_id: current,
-                    join_gateway_id: join.clone(),
-                    selected_targets: targets.clone(),
-                    occurred_at_epoch_ms,
-                });
-                pending.extend(
-                    targets
-                        .iter()
-                        .rev()
-                        .cloned()
-                        .map(|target| (target, current_scope_instance_id.clone())),
-                );
-            }
-            Node::InclusiveSplit {
-                transitions, join, ..
-            } => {
-                let selected = select_transitions(&current, transitions, variables)?;
-                routing.open_join(join, selected.len())?;
-                events.push(DomainEvent::GatewaySplitActivated {
-                    gateway_id: current,
-                    join_gateway_id: join.clone(),
-                    selected_targets: selected.clone(),
-                    occurred_at_epoch_ms,
-                });
-                pending.extend(
-                    selected
-                        .into_iter()
-                        .rev()
-                        .map(|target| (target, current_scope_instance_id.clone())),
-                );
-            }
-            Node::ParallelJoin { next, .. } | Node::InclusiveJoin { next, .. } => {
-                let complete = routing.arrive(&current)?;
-                events.push(DomainEvent::GatewayTokenArrived {
-                    gateway_id: current.clone(),
-                    occurred_at_epoch_ms,
-                });
-                if complete {
-                    routing.close_join(&current);
-                    events.push(DomainEvent::GatewayJoined {
-                        gateway_id: current,
+            match operation {
+                AgendaOperation::ContinueNode {
+                    node_id: current,
+                    scope_id: current_scope_instance_id,
+                } => {
+                    let visits = routing.record_node_visit(&current);
+                    if visits > configuration.engine.max_loop_iterations {
+                        return Err(DomainError::LoopIterationLimitExceeded {
+                            node: current,
+                            configured_limit: configuration.engine.max_loop_iterations,
+                        });
+                    }
+                    let scoped_vars = ScopedVariableView::new(
+                        variables,
+                        &routing.active_scopes,
+                        current_scope_instance_id.as_ref(),
+                    )
+                    .flatten();
+                    match definition.node(&current)? {
+                        Node::ServiceTask { task_type, next } => {
+                            if let Some(spec) = definition
+                                .node_execution_metadata(&current)
+                                .and_then(|metadata| metadata.multi_instance.as_ref())
+                            {
+                                let completed = start_multi_instance(
+                                    &current,
+                                    task_type,
+                                    spec,
+                                    &scoped_vars,
+                                    routing,
+                                    configuration,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                                if completed {
+                                    agenda.plan(AgendaOperation::ContinueNode {
+                                        node_id: next.clone(),
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                } else {
+                                    arm_boundary_events(
+                                        definition,
+                                        &current,
+                                        routing,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                }
+                            } else {
+                                routing.activate_task(&current)?;
+                                events.push(DomainEvent::ServiceTaskActivated {
+                                    node_id: current.clone(),
+                                    task_type: task_type.clone(),
+                                    occurred_at_epoch_ms,
+                                });
+                                arm_boundary_events(
+                                    definition,
+                                    &current,
+                                    routing,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                            }
+                        }
+                        Node::UserTask {
+                            task_type,
+                            assignment_policy_ref,
+                            form_key,
+                            result_variable: _,
+                            next,
+                        } => {
+                            if let Some(spec) = definition
+                                .node_execution_metadata(&current)
+                                .and_then(|metadata| metadata.multi_instance.as_ref())
+                            {
+                                let completed = start_multi_instance(
+                                    &current,
+                                    task_type,
+                                    spec,
+                                    &scoped_vars,
+                                    routing,
+                                    configuration,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                                if completed {
+                                    agenda.plan(AgendaOperation::ContinueNode {
+                                        node_id: next.clone(),
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                } else {
+                                    arm_boundary_events(
+                                        definition,
+                                        &current,
+                                        routing,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                }
+                            } else {
+                                routing.activate_task(&current)?;
+                                events.push(DomainEvent::UserTaskActivated {
+                                    node_id: current.clone(),
+                                    task_type: task_type.clone(),
+                                    assignment_policy_ref: assignment_policy_ref.clone(),
+                                    form_key: form_key.clone(),
+                                    occurred_at_epoch_ms,
+                                });
+                                arm_boundary_events(
+                                    definition,
+                                    &current,
+                                    routing,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                            }
+                        }
+                        Node::ScriptTask {
+                            task_type,
+                            implementation_ref,
+                            implementation_version,
+                            next,
+                        } => {
+                            if let Some(spec) = definition
+                                .node_execution_metadata(&current)
+                                .and_then(|metadata| metadata.multi_instance.as_ref())
+                            {
+                                let completed = start_multi_instance(
+                                    &current,
+                                    task_type,
+                                    spec,
+                                    &scoped_vars,
+                                    routing,
+                                    configuration,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                                if completed {
+                                    agenda.plan(AgendaOperation::ContinueNode {
+                                        node_id: next.clone(),
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                } else {
+                                    arm_boundary_events(
+                                        definition,
+                                        &current,
+                                        routing,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                }
+                            } else {
+                                routing.activate_task(&current)?;
+                                events.push(DomainEvent::ScriptTaskActivated {
+                                    node_id: current.clone(),
+                                    task_type: task_type.clone(),
+                                    implementation_ref: implementation_ref.clone(),
+                                    implementation_version: implementation_version.clone(),
+                                    occurred_at_epoch_ms,
+                                });
+                                arm_boundary_events(
+                                    definition,
+                                    &current,
+                                    routing,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                            }
+                        }
+                        Node::CallActivity {
+                            called_workflow,
+                            called_version,
+                            input_mappings,
+                            next,
+                            ..
+                        } => {
+                            let task_type = TaskType::new(match called_version {
+                                Some(version) => format!("call:{called_workflow}@{version}"),
+                                None => format!("call:{called_workflow}"),
+                            })
+                            .expect("validated call activity produces a non-empty task type");
+                            if let Some(spec) = definition
+                                .node_execution_metadata(&current)
+                                .and_then(|metadata| metadata.multi_instance.as_ref())
+                            {
+                                let completed = start_multi_instance(
+                                    &current,
+                                    &task_type,
+                                    spec,
+                                    &scoped_vars,
+                                    routing,
+                                    configuration,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                                if completed {
+                                    agenda.plan(AgendaOperation::ContinueNode {
+                                        node_id: next.clone(),
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                } else {
+                                    arm_boundary_events(
+                                        definition,
+                                        &current,
+                                        routing,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                }
+                            } else {
+                                let input_variables = if input_mappings.is_empty() {
+                                    scoped_vars.clone()
+                                } else {
+                                    let mut mapped = BTreeMap::new();
+                                    for mapping in input_mappings {
+                                        let val = eval_feel(
+                                            &mapping.source_expr,
+                                            &scoped_vars,
+                                            max_expr_steps,
+                                        )?;
+                                        mapped.insert(mapping.target_variable.clone(), val);
+                                    }
+                                    mapped
+                                };
+                                let child_seq = base_sequence
+                                    .saturating_add(events.len() as u64)
+                                    .saturating_add(1);
+                                let child_instance_id = InstanceId::new(format!(
+                                    "call-{current}-seq-{child_seq}"
+                                ))
+                                .map_err(|_| {
+                                    DomainError::InvalidScopeInstanceIdentity(current.clone())
+                                })?;
+                                routing.activate_task(&current)?;
+                                routing.active_child_workflows.insert(
+                                    current.clone(),
+                                    ActiveChildWorkflow {
+                                        child_instance_id: child_instance_id.clone(),
+                                        called_workflow: called_workflow.clone(),
+                                        called_version: called_version.clone(),
+                                    },
+                                );
+                                events.push(DomainEvent::ChildWorkflowRequested {
+                                    node_id: current.clone(),
+                                    called_workflow: called_workflow.clone(),
+                                    called_version: called_version.clone(),
+                                    child_instance_id,
+                                    root_instance_id: root_instance_id.cloned(),
+                                    input_variables,
+                                    occurred_at_epoch_ms,
+                                });
+                                arm_boundary_events(
+                                    definition,
+                                    &current,
+                                    routing,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                )?;
+                            }
+                        }
+                        Node::DecisionTask {
+                            decision_table_id,
+                            next,
+                        } => {
+                            let outputs = evaluate_decision_table(
+                                definition
+                                    .decision_tables
+                                    .get(decision_table_id)
+                                    .ok_or_else(|| {
+                                        DomainError::MissingDecisionTable(
+                                            decision_table_id.clone(),
+                                        )
+                                    })?,
+                                &scoped_vars,
+                            )?;
+                            for (name, value) in &outputs {
+                                write_scoped_variable(
+                                    variables,
+                                    &mut routing.active_scopes,
+                                    current_scope_instance_id.as_ref(),
+                                    name.clone(),
+                                    value.clone(),
+                                    false,
+                                )?;
+                                agenda.record_changed_variable(name.clone());
+                            }
+                            events.push(DomainEvent::DecisionTaskEvaluated {
+                                node_id: current,
+                                decision_table_id: decision_table_id.clone(),
+                                outputs,
+                                occurred_at_epoch_ms,
+                            });
+                            agenda.plan(AgendaOperation::ContinueNode {
+                                node_id: next.clone(),
+                                scope_id: current_scope_instance_id,
+                            });
+                        }
+                        Node::End => {
+                            agenda.plan_front(AgendaOperation::EndExecution {
+                                node_id: current,
+                                scope_id: current_scope_instance_id,
+                            });
+                        }
+                        Node::Start { next } => {
+                            if definition.owner_scope_id(&current).is_none()
+                                || current_scope_instance_id.is_none()
+                            {
+                                return Err(DomainError::TransitionToStartNode(current));
+                            }
+                            agenda.plan(AgendaOperation::ContinueNode {
+                                node_id: next.clone(),
+                                scope_id: current_scope_instance_id,
+                            });
+                        }
+                        Node::ExclusiveGateway { transitions, .. } => {
+                            let target = select_transition(
+                                &current,
+                                transitions,
+                                &scoped_vars,
+                                max_expr_steps,
+                            )?
+                            .clone();
+                            agenda.plan(AgendaOperation::ContinueNode {
+                                node_id: target,
+                                scope_id: current_scope_instance_id,
+                            });
+                        }
+                        Node::ParallelSplit { targets, join } => {
+                            routing.open_join(join, targets.len())?;
+                            events.push(DomainEvent::GatewaySplitActivated {
+                                gateway_id: current,
+                                join_gateway_id: Some(join.clone()),
+                                selected_targets: targets.clone(),
+                                occurred_at_epoch_ms,
+                            });
+                            for target in targets {
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: target.clone(),
+                                    scope_id: current_scope_instance_id.clone(),
+                                });
+                            }
+                        }
+                        Node::InclusiveSplit {
+                            transitions, join, ..
+                        } => {
+                            let selected = select_transitions(
+                                &current,
+                                transitions,
+                                &scoped_vars,
+                                max_expr_steps,
+                            )?;
+                            if let Some(join_id) = join {
+                                routing.open_join(join_id, selected.len())?;
+                            }
+                            events.push(DomainEvent::GatewaySplitActivated {
+                                gateway_id: current,
+                                join_gateway_id: join.clone(),
+                                selected_targets: selected.clone(),
+                                occurred_at_epoch_ms,
+                            });
+                            for target in selected {
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: target,
+                                    scope_id: current_scope_instance_id.clone(),
+                                });
+                            }
+                        }
+                        Node::ParallelJoin { next, .. } => {
+                            let complete = routing.arrive(&current)?;
+                            events.push(DomainEvent::GatewayTokenArrived {
+                                gateway_id: current.clone(),
+                                occurred_at_epoch_ms,
+                            });
+                            if complete {
+                                routing.close_join(&current);
+                                events.push(DomainEvent::GatewayJoined {
+                                    gateway_id: current,
+                                    occurred_at_epoch_ms,
+                                });
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: next.clone(),
+                                    scope_id: current_scope_instance_id,
+                                });
+                            }
+                        }
+                        Node::InclusiveJoin { split, next } => {
+                            if split.is_some() {
+                                let complete = routing.arrive(&current)?;
+                                events.push(DomainEvent::GatewayTokenArrived {
+                                    gateway_id: current.clone(),
+                                    occurred_at_epoch_ms,
+                                });
+                                if complete {
+                                    routing.close_join(&current);
+                                    events.push(DomainEvent::GatewayJoined {
+                                        gateway_id: current,
+                                        occurred_at_epoch_ms,
+                                    });
+                                    agenda.plan(AgendaOperation::ContinueNode {
+                                        node_id: next.clone(),
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                }
+                            } else {
+                                routing.arrive_unstructured(&current)?;
+                                events.push(DomainEvent::GatewayTokenArrived {
+                                    gateway_id: current,
+                                    occurred_at_epoch_ms,
+                                });
+                            }
+                        }
+                        Node::SubProcess { start, .. } => {
+                            let (scope_instance_id, invocation) = routing.enter_scope(
+                                &current,
+                                start,
+                                current_scope_instance_id.clone(),
+                            )?;
+                            events.push(DomainEvent::ScopeEntered {
+                                scope_instance_id: scope_instance_id.clone(),
+                                scope_node_id: current.clone(),
+                                start_node_id: start.clone(),
+                                parent_scope_instance_id: current_scope_instance_id,
+                                invocation,
+                                occurred_at_epoch_ms,
+                            });
+                            arm_boundary_events(
+                                definition,
+                                &current,
+                                routing,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            )?;
+                            agenda.plan(AgendaOperation::ContinueNode {
+                                node_id: start.clone(),
+                                scope_id: Some(scope_instance_id),
+                            });
+                        }
+                    }
+                }
+                AgendaOperation::TakeOutgoingFlows { node_id, scope_id } => {
+                    for target in definition.node(&node_id)?.targets_vec() {
+                        agenda.plan(AgendaOperation::ContinueNode {
+                            node_id: target,
+                            scope_id: scope_id.clone(),
+                        });
+                    }
+                }
+                AgendaOperation::EndExecution { node_id, scope_id } => {
+                    if let Some(owner_scope_id) = definition.owner_scope_id(&node_id) {
+                        let scope_instance_id = scope_id
+                            .ok_or_else(|| DomainError::ScopeContextMissing(node_id.clone()))?;
+                        let completed_scope =
+                            routing.complete_scope(&scope_instance_id, owner_scope_id)?;
+                        events.push(DomainEvent::ScopeCompleted {
+                            scope_instance_id,
+                            scope_node_id: owner_scope_id.clone(),
+                            end_node_id: node_id,
+                            occurred_at_epoch_ms,
+                        });
+                        disarm_boundary_events(
+                            owner_scope_id,
+                            routing,
+                            occurred_at_epoch_ms,
+                            &mut events,
+                        );
+                        agenda.plan(AgendaOperation::ContinueNode {
+                            node_id: definition.sub_process_exit(owner_scope_id)?.clone(),
+                            scope_id: completed_scope.parent_scope_instance_id,
+                        });
+                    } else if routing.has_outstanding_work() || !agenda.is_empty() {
+                        events.push(DomainEvent::WorkflowBranchCompleted {
+                            end_node_id: node_id,
+                            occurred_at_epoch_ms,
+                        });
+                    } else {
+                        events.push(DomainEvent::WorkflowCompleted {
+                            occurred_at_epoch_ms,
+                        });
+                    }
+                }
+                AgendaOperation::DestroyScope {
+                    scope_instance_id,
+                    reason,
+                } => {
+                    destroy_scope_recursive(
+                        definition,
+                        routing,
+                        &scope_instance_id,
+                        &reason,
                         occurred_at_epoch_ms,
-                    });
-                    pending.push((next.clone(), current_scope_instance_id));
+                        &mut events,
+                    )?;
+                }
+                AgendaOperation::PropagateError {
+                    from_scope_id,
+                    origin_node,
+                    error_code,
+                } => {
+                    propagate_bpmn_error(
+                        definition,
+                        routing,
+                        agenda,
+                        from_scope_id.as_ref(),
+                        &origin_node,
+                        &error_code,
+                        occurred_at_epoch_ms,
+                        &mut events,
+                    )?;
+                }
+                AgendaOperation::EvaluateInactiveJoins => {
+                    evaluate_inactive_joins(
+                        definition,
+                        routing,
+                        agenda,
+                        occurred_at_epoch_ms,
+                        &mut events,
+                    )?;
+                }
+                AgendaOperation::EvaluateVariableListeners { .. } => {
+                    // Extension point for Phase 2 variable-listener event definitions.
                 }
             }
-            Node::SubProcess { start, .. } => {
-                let (scope_instance_id, invocation) =
-                    routing.enter_scope(&current, start, current_scope_instance_id.clone())?;
-                events.push(DomainEvent::ScopeEntered {
-                    scope_instance_id: scope_instance_id.clone(),
-                    scope_node_id: current.clone(),
-                    start_node_id: start.clone(),
-                    parent_scope_instance_id: current_scope_instance_id,
-                    invocation,
-                    occurred_at_epoch_ms,
-                });
-                arm_boundary_events(
-                    definition,
-                    &current,
-                    routing,
-                    occurred_at_epoch_ms,
-                    &mut events,
-                )?;
-                pending.push((start.clone(), Some(scope_instance_id)));
+        }
+
+        // Deferred Phase 1: check unstructured Inclusive Joins once main agenda settles.
+        if routing.has_unstructured_pending_joins() {
+            let before = events.len();
+            evaluate_inactive_joins(
+                definition,
+                routing,
+                agenda,
+                occurred_at_epoch_ms,
+                &mut events,
+            )?;
+            if !agenda.is_empty() || events.len() != before {
+                continue;
+            }
+        }
+
+        // Deferred Phase 2: notify variable listeners if any variables changed.
+        let changed = agenda.take_changed_variables();
+        if !changed.is_empty() {
+            agenda.plan(AgendaOperation::EvaluateVariableListeners {
+                changed_variables: changed,
+            });
+            continue;
+        }
+
+        break;
+    }
+
+    Ok(events)
+}
+
+#[allow(clippy::too_many_lines)]
+fn destroy_scope_recursive(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    root_scope_instance_id: &ScopeInstanceId,
+    reason: &str,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    if !routing.active_scopes.contains_key(root_scope_instance_id) {
+        return Err(DomainError::ScopeInstanceNotActive(
+            root_scope_instance_id.clone(),
+        ));
+    }
+    // Collect target scope and all active descendant scopes.
+    let mut to_destroy = vec![root_scope_instance_id.clone()];
+    let mut idx = 0_usize;
+    while idx < to_destroy.len() {
+        let parent_id = to_destroy[idx].clone();
+        idx += 1;
+        for (candidate_id, scope) in &routing.active_scopes {
+            if scope.parent_scope_instance_id.as_ref() == Some(&parent_id)
+                && !to_destroy.contains(candidate_id)
+            {
+                to_destroy.push(candidate_id.clone());
             }
         }
     }
-    Ok(events)
+    // Destroy deepest scopes first.
+    to_destroy.reverse();
+
+    let destroyed_scope_nodes: BTreeSet<NodeId> = to_destroy
+        .iter()
+        .filter_map(|id| routing.active_scopes.get(id).map(|s| s.scope_node_id.clone()))
+        .collect();
+
+    // Identify all nodes owned by any destroyed scope.
+    let owned_nodes: BTreeSet<NodeId> = definition
+        .nodes
+        .keys()
+        .filter(|node_id| {
+            definition
+                .owner_scope_id(node_id)
+                .is_some_and(|owner| destroyed_scope_nodes.contains(owner))
+        })
+        .cloned()
+        .collect();
+
+    // Cancel tokens, user tasks, multi-instances, child workflows, joins, and boundaries inside destroyed scopes.
+    for node_id in &owned_nodes {
+        let had_token = routing.active_tokens.remove(node_id).unwrap_or_default() > 0;
+        let had_mi = routing.active_multi_instances.remove(node_id).is_some();
+        if (had_token || had_mi)
+            && matches!(definition.nodes.get(node_id), Some(Node::UserTask { .. }))
+        {
+            events.push(DomainEvent::UserTaskCancelled {
+                node_id: node_id.clone(),
+                reason: reason.to_owned(),
+                occurred_at_epoch_ms,
+            });
+        }
+        if let Some(child) = routing.active_child_workflows.remove(node_id) {
+            events.push(DomainEvent::ChildWorkflowCancelRequested {
+                node_id: node_id.clone(),
+                child_instance_id: child.child_instance_id,
+                reason: reason.to_owned(),
+                occurred_at_epoch_ms,
+            });
+        }
+        routing.pending_joins.remove(node_id);
+        disarm_boundary_events(node_id, routing, occurred_at_epoch_ms, events);
+    }
+
+    for scope_instance_id in to_destroy {
+        if let Some(scope) = routing.active_scopes.remove(&scope_instance_id) {
+            disarm_boundary_events(&scope.scope_node_id, routing, occurred_at_epoch_ms, events);
+            events.push(DomainEvent::ScopeCancelled {
+                scope_instance_id,
+                scope_node_id: scope.scope_node_id,
+                reason: reason.to_owned(),
+                occurred_at_epoch_ms,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn propagate_bpmn_error(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    agenda: &mut ExecutionAgenda,
+    from_scope_id: Option<&ScopeInstanceId>,
+    origin_node: &NodeId,
+    error_code: &str,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    // 1. Check armed Error boundary on the origin node itself.
+    if let Some(boundary) = find_matching_error_boundary(definition, routing, origin_node, error_code)
+    {
+        let boundary_id = boundary.id.clone();
+        let target = boundary.target.clone();
+        let cancel = boundary.cancel_activity;
+        events.push(DomainEvent::ErrorPropagated {
+            origin_node_id: origin_node.clone(),
+            error_code: error_code.to_owned(),
+            handled_by_boundary_event_id: boundary_id.clone(),
+            occurred_at_epoch_ms,
+        });
+        let tokens = routing.active_tokens.get(origin_node).copied().unwrap_or_default();
+        let cancelled_tokens = u32::from(cancel && tokens > 0);
+        events.push(DomainEvent::BoundaryEventTriggered {
+            boundary_event_id: boundary_id,
+            attached_node_id: origin_node.clone(),
+            target_node_id: target.clone(),
+            cancel_activity: cancel,
+            cancelled_iterations: Vec::new(),
+            cancelled_task_tokens: cancelled_tokens,
+            occurred_at_epoch_ms,
+        });
+        if cancel {
+            routing.cancel_activity(origin_node, cancelled_tokens)?;
+        }
+        agenda.plan(AgendaOperation::ContinueNode {
+            node_id: target,
+            scope_id: from_scope_id.cloned(),
+        });
+        return Ok(());
+    }
+
+    // 2. Walk up enclosing scopes for a matching Error boundary on a SubProcess.
+    let mut cursor = from_scope_id.cloned();
+    while let Some(scope_instance_id) = cursor {
+        let Some(scope) = routing.active_scopes.get(&scope_instance_id).cloned() else {
+            break;
+        };
+        if let Some(boundary) =
+            find_matching_error_boundary(definition, routing, &scope.scope_node_id, error_code)
+        {
+            let boundary_id = boundary.id.clone();
+            let target = boundary.target.clone();
+            events.push(DomainEvent::ErrorPropagated {
+                origin_node_id: origin_node.clone(),
+                error_code: error_code.to_owned(),
+                handled_by_boundary_event_id: boundary_id.clone(),
+                occurred_at_epoch_ms,
+            });
+            events.push(DomainEvent::BoundaryEventTriggered {
+                boundary_event_id: boundary_id.clone(),
+                attached_node_id: scope.scope_node_id.clone(),
+                target_node_id: target.clone(),
+                cancel_activity: true,
+                cancelled_iterations: Vec::new(),
+                cancelled_task_tokens: 0,
+                occurred_at_epoch_ms,
+            });
+            agenda.plan(AgendaOperation::DestroyScope {
+                scope_instance_id,
+                reason: format!("error:{error_code}"),
+            });
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: target,
+                scope_id: scope.parent_scope_instance_id,
+            });
+            return Ok(());
+        }
+        cursor = scope.parent_scope_instance_id;
+    }
+
+    Err(DomainError::UnhandledBpmnError {
+        node: origin_node.clone(),
+        error_code: error_code.to_owned(),
+    })
+}
+
+fn find_matching_error_boundary<'a>(
+    definition: &'a WorkflowDefinition,
+    routing: &RoutingState,
+    owner: &NodeId,
+    error_code: &str,
+) -> Option<&'a BoundaryEventDefinition> {
+    let mut catch_all = None;
+    for boundary in definition.boundary_events(owner) {
+        if !routing.active_boundary_subscriptions.contains_key(&boundary.id) {
+            continue;
+        }
+        if let BoundaryTrigger::Error { error_ref } = &boundary.trigger {
+            match error_ref.as_deref() {
+                Some(expected) if expected == error_code => return Some(boundary),
+                None if catch_all.is_none() => catch_all = Some(boundary),
+                _ => {}
+            }
+        }
+    }
+    catch_all
+}
+
+fn evaluate_inactive_joins(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    agenda: &mut ExecutionAgenda,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    let candidates: Vec<NodeId> = routing
+        .pending_joins
+        .iter()
+        .filter(|(_, join)| join.expected_tokens == 0 && join.arrived_tokens > 0)
+        .map(|(node_id, _)| node_id.clone())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let active_nodes = routing.all_active_wait_nodes();
+    for join_id in candidates {
+        if has_reachable_active_work_for_join(definition, &active_nodes, &join_id) {
+            continue;
+        }
+        let Node::InclusiveJoin { next, .. } = definition.node(&join_id)? else {
+            continue;
+        };
+        let scope_id = definition
+            .owner_scope_id(&join_id)
+            .and_then(|owner_scope| {
+                routing
+                    .active_scopes
+                    .iter()
+                    .find(|(_, scope)| &scope.scope_node_id == owner_scope)
+                    .map(|(id, _)| id.clone())
+            });
+        routing.close_join(&join_id);
+        events.push(DomainEvent::GatewayJoined {
+            gateway_id: join_id,
+            occurred_at_epoch_ms,
+        });
+        agenda.plan(AgendaOperation::ContinueNode {
+            node_id: next.clone(),
+            scope_id,
+        });
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -2756,6 +3901,8 @@ struct RoutingState {
     active_boundary_subscriptions: BTreeMap<NodeId, ActiveBoundarySubscription>,
     active_scopes: BTreeMap<ScopeInstanceId, ActiveExecutionScope>,
     scope_invocation_counts: BTreeMap<NodeId, u64>,
+    active_child_workflows: BTreeMap<NodeId, ActiveChildWorkflow>,
+    node_loop_counts: BTreeMap<NodeId, u32>,
 }
 
 impl From<&InstanceState> for RoutingState {
@@ -2767,6 +3914,8 @@ impl From<&InstanceState> for RoutingState {
             active_boundary_subscriptions: state.active_boundary_subscriptions.clone(),
             active_scopes: state.active_scopes.clone(),
             scope_invocation_counts: state.scope_invocation_counts.clone(),
+            active_child_workflows: state.active_child_workflows.clone(),
+            node_loop_counts: state.node_loop_counts.clone(),
         }
     }
 }
@@ -2782,6 +3931,27 @@ impl RoutingState {
             || !self.active_multi_instances.is_empty()
             || !self.active_boundary_subscriptions.is_empty()
             || !self.active_scopes.is_empty()
+            || !self.active_child_workflows.is_empty()
+    }
+
+    fn record_node_visit(&mut self, node_id: &NodeId) -> u32 {
+        let count = self.node_loop_counts.entry(node_id.clone()).or_default();
+        *count = count.saturating_add(1);
+        *count
+    }
+
+    fn has_unstructured_pending_joins(&self) -> bool {
+        self.pending_joins
+            .values()
+            .any(|join| join.expected_tokens == 0 && join.arrived_tokens > 0)
+    }
+
+    fn all_active_wait_nodes(&self) -> BTreeSet<NodeId> {
+        let mut nodes = BTreeSet::new();
+        nodes.extend(self.active_tokens.keys().cloned());
+        nodes.extend(self.active_multi_instances.keys().cloned());
+        nodes.extend(self.active_child_workflows.keys().cloned());
+        nodes
     }
 
     fn enter_scope(
@@ -2819,6 +3989,7 @@ impl RoutingState {
                 start_node_id: start_node_id.clone(),
                 parent_scope_instance_id,
                 invocation,
+                local_variables: BTreeMap::new(),
             },
         );
         Ok((scope_instance_id, invocation))
@@ -3002,6 +4173,21 @@ impl RoutingState {
         Ok(state.arrived_tokens == state.expected_tokens)
     }
 
+    fn arrive_unstructured(&mut self, join: &NodeId) -> Result<(), DomainError> {
+        let entry = self
+            .pending_joins
+            .entry(join.clone())
+            .or_insert(PendingGatewayJoin {
+                expected_tokens: 0,
+                arrived_tokens: 0,
+            });
+        entry.arrived_tokens = entry
+            .arrived_tokens
+            .checked_add(1)
+            .ok_or_else(|| DomainError::TokenCountOverflow(join.clone()))?;
+        Ok(())
+    }
+
     fn close_join(&mut self, join: &NodeId) {
         self.pending_joins.remove(join);
     }
@@ -3020,13 +4206,14 @@ fn select_transition<'a>(
     gateway_id: &NodeId,
     transitions: &'a [GuardedTransition],
     variables: &BTreeMap<String, WorkflowValue>,
+    max_expr_steps: u32,
 ) -> Result<&'a NodeId, DomainError> {
     let mut selected = None;
     for transition in transitions {
         if transition.is_default() {
             continue;
         }
-        if transition.evaluate(variables)? {
+        if transition.evaluate(variables, max_expr_steps)? {
             if selected.is_some() {
                 return Err(DomainError::AmbiguousGateway(gateway_id.clone()));
             }
@@ -3047,10 +4234,11 @@ fn select_transitions(
     gateway_id: &NodeId,
     transitions: &[GuardedTransition],
     variables: &BTreeMap<String, WorkflowValue>,
+    max_expr_steps: u32,
 ) -> Result<Vec<NodeId>, DomainError> {
     let mut selected = Vec::new();
     for transition in transitions {
-        if !transition.is_default() && transition.evaluate(variables)? {
+        if !transition.is_default() && transition.evaluate(variables, max_expr_steps)? {
             selected.push(transition.target.clone());
         }
     }
@@ -3166,15 +4354,28 @@ impl GuardExpression {
 
 impl GuardedTransition {
     fn is_default(&self) -> bool {
-        self.guard.is_none() && self.expression.is_none()
+        self.guard.is_none() && self.expression.is_none() && self.feel_expression.is_none()
     }
 
-    fn evaluate(&self, variables: &BTreeMap<String, WorkflowValue>) -> Result<bool, DomainError> {
-        match (&self.guard, &self.expression) {
-            (Some(guard), None) => guard.evaluate(variables),
-            (None, Some(expression)) => expression.evaluate(variables),
-            (None, None) => Ok(true),
-            (Some(_), Some(_)) => Err(DomainError::ConflictingGuardRepresentations),
+    fn evaluate(
+        &self,
+        variables: &BTreeMap<String, WorkflowValue>,
+        max_expr_steps: u32,
+    ) -> Result<bool, DomainError> {
+        let count = usize::from(self.guard.is_some())
+            + usize::from(self.expression.is_some())
+            + usize::from(self.feel_expression.is_some());
+        if count > 1 {
+            return Err(DomainError::ConflictingGuardRepresentations);
+        }
+        if let Some(guard) = &self.guard {
+            guard.evaluate(variables)
+        } else if let Some(expression) = &self.expression {
+            expression.evaluate(variables)
+        } else if let Some(feel) = &self.feel_expression {
+            eval_feel_bool(feel, variables, max_expr_steps)
+        } else {
+            Ok(true)
         }
     }
 }
@@ -3215,25 +4416,58 @@ impl BooleanExpression {
 }
 
 impl WorkflowValue {
-    const fn is_scalar(&self) -> bool {
-        !matches!(self, Self::List(_))
+    /// Creates a finite canonical floating-point workflow value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::NonFiniteFloat`] for `NaN` or infinity.
+    pub fn float(value: f64) -> Result<Self, DomainError> {
+        OrderedFloat::new(value).map(Self::Float)
     }
 
-    fn same_type_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    /// Creates a validated base-10 decimal workflow value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::ExpressionEvaluationFailed`] for invalid decimal syntax.
+    pub fn decimal(value: String) -> Result<Self, DomainError> {
+        crate::feel::parse_decimal(&value)?;
+        Ok(Self::Decimal(value))
+    }
+
+    #[must_use]
+    pub const fn is_scalar(&self) -> bool {
+        !matches!(self, Self::List(_) | Self::Map(_))
+    }
+
+    #[must_use]
+    pub const fn is_numeric(&self) -> bool {
+        matches!(self, Self::Integer(_) | Self::Float(_) | Self::Decimal(_))
+    }
+
+    pub(crate) fn same_type_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         match (self, other) {
-            (Self::Integer(left), Self::Integer(right)) => Some(left.cmp(right)),
+            (Self::Integer(left), Self::Integer(right))
+            | (Self::Timestamp(left), Self::Timestamp(right)) => Some(left.cmp(right)),
+            (Self::Float(left), Self::Float(right)) => Some(left.cmp(right)),
             (Self::String(left), Self::String(right)) => Some(left.cmp(right)),
             (Self::Boolean(left), Self::Boolean(right)) => Some(left.cmp(right)),
             _ => None,
         }
     }
 
-    const fn type_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
         match self {
+            Self::Null => "null",
             Self::Boolean(_) => "boolean",
             Self::Integer(_) => "integer",
+            Self::Float(_) => "float",
+            Self::Decimal(_) => "decimal",
             Self::String(_) => "string",
+            Self::Timestamp(_) => "timestamp",
             Self::List(_) => "list",
+            Self::Map(_) => "map",
         }
     }
 }
@@ -3273,7 +4507,7 @@ fn complete_active_token(active_tokens: &mut BTreeMap<NodeId, u32>, node_id: &No
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::missing_panics_doc)]
 pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
     state.sequence = state.sequence.saturating_add(1);
     state.lifecycle = match event {
@@ -3352,6 +4586,9 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             resource_branch_id,
             resource_branch_ancestry,
             organization_version,
+            parent_instance_id,
+            parent_node_id,
+            root_instance_id,
             ..
         } => {
             state.variables.extend(initial_variables.clone());
@@ -3360,6 +4597,9 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
                 .resource_branch_ancestry
                 .clone_from(resource_branch_ancestry);
             state.organization_version = *organization_version;
+            state.parent_instance_id.clone_from(parent_instance_id);
+            state.parent_node_id.clone_from(parent_node_id);
+            state.root_instance_id.clone_from(root_instance_id);
             Lifecycle::Active {
                 active_node: start_node_id.clone(),
             }
@@ -3380,11 +4620,11 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
         }
         DomainEvent::ServiceTaskCompleted {
             node_id, outputs, ..
+        }
+        | DomainEvent::ScriptTaskCompleted {
+            node_id, outputs, ..
         } => {
             state.variables.extend(outputs.clone());
-            complete_active_token(&mut state.active_tokens, node_id)
-        }
-        DomainEvent::ScriptTaskCompleted { node_id, .. } => {
             complete_active_token(&mut state.active_tokens, node_id)
         }
         DomainEvent::UserTaskCompleted {
@@ -3401,7 +4641,15 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             state.variables.extend(outputs.clone());
             complete_active_token(&mut state.active_tokens, node_id)
         }
-        DomainEvent::UserTaskCancelled { .. } => state.lifecycle.clone(),
+        DomainEvent::UserTaskCancelled { node_id, .. } => {
+            if let Some(count) = state.active_tokens.get_mut(node_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    state.active_tokens.remove(node_id);
+                }
+            }
+            state.lifecycle.clone()
+        }
         DomainEvent::DecisionTaskEvaluated { outputs, .. } => {
             state.variables.extend(outputs.clone());
             state.lifecycle.clone()
@@ -3411,19 +4659,26 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             selected_targets,
             ..
         } => {
-            state.pending_gateway_joins.insert(
-                join_gateway_id.clone(),
-                PendingGatewayJoin {
-                    expected_tokens: u32::try_from(selected_targets.len()).unwrap_or(u32::MAX),
-                    arrived_tokens: 0,
-                },
-            );
+            if let Some(join_id) = join_gateway_id {
+                state.pending_gateway_joins.insert(
+                    join_id.clone(),
+                    PendingGatewayJoin {
+                        expected_tokens: u32::try_from(selected_targets.len()).unwrap_or(u32::MAX),
+                        arrived_tokens: 0,
+                    },
+                );
+            }
             state.lifecycle.clone()
         }
         DomainEvent::GatewayTokenArrived { gateway_id, .. } => {
-            if let Some(join) = state.pending_gateway_joins.get_mut(gateway_id) {
-                join.arrived_tokens = join.arrived_tokens.saturating_add(1);
-            }
+            let join = state
+                .pending_gateway_joins
+                .entry(gateway_id.clone())
+                .or_insert(PendingGatewayJoin {
+                    expected_tokens: 0,
+                    arrived_tokens: 0,
+                });
+            join.arrived_tokens = join.arrived_tokens.saturating_add(1);
             Lifecycle::Active {
                 active_node: gateway_id.clone(),
             }
@@ -3567,6 +4822,7 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
                     start_node_id: start_node_id.clone(),
                     parent_scope_instance_id: parent_scope_instance_id.clone(),
                     invocation: *invocation,
+                    local_variables: BTreeMap::new(),
                 },
             );
             Lifecycle::Active {
@@ -3577,12 +4833,111 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             scope_instance_id,
             scope_node_id,
             ..
+        }
+        | DomainEvent::ScopeCancelled {
+            scope_instance_id,
+            scope_node_id,
+            ..
         } => {
             state.active_scopes.remove(scope_instance_id);
             Lifecycle::Active {
                 active_node: scope_node_id.clone(),
             }
         }
+        DomainEvent::WorkflowSuspended { .. } => {
+            let active_node = match &state.lifecycle {
+                Lifecycle::Active { active_node } | Lifecycle::Suspended { active_node } => {
+                    active_node.clone()
+                }
+                _ => state
+                    .active_tokens
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| NodeId::new("suspended").expect("valid fallback node id")),
+            };
+            Lifecycle::Suspended { active_node }
+        }
+        DomainEvent::WorkflowResumed { .. } => {
+            let active_node = match &state.lifecycle {
+                Lifecycle::Suspended { active_node } | Lifecycle::Active { active_node } => {
+                    active_node.clone()
+                }
+                _ => state
+                    .active_tokens
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| NodeId::new("resumed").expect("valid fallback node id")),
+            };
+            Lifecycle::Active { active_node }
+        }
+        DomainEvent::WorkflowCancelled { .. } => {
+            state.active_tokens.clear();
+            state.pending_gateway_joins.clear();
+            state.active_multi_instances.clear();
+            state.active_boundary_subscriptions.clear();
+            state.active_scopes.clear();
+            state.active_child_workflows.clear();
+            Lifecycle::Cancelled
+        }
+        DomainEvent::VariablesUpdated {
+            scope_instance_id,
+            variables,
+            local,
+            ..
+        } => {
+            for (name, value) in variables {
+                let _ = write_scoped_variable(
+                    &mut state.variables,
+                    &mut state.active_scopes,
+                    scope_instance_id.as_ref(),
+                    name.clone(),
+                    value.clone(),
+                    *local,
+                );
+            }
+            state.lifecycle.clone()
+        }
+        DomainEvent::ChildWorkflowRequested {
+            node_id,
+            called_workflow,
+            called_version,
+            child_instance_id,
+            ..
+        } => {
+            let count = state.active_tokens.entry(node_id.clone()).or_default();
+            *count = count.saturating_add(1);
+            state.active_child_workflows.insert(
+                node_id.clone(),
+                ActiveChildWorkflow {
+                    child_instance_id: child_instance_id.clone(),
+                    called_workflow: called_workflow.clone(),
+                    called_version: called_version.clone(),
+                },
+            );
+            Lifecycle::Active {
+                active_node: node_id.clone(),
+            }
+        }
+        DomainEvent::ChildWorkflowCompleted {
+            node_id, outputs, ..
+        } => {
+            state.active_child_workflows.remove(node_id);
+            state.variables.extend(outputs.clone());
+            complete_active_token(&mut state.active_tokens, node_id)
+        }
+        DomainEvent::ChildWorkflowCancelRequested { node_id, .. } => {
+            state.active_child_workflows.remove(node_id);
+            if let Some(count) = state.active_tokens.get_mut(node_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    state.active_tokens.remove(node_id);
+                }
+            }
+            state.lifecycle.clone()
+        }
+        DomainEvent::ErrorPropagated { .. } => state.lifecycle.clone(),
         DomainEvent::WorkflowBranchCompleted { end_node_id, .. } => Lifecycle::Active {
             active_node: end_node_id.clone(),
         },
@@ -3592,6 +4947,7 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             state.active_multi_instances.clear();
             state.active_boundary_subscriptions.clear();
             state.active_scopes.clear();
+            state.active_child_workflows.clear();
             Lifecycle::Completed
         }
         DomainEvent::WorkflowTerminatedForCompliance { .. } => {
@@ -3600,6 +4956,7 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             state.active_multi_instances.clear();
             state.active_boundary_subscriptions.clear();
             state.active_scopes.clear();
+            state.active_child_workflows.clear();
             state.active_cases.clear();
             Lifecycle::TerminatedForCompliance
         }
@@ -3823,6 +5180,33 @@ pub enum DomainError {
         produced: u32,
         configured_limit: u32,
     },
+    #[error("workflow instance is suspended")]
+    WorkflowSuspended,
+    #[error("workflow instance is not suspended")]
+    WorkflowNotSuspended,
+    #[error("workflow instance has already been cancelled")]
+    AlreadyCancelled,
+    #[error("node {0} is not a call activity")]
+    NodeIsNotCallActivity(NodeId),
+    #[error("call activity {node} expected child instance {expected}, got {actual}")]
+    ChildWorkflowMismatch {
+        node: NodeId,
+        expected: InstanceId,
+        actual: InstanceId,
+    },
+    #[error("BPMN error {error_code} from node {node} was not caught by any boundary handler")]
+    UnhandledBpmnError { node: NodeId, error_code: String },
+    #[error("node {node} exceeded configured loop iteration limit {configured_limit}")]
+    LoopIterationLimitExceeded {
+        node: NodeId,
+        configured_limit: u32,
+    },
+    #[error("floating-point workflow values must be finite")]
+    NonFiniteFloat,
+    #[error("FEEL expression evaluation failed: {0}")]
+    ExpressionEvaluationFailed(String),
+    #[error("FEEL expression exceeded configured evaluation step limit")]
+    ExpressionStepLimitExceeded,
 }
 
 #[cfg(test)]
@@ -3896,11 +5280,13 @@ mod tests {
                                     literal: WorkflowValue::Boolean(true),
                                 }),
                                 expression: None,
+                                feel_expression: None,
                             },
                             GuardedTransition {
                                 target: rejected.clone(),
                                 guard: None,
                                 expression: None,
+                                feel_expression: None,
                             },
                         ],
                         coverage: None,
@@ -4026,6 +5412,7 @@ mod tests {
                                     literal: WorkflowValue::Boolean(true),
                                 }),
                                 expression: None,
+                                feel_expression: None,
                             },
                             GuardedTransition {
                                 target: rejected.clone(),
@@ -4035,6 +5422,7 @@ mod tests {
                                     literal: WorkflowValue::Boolean(false),
                                 }),
                                 expression: None,
+                                feel_expression: None,
                             },
                         ],
                         coverage: Some(GatewayCoverage {
@@ -4114,11 +5502,13 @@ mod tests {
                                     literal: WorkflowValue::Boolean(true),
                                 }),
                                 expression: None,
+                                feel_expression: None,
                             },
                             GuardedTransition {
                                 target: rejected.clone(),
                                 guard: None,
                                 expression: None,
+                                feel_expression: None,
                             },
                         ],
                         coverage: None,
@@ -4337,6 +5727,7 @@ mod tests {
                                     literal: WorkflowValue::Boolean(true),
                                 }),
                                 expression: None,
+                                feel_expression: None,
                             },
                             GuardedTransition {
                                 target: right.clone(),
@@ -4346,15 +5737,17 @@ mod tests {
                                     literal: WorkflowValue::Boolean(true),
                                 }),
                                 expression: None,
+                                feel_expression: None,
                             },
                             GuardedTransition {
                                 target: fallback.clone(),
                                 guard: None,
                                 expression: None,
+                                feel_expression: None,
                             },
                         ],
                         coverage: None,
-                        join: join.clone(),
+                        join: Some(join.clone()),
                     },
                 ),
                 (left.clone(), task("left-task")),
@@ -4363,7 +5756,7 @@ mod tests {
                 (
                     join.clone(),
                     Node::InclusiveJoin {
-                        split,
+                        split: Some(split),
                         next: end.clone(),
                     },
                 ),
@@ -4431,6 +5824,7 @@ mod tests {
                             cardinality_expression: None,
                             max_parallelism: (mode == MultiInstanceMode::Parallel).then_some(2),
                             completion_condition: None,
+                            completion_feel_expression: None,
                         }),
                         properties: Vec::new(),
                         owner_scope_id: None,
@@ -4484,6 +5878,7 @@ mod tests {
                                     literal: WorkflowValue::Integer(i64::from(count)),
                                 })
                             }),
+                            completion_feel_expression: None,
                         }),
                         properties: Vec::new(),
                         owner_scope_id: None,
@@ -4552,6 +5947,7 @@ mod tests {
                                     cardinality_expression: Some("3".into()),
                                     max_parallelism: Some(2),
                                     completion_condition: None,
+                                    completion_feel_expression: None,
                                 }),
                                 properties: Vec::new(),
                                 owner_scope_id: None,
@@ -4562,6 +5958,7 @@ mod tests {
                     .collect(),
                 properties: Vec::new(),
                 case_models: Vec::new(),
+                compilation_profile: CompilationProfile::Strict,
             },
         )
         .unwrap()
@@ -4950,6 +6347,7 @@ mod tests {
                 ],
                 properties: Vec::new(),
                 case_models: Vec::new(),
+                compilation_profile: CompilationProfile::Strict,
             },
         )
         .unwrap();
@@ -5251,6 +6649,7 @@ mod tests {
             &script_state,
             &Command::CompleteScriptTask {
                 node_id: calculate,
+                outputs: BTreeMap::new(),
                 occurred_at_epoch_ms: 30,
             },
             context,
@@ -5481,6 +6880,8 @@ mod tests {
                         retry_delay_ms: 1_000,
                     },
                 },
+                max_loop_iterations: crate::DEFAULT_MAX_LOOP_ITERATIONS,
+                max_expression_eval_steps: crate::DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
             },
         )
         .expect("test configuration must be valid")
@@ -5702,11 +7103,13 @@ mod tests {
                                         literal: WorkflowValue::String("approved".into()),
                                     }),
                                     expression: None,
+                                    feel_expression: None,
                                 },
                                 GuardedTransition {
                                     target: rejected.clone(),
                                     guard: None,
                                     expression: None,
+                                    feel_expression: None,
                                 },
                             ],
                             coverage: None,
@@ -5826,5 +7229,770 @@ mod tests {
 
             prop_assert_eq!(result.is_ok(), limit >= 2);
         }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn service_and_script_outputs_are_immediately_visible_at_next_gateway() {
+        let start = id(NodeId::new, "start");
+        let svc = id(NodeId::new, "svc");
+        let script = id(NodeId::new, "script");
+        let gw = id(NodeId::new, "gw");
+        let ok_end = id(NodeId::new, "ok-end");
+        let fail_end = id(NodeId::new, "fail-end");
+        let def = WorkflowDefinition::new(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "io-flow"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: svc.clone() }),
+                (
+                    svc.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "fetch"),
+                        next: script.clone(),
+                    },
+                ),
+                (
+                    script.clone(),
+                    Node::ScriptTask {
+                        task_type: id(TaskType::new, "score"),
+                        implementation_ref: "wasm://score".into(),
+                        implementation_version: "1".into(),
+                        next: gw.clone(),
+                    },
+                ),
+                (
+                    gw,
+                    Node::ExclusiveGateway {
+                        transitions: vec![
+                            GuardedTransition {
+                                target: ok_end.clone(),
+                                guard: None,
+                                expression: None,
+                                feel_expression: Some(FeelExpr::Binary {
+                                    operator: crate::FeelBinaryOperator::Gte,
+                                    left: Box::new(FeelExpr::PathRef(vec!["score".into()])),
+                                    right: Box::new(FeelExpr::Literal(WorkflowValue::Integer(80))),
+                                }),
+                            },
+                            GuardedTransition {
+                                target: fail_end.clone(),
+                                guard: None,
+                                expression: None,
+                                feel_expression: None,
+                            },
+                        ],
+                        coverage: None,
+                    },
+                ),
+                (ok_end, Node::End),
+                (fail_end, Node::End),
+            ],
+        )
+        .unwrap();
+        let cfg = configuration(16);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let e1 = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            ctx,
+        )
+        .unwrap();
+        let s1 = rehydrate(None, &e1);
+        let e2 = decide(
+            &def,
+            &s1,
+            &Command::CompleteServiceTask {
+                node_id: svc,
+                outputs: BTreeMap::from([("base".into(), WorkflowValue::Integer(50))]),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let s2 = rehydrate(Some(s1), &e2);
+        let e3 = decide(
+            &def,
+            &s2,
+            &Command::CompleteScriptTask {
+                node_id: script,
+                outputs: BTreeMap::from([("score".into(), WorkflowValue::Integer(95))]),
+                occurred_at_epoch_ms: 3,
+            },
+            ctx,
+        )
+        .unwrap();
+        let s3 = rehydrate(Some(s2), &e3);
+        assert_eq!(s3.lifecycle, Lifecycle::Completed);
+        assert_eq!(s3.variables.get("score"), Some(&WorkflowValue::Integer(95)));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn interrupting_boundary_on_nested_subprocess_destroys_scopes_and_tasks() {
+        let start = id(NodeId::new, "start");
+        let outer = id(NodeId::new, "outer");
+        let outer_start = id(NodeId::new, "outer-start");
+        let inner = id(NodeId::new, "inner");
+        let inner_start = id(NodeId::new, "inner-start");
+        let review = id(NodeId::new, "review");
+        let inner_end = id(NodeId::new, "inner-end");
+        let outer_end = id(NodeId::new, "outer-end");
+        let escalated = id(NodeId::new, "escalated");
+        let end = id(NodeId::new, "end");
+        let timeout = id(NodeId::new, "outer-timeout");
+
+        let child_meta = |owner: NodeId| NodeExecutionMetadata {
+            multi_instance: None,
+            properties: Vec::new(),
+            owner_scope_id: Some(owner),
+        };
+        let def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "nested-scope"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: outer.clone() }),
+                (
+                    outer.clone(),
+                    Node::SubProcess {
+                        start: outer_start.clone(),
+                        end: outer_end.clone(),
+                        next: end.clone(),
+                    },
+                ),
+                (
+                    outer_start.clone(),
+                    Node::Start {
+                        next: inner.clone(),
+                    },
+                ),
+                (
+                    inner.clone(),
+                    Node::SubProcess {
+                        start: inner_start.clone(),
+                        end: inner_end.clone(),
+                        next: outer_end.clone(),
+                    },
+                ),
+                (
+                    inner_start.clone(),
+                    Node::Start {
+                        next: review.clone(),
+                    },
+                ),
+                (
+                    review.clone(),
+                    Node::UserTask {
+                        task_type: id(TaskType::new, "manual-review"),
+                        assignment_policy_ref: "reviewers".into(),
+                        form_key: None,
+                        result_variable: "decision".into(),
+                        next: inner_end.clone(),
+                    },
+                ),
+                (inner_end.clone(), Node::End),
+                (outer_end.clone(), Node::End),
+                (
+                    escalated.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "escalate"),
+                        next: end.clone(),
+                    },
+                ),
+                (end, Node::End),
+            ],
+            std::iter::empty(),
+            WorkflowExecutionContracts {
+                boundary_events: vec![(
+                    outer.clone(),
+                    BoundaryEventDefinition {
+                        id: timeout.clone(),
+                        cancel_activity: true,
+                        target: escalated.clone(),
+                        trigger: BoundaryTrigger::Timer {
+                            kind: BoundaryTimerKind::Duration,
+                            expression: "PT1H".into(),
+                        },
+                    },
+                )],
+                node_metadata: vec![
+                    (outer_start, child_meta(outer.clone())),
+                    (inner.clone(), child_meta(outer.clone())),
+                    (outer_end, child_meta(outer)),
+                    (inner_start, child_meta(inner.clone())),
+                    (review.clone(), child_meta(inner.clone())),
+                    (inner_end, child_meta(inner)),
+                ],
+                properties: Vec::new(),
+                case_models: Vec::new(),
+                compilation_profile: CompilationProfile::Standard,
+            },
+        )
+        .unwrap();
+        let cfg = configuration(32);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            ctx,
+        )
+        .unwrap();
+        let active = rehydrate(None, &started);
+        assert_eq!(active.active_scopes.len(), 2);
+
+        // Set a local variable on the inner scope to verify scoped shadowing.
+        let inner_scope_id = active
+            .active_scopes
+            .iter()
+            .find(|(_, s)| s.scope_node_id.as_str() == "inner")
+            .map(|(id, _)| id.clone())
+            .unwrap();
+        let set_var = decide(
+            &def,
+            &active,
+            &Command::SetVariables {
+                scope_instance_id: Some(inner_scope_id.clone()),
+                variables: BTreeMap::from([("local_flag".into(), WorkflowValue::Boolean(true))]),
+                local: true,
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let with_local = rehydrate(Some(active), &set_var);
+        assert!(!with_local.variables.contains_key("local_flag"));
+        assert_eq!(
+            with_local
+                .resolve_scoped_variables(Some(&inner_scope_id))
+                .get("local_flag"),
+            Some(&WorkflowValue::Boolean(true))
+        );
+
+        let triggered = decide(
+            &def,
+            &with_local,
+            &Command::TriggerBoundaryEvent {
+                boundary_event_id: timeout,
+                occurred_at_epoch_ms: 3,
+            },
+            ctx,
+        )
+        .unwrap();
+        assert!(triggered
+            .iter()
+            .any(|e| matches!(e, DomainEvent::UserTaskCancelled { node_id, .. } if node_id == &review)));
+        let cancelled_scopes: Vec<_> = triggered
+            .iter()
+            .filter_map(|e| match e {
+                DomainEvent::ScopeCancelled { scope_node_id, .. } => Some(scope_node_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancelled_scopes, vec!["inner", "outer"]);
+
+        let after = rehydrate(Some(with_local), &triggered);
+        assert!(after.active_scopes.is_empty());
+        assert_eq!(after.active_tokens, BTreeMap::from([(escalated, 1)]));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn call_activity_spawns_child_maps_io_and_propagates_error() {
+        let start = id(NodeId::new, "start");
+        let call = id(NodeId::new, "call-payment");
+        let fallback = id(NodeId::new, "fallback");
+        let end = id(NodeId::new, "end");
+        let err_boundary = id(NodeId::new, "payment-error");
+
+        let def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "parent"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: call.clone() }),
+                (
+                    call.clone(),
+                    Node::CallActivity {
+                        called_workflow: id(WorkflowType::new, "payment"),
+                        called_version: Some(id(WorkflowVersion::new, "2")),
+                        input_mappings: vec![VariableMapping {
+                            target_variable: "charge".into(),
+                            source_expr: FeelExpr::PathRef(vec!["amount".into()]),
+                        }],
+                        output_mappings: vec![VariableMapping {
+                            target_variable: "receipt_id".into(),
+                            source_expr: FeelExpr::PathRef(vec!["tx_id".into()]),
+                        }],
+                        next: end.clone(),
+                    },
+                ),
+                (
+                    fallback.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "manual-fallback"),
+                        next: end.clone(),
+                    },
+                ),
+                (end, Node::End),
+            ],
+            std::iter::empty(),
+            WorkflowExecutionContracts {
+                boundary_events: vec![(
+                    call.clone(),
+                    BoundaryEventDefinition {
+                        id: err_boundary,
+                        cancel_activity: true,
+                        target: fallback.clone(),
+                        trigger: BoundaryTrigger::Error {
+                            error_ref: Some("DECLINED".into()),
+                        },
+                    },
+                )],
+                compilation_profile: CompilationProfile::Standard,
+                ..WorkflowExecutionContracts::default()
+            },
+        )
+        .unwrap();
+        let cfg = configuration(16);
+        let init_vars = BTreeMap::from([("amount".into(), WorkflowValue::Integer(250))]);
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            DecisionContext {
+                configuration: &cfg,
+                variables: &init_vars,
+            },
+        )
+        .unwrap();
+        let child_id = started
+            .iter()
+            .find_map(|e| match e {
+                DomainEvent::ChildWorkflowRequested {
+                    child_instance_id,
+                    input_variables,
+                    ..
+                } => {
+                    assert_eq!(input_variables.get("charge"), Some(&WorkflowValue::Integer(250)));
+                    Some(child_instance_id.clone())
+                }
+                _ => None,
+            })
+            .expect("call activity must request child workflow");
+        let active = rehydrate(None, &started);
+        assert!(active.active_child_workflows.contains_key(&call));
+
+        // Happy path completion with output mapping
+        let empty = BTreeMap::new();
+        let ok_events = decide(
+            &def,
+            &active,
+            &Command::CompleteCallActivity {
+                node_id: call.clone(),
+                child_instance_id: child_id.clone(),
+                outputs: BTreeMap::from([("tx_id".into(), WorkflowValue::String("TX-99".into()))]),
+                error_code: None,
+                occurred_at_epoch_ms: 2,
+            },
+            DecisionContext {
+                configuration: &cfg,
+                variables: &empty,
+            },
+        )
+        .unwrap();
+        let completed = rehydrate(Some(active.clone()), &ok_events);
+        assert_eq!(completed.lifecycle, Lifecycle::Completed);
+        assert_eq!(
+            completed.variables.get("receipt_id"),
+            Some(&WorkflowValue::String("TX-99".into()))
+        );
+
+        // Error propagation path into error boundary
+        let err_events = decide(
+            &def,
+            &active,
+            &Command::CompleteCallActivity {
+                node_id: call,
+                child_instance_id: child_id,
+                outputs: BTreeMap::new(),
+                error_code: Some("DECLINED".into()),
+                occurred_at_epoch_ms: 3,
+            },
+            DecisionContext {
+                configuration: &cfg,
+                variables: &empty,
+            },
+        )
+        .unwrap();
+        let errored = rehydrate(Some(active), &err_events);
+        assert_eq!(errored.active_tokens, BTreeMap::from([(fallback, 1)]));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn standard_profile_supports_bounded_loops_and_unstructured_inclusive_join() {
+        // 1. Bounded loop with XOR merge + back-edge
+        let start = id(NodeId::new, "start");
+        let merge = id(NodeId::new, "merge");
+        let step = id(NodeId::new, "step");
+        let check = id(NodeId::new, "check");
+        let end = id(NodeId::new, "end");
+        let loop_def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "loop-flow"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: merge.clone() }),
+                (
+                    merge.clone(),
+                    Node::ExclusiveGateway {
+                        transitions: vec![GuardedTransition {
+                            target: step.clone(),
+                            guard: None,
+                            expression: None,
+                            feel_expression: None,
+                        }],
+                        coverage: None,
+                    },
+                ),
+                (
+                    step.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "retryable"),
+                        next: check.clone(),
+                    },
+                ),
+                (
+                    check,
+                    Node::ExclusiveGateway {
+                        transitions: vec![
+                            GuardedTransition {
+                                target: merge,
+                                guard: Some(GuardExpression {
+                                    variable: "done".into(),
+                                    operator: ComparisonOperator::Equal,
+                                    literal: WorkflowValue::Boolean(false),
+                                }),
+                                expression: None,
+                                feel_expression: None,
+                            },
+                            GuardedTransition {
+                                target: end.clone(),
+                                guard: None,
+                                expression: None,
+                                feel_expression: None,
+                            },
+                        ],
+                        coverage: None,
+                    },
+                ),
+                (end, Node::End),
+            ],
+            std::iter::empty(),
+            WorkflowExecutionContracts {
+                compilation_profile: CompilationProfile::Standard,
+                ..WorkflowExecutionContracts::default()
+            },
+        )
+        .unwrap();
+        let cfg = configuration(16);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let e1 = decide(
+            &loop_def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            ctx,
+        )
+        .unwrap();
+        let mut s = rehydrate(None, &e1);
+        let e2 = decide(
+            &loop_def,
+            &s,
+            &Command::CompleteServiceTask {
+                node_id: step.clone(),
+                outputs: BTreeMap::from([("done".into(), WorkflowValue::Boolean(false))]),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        s = rehydrate(Some(s), &e2);
+        assert_eq!(s.active_tokens.get(&step), Some(&1));
+        let e3 = decide(
+            &loop_def,
+            &s,
+            &Command::CompleteServiceTask {
+                node_id: step,
+                outputs: BTreeMap::from([("done".into(), WorkflowValue::Boolean(true))]),
+                occurred_at_epoch_ms: 3,
+            },
+            ctx,
+        )
+        .unwrap();
+        s = rehydrate(Some(s), &e3);
+        assert_eq!(s.lifecycle, Lifecycle::Completed);
+
+        // 2. Unstructured Inclusive Join activated by deferred EvaluateInactiveJoins
+        let s2_start = id(NodeId::new, "start");
+        let split = id(NodeId::new, "or-split");
+        let a = id(NodeId::new, "branch-a");
+        let b = id(NodeId::new, "branch-b");
+        let join = id(NodeId::new, "or-join");
+        let s2_end = id(NodeId::new, "end");
+        let or_def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "or-unstructured"),
+            id(WorkflowVersion::new, "1"),
+            s2_start.clone(),
+            [
+                (s2_start, Node::Start { next: split.clone() }),
+                (
+                    split,
+                    Node::InclusiveSplit {
+                        transitions: vec![
+                            GuardedTransition {
+                                target: a.clone(),
+                                guard: Some(GuardExpression {
+                                    variable: "a".into(),
+                                    operator: ComparisonOperator::Equal,
+                                    literal: WorkflowValue::Boolean(true),
+                                }),
+                                expression: None,
+                                feel_expression: None,
+                            },
+                            GuardedTransition {
+                                target: b.clone(),
+                                guard: Some(GuardExpression {
+                                    variable: "b".into(),
+                                    operator: ComparisonOperator::Equal,
+                                    literal: WorkflowValue::Boolean(true),
+                                }),
+                                expression: None,
+                                feel_expression: None,
+                            },
+                        ],
+                        coverage: None,
+                        join: None,
+                    },
+                ),
+                (
+                    a.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "ta"),
+                        next: join.clone(),
+                    },
+                ),
+                (
+                    b.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "tb"),
+                        next: join.clone(),
+                    },
+                ),
+                (
+                    join,
+                    Node::InclusiveJoin {
+                        split: None,
+                        next: s2_end.clone(),
+                    },
+                ),
+                (s2_end, Node::End),
+            ],
+            std::iter::empty(),
+            WorkflowExecutionContracts {
+                compilation_profile: CompilationProfile::Standard,
+                ..WorkflowExecutionContracts::default()
+            },
+        )
+        .unwrap();
+        let vars = BTreeMap::from([
+            ("a".into(), WorkflowValue::Boolean(true)),
+            ("b".into(), WorkflowValue::Boolean(true)),
+        ]);
+        let ev1 = decide(
+            &or_def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            DecisionContext {
+                configuration: &cfg,
+                variables: &vars,
+            },
+        )
+        .unwrap();
+        let st1 = rehydrate(None, &ev1);
+        // Complete branch A: branch B can still reach or-join, so join must NOT fire yet.
+        let ev2 = decide(
+            &or_def,
+            &st1,
+            &Command::CompleteServiceTask {
+                node_id: a,
+                outputs: BTreeMap::new(),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let st2 = rehydrate(Some(st1), &ev2);
+        assert!(!matches!(st2.lifecycle, Lifecycle::Completed));
+        // Complete branch B: no remaining active node can reach or-join -> deferred join fires!
+        let ev3 = decide(
+            &or_def,
+            &st2,
+            &Command::CompleteServiceTask {
+                node_id: b,
+                outputs: BTreeMap::new(),
+                occurred_at_epoch_ms: 3,
+            },
+            ctx,
+        )
+        .unwrap();
+        let st3 = rehydrate(Some(st2), &ev3);
+        assert_eq!(st3.lifecycle, Lifecycle::Completed);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn lifecycle_suspend_resume_cancel_and_feel_evaluator() {
+        let def = definition();
+        let cfg = configuration(16);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            ctx,
+        )
+        .unwrap();
+        let active = rehydrate(None, &started);
+        let susp_ev = decide(
+            &def,
+            &active,
+            &Command::SuspendWorkflow {
+                reason: "maintenance".into(),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let suspended = rehydrate(Some(active), &susp_ev);
+        assert_eq!(
+            decide(
+                &def,
+                &suspended,
+                &Command::CompleteServiceTask {
+                    node_id: id(NodeId::new, "task"),
+                    outputs: BTreeMap::new(),
+                    occurred_at_epoch_ms: 3,
+                },
+                ctx,
+            ),
+            Err(DomainError::WorkflowSuspended)
+        );
+        let resume_ev = decide(
+            &def,
+            &suspended,
+            &Command::ResumeWorkflow {
+                occurred_at_epoch_ms: 4,
+            },
+            ctx,
+        )
+        .unwrap();
+        let resumed = rehydrate(Some(suspended), &resume_ev);
+        let cancel_ev = decide(
+            &def,
+            &resumed,
+            &Command::CancelWorkflow {
+                reason: "user-aborted".into(),
+                occurred_at_epoch_ms: 5,
+            },
+            ctx,
+        )
+        .unwrap();
+        let cancelled = rehydrate(Some(resumed), &cancel_ev);
+        assert_eq!(cancelled.lifecycle, Lifecycle::Cancelled);
+        assert_eq!(
+            decide(
+                &def,
+                &cancelled,
+                &Command::ResumeWorkflow {
+                    occurred_at_epoch_ms: 6,
+                },
+                ctx,
+            ),
+            Err(DomainError::AlreadyCancelled)
+        );
+
+        // FEEL subset evaluation: nested map path, decimal arithmetic, `in`, and step limit.
+        let vars = BTreeMap::from([(
+            "order".into(),
+            WorkflowValue::Map(BTreeMap::from([
+                ("total".into(), WorkflowValue::decimal("1050.50".into()).unwrap()),
+                ("tier".into(), WorkflowValue::String("VIP".into())),
+            ])),
+        )]);
+        let expr = FeelExpr::Binary {
+            operator: crate::FeelBinaryOperator::And,
+            left: Box::new(FeelExpr::Binary {
+                operator: crate::FeelBinaryOperator::Gt,
+                left: Box::new(FeelExpr::PathRef(vec!["order".into(), "total".into()])),
+                right: Box::new(FeelExpr::Literal(WorkflowValue::decimal("1000.00".into()).unwrap())),
+            }),
+            right: Box::new(FeelExpr::Binary {
+                operator: crate::FeelBinaryOperator::In,
+                left: Box::new(FeelExpr::PathRef(vec!["order".into(), "tier".into()])),
+                right: Box::new(FeelExpr::List(vec![
+                    FeelExpr::Literal(WorkflowValue::String("GOLD".into())),
+                    FeelExpr::Literal(WorkflowValue::String("VIP".into())),
+                ])),
+            }),
+        };
+        assert_eq!(eval_feel_bool(&expr, &vars, 64), Ok(true));
+        assert_eq!(
+            eval_feel_bool(&expr, &vars, 2),
+            Err(DomainError::ExpressionStepLimitExceeded)
+        );
+        assert_eq!(WorkflowValue::float(f64::NAN), Err(DomainError::NonFiniteFloat));
     }
 }

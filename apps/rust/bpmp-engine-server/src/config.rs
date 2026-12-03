@@ -188,6 +188,11 @@ impl RuntimeConfig {
                 .any(|fingerprint| !valid_sha256_hex(fingerprint))
             || self
                 .authorization
+                .management_client_certificate_sha256
+                .iter()
+                .any(|fingerprint| !valid_sha256_hex(fingerprint))
+            || self
+                .authorization
                 .deployment_client_certificate_sha256
                 .is_empty()
             || self
@@ -363,6 +368,8 @@ pub struct AuthorizationConfig {
     pub remote_workers: RemoteWorkerAuthorizationConfig,
     pub governance_client_certificate_sha256: Vec<String>,
     #[serde(default)]
+    pub management_client_certificate_sha256: Vec<String>,
+    #[serde(default)]
     pub deployment_client_certificate_sha256: Vec<String>,
     #[serde(default)]
     pub history_client_certificate_sha256: Vec<String>,
@@ -449,7 +456,13 @@ pub struct RaftRuntimeConfig {
     pub max_mutations: u32,
     pub max_batch_bytes: u64,
     pub max_snapshot_bytes: u64,
+    #[serde(default = "default_max_payload_entries")]
+    pub max_payload_entries: u64,
     pub append_only_column_families: BTreeSet<String>,
+}
+
+const fn default_max_payload_entries() -> u64 {
+    64
 }
 
 impl RaftRuntimeConfig {
@@ -457,6 +470,7 @@ impl RaftRuntimeConfig {
         if self.max_inflight_proposals == 0
             || self.max_inflight_proposals > 4096
             || !(1..=20).contains(&self.max_prepare_attempts)
+            || !(1..=1024).contains(&self.max_payload_entries)
             || self.proposal_timeout_ms == 0
             || self.cluster_name.trim().is_empty()
             || self.node_id == 0

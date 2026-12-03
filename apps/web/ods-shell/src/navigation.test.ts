@@ -66,6 +66,15 @@ describe("Shell route resolution", () => {
       new Set(["case.read", "task.read", "notification.read"]),
     );
     expect(withNotification.map((item) => item.name)).toContain("notification-mfe");
+
+    // Empty capability set fails closed for non-admin sessions
+    const noneGranted = filterRemotesByCapabilities(remotes, new Set(), ["BUSINESS_USER"]);
+    expect(noneGranted.map((item) => item.name)).not.toContain("notification-mfe");
+
+    // ADMIN / SUPER_ADMIN roles always see all catalog remotes
+    const adminGranted = filterRemotesByCapabilities(remotes, new Set(), ["ADMIN"]);
+    expect(adminGranted.map((item) => item.name)).toContain("notification-mfe");
+    expect(adminGranted.length).toBe(remotes.length);
   });
 });
 

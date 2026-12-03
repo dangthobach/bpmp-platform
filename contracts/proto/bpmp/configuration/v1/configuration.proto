@@ -58,6 +58,8 @@ message EnginePolicy {
   BoundaryRuntimePolicy boundary_runtime = 9;
   string event_payload_key_scope = 10;
   EngineWorkerPolicy workers = 11;
+  uint32 max_loop_iterations = 12;
+  uint32 max_expression_eval_steps = 13;
 }
 
 message EngineWorkerPolicy {

@@ -126,6 +126,7 @@ pub struct HistoryPage {
 
 /// Reads authoritative events independently of replay snapshots. The caller
 /// must authorize the tenant and instance before invoking this internal port.
+#[allow(clippy::missing_errors_doc)]
 pub trait HistoryReadPort: Send + Sync {
     fn read_history_page(
         &self,

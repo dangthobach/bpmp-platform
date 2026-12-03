@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{DiagnosticKind, ParsedProcess, RawNode, RawNodeKind, SourceLocations};
+use super::{
+    CompilationProfile, DiagnosticKind, ParsedProcess, RawNode, RawNodeKind, SourceLocations,
+};
 
 struct JoinAnalysis {
     distance_to_join: BTreeMap<String, usize>,
@@ -8,7 +10,11 @@ struct JoinAnalysis {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: &SourceLocations) {
+pub(super) fn validate_gateway_structure(
+    parsed: &mut ParsedProcess,
+    locations: &SourceLocations,
+    profile: CompilationProfile,
+) {
     let mut outgoing = BTreeMap::<String, Vec<String>>::new();
     let mut incoming = BTreeMap::<String, Vec<String>>::new();
     for flow in &parsed.flows {
@@ -40,16 +46,20 @@ pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: 
     }
 
     let topological_order = match topological_order(&parsed.nodes, &outgoing) {
-        Ok(order) => order,
+        Ok(order) => Some(order),
         Err(cycle_node) => {
-            let offset = parsed.nodes.get(&cycle_node).map_or(0, |node| node.offset);
-            parsed.diagnostics.push(locations.diagnostic(
-                offset,
-                DiagnosticKind::UnexpectedCycle {
-                    node_id: cycle_node,
-                },
-            ));
-            return;
+            if profile == CompilationProfile::Strict {
+                let offset = parsed.nodes.get(&cycle_node).map_or(0, |node| node.offset);
+                parsed.diagnostics.push(locations.diagnostic(
+                    offset,
+                    DiagnosticKind::UnexpectedCycle {
+                        node_id: cycle_node,
+                    },
+                ));
+                return;
+            }
+            validate_bounded_cycles(parsed, &outgoing, locations);
+            None
         }
     };
 
@@ -68,6 +78,37 @@ pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: 
         .iter()
         .filter(|(id, _, _)| incoming.get(id).map_or(0, Vec::len) >= 2)
         .collect::<Vec<_>>();
+    let Some(topological_order) = topological_order else {
+        // In Standard profile with cycles, allow unstructured InclusiveGateways and
+        // require simple reachability for ParallelGateways.
+        for (id, kind, offset) in &gateways {
+            if *kind == RawNodeKind::InclusiveGateway {
+                parsed.unstructured_inclusive_gateways.insert(id.clone());
+            } else {
+                let out_len = outgoing.get(id).map_or(0, Vec::len);
+                let in_len = incoming.get(id).map_or(0, Vec::len);
+                if out_len >= 2 && in_len == 1 {
+                    let matching_join = joins
+                        .iter()
+                        .find(|(_, jkind, _)| *jkind == RawNodeKind::ParallelGateway)
+                        .map(|(jid, _, _)| jid.clone());
+                    if let Some(join_id) = matching_join {
+                        parsed.gateway_pairs.insert(id.clone(), join_id.clone());
+                        parsed.gateway_pairs.insert(join_id, id.clone());
+                    } else {
+                        parsed.diagnostics.push(locations.diagnostic(
+                            *offset,
+                            DiagnosticKind::UnbalancedGateway {
+                                gateway_id: id.clone(),
+                                detail: "parallel split has no matching join".into(),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        return;
+    };
     let join_analyses = joins
         .iter()
         .map(|(join_id, _, _)| {
@@ -101,6 +142,14 @@ pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: 
             .collect::<Vec<_>>();
         candidates.sort_unstable();
         let Some((_, join_id)) = candidates.first() else {
+            if profile == CompilationProfile::Standard
+                && *split_kind == RawNodeKind::InclusiveGateway
+            {
+                parsed
+                    .unstructured_inclusive_gateways
+                    .insert(split_id.clone());
+                continue;
+            }
             parsed.diagnostics.push(locations.diagnostic(
                 *split_offset,
                 DiagnosticKind::UnbalancedGateway {
@@ -124,6 +173,14 @@ pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: 
             .iter()
             .all(|branch| analysis.guaranteed_to_reach_join.contains(branch))
         {
+            if profile == CompilationProfile::Standard
+                && *split_kind == RawNodeKind::InclusiveGateway
+            {
+                parsed
+                    .unstructured_inclusive_gateways
+                    .insert(split_id.clone());
+                continue;
+            }
             parsed.diagnostics.push(locations.diagnostic(
                 *split_offset,
                 DiagnosticKind::UnbalancedGateway {
@@ -134,6 +191,14 @@ pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: 
             continue;
         }
         if !paired_joins.insert(join_id.clone()) {
+            if profile == CompilationProfile::Standard
+                && *split_kind == RawNodeKind::InclusiveGateway
+            {
+                parsed
+                    .unstructured_inclusive_gateways
+                    .insert(split_id.clone());
+                continue;
+            }
             parsed.diagnostics.push(locations.diagnostic(
                 *split_offset,
                 DiagnosticKind::UnbalancedGateway {
@@ -151,17 +216,134 @@ pub(super) fn validate_gateway_structure(parsed: &mut ParsedProcess, locations: 
             .insert(join_id.clone(), split_id.clone());
     }
 
-    for (join_id, _, offset) in joins {
+    for (join_id, join_kind, offset) in joins {
         if !paired_joins.contains(join_id) {
+            if profile == CompilationProfile::Standard
+                && *join_kind == RawNodeKind::InclusiveGateway
+            {
+                parsed
+                    .unstructured_inclusive_gateways
+                    .insert(join_id.clone());
+            } else {
+                parsed.diagnostics.push(locations.diagnostic(
+                    *offset,
+                    DiagnosticKind::UnbalancedGateway {
+                        gateway_id: join_id.clone(),
+                        detail: "join has no matching split".into(),
+                    },
+                ));
+            }
+        }
+    }
+}
+
+/// Validates cycles in `Standard` profile using Tarjan's SCC algorithm:
+/// every non-trivial SCC must have at least one outgoing edge leaving the SCC
+/// (rejecting dead-end infinite loops with `UnexpectedCycle`).
+fn validate_bounded_cycles(
+    parsed: &mut ParsedProcess,
+    outgoing: &BTreeMap<String, Vec<String>>,
+    locations: &SourceLocations,
+) {
+    let nodes: Vec<String> = parsed.nodes.keys().cloned().collect();
+    let sccs = tarjan_sccs(&nodes, outgoing);
+    for scc in sccs {
+        let is_cycle = scc.len() > 1
+            || scc.first().is_some_and(|node| {
+                outgoing
+                    .get(node)
+                    .is_some_and(|targets| targets.iter().any(|t| t == node))
+            });
+        if !is_cycle {
+            continue;
+        }
+        let scc_set: BTreeSet<&str> = scc.iter().map(String::as_str).collect();
+        let has_exit = scc.iter().any(|node| {
+            outgoing
+                .get(node)
+                .is_some_and(|targets| targets.iter().any(|t| !scc_set.contains(t.as_str())))
+        });
+        if !has_exit
+            && let Some(first) = scc.first()
+        {
+            let offset = parsed.nodes.get(first).map_or(0, |n| n.offset);
             parsed.diagnostics.push(locations.diagnostic(
-                *offset,
-                DiagnosticKind::UnbalancedGateway {
-                    gateway_id: join_id.clone(),
-                    detail: "join has no matching split".into(),
+                offset,
+                DiagnosticKind::UnexpectedCycle {
+                    node_id: first.clone(),
                 },
             ));
         }
     }
+}
+
+struct TarjanState<'a> {
+    outgoing: &'a BTreeMap<String, Vec<String>>,
+    index: usize,
+    indices: BTreeMap<String, usize>,
+    lowlinks: BTreeMap<String, usize>,
+    stack: Vec<String>,
+    on_stack: BTreeSet<String>,
+    sccs: Vec<Vec<String>>,
+}
+
+impl TarjanState<'_> {
+    fn strongconnect(&mut self, v: &str) {
+        let v_idx = self.index;
+        self.index += 1;
+        self.indices.insert(v.to_owned(), v_idx);
+        self.lowlinks.insert(v.to_owned(), v_idx);
+        self.stack.push(v.to_owned());
+        self.on_stack.insert(v.to_owned());
+
+        let targets = self.outgoing.get(v).cloned().unwrap_or_default();
+        for w in targets {
+            if !self.indices.contains_key(&w) {
+                self.strongconnect(&w);
+                let low_w = self.lowlinks[&w];
+                if let Some(low_v) = self.lowlinks.get_mut(v) {
+                    *low_v = (*low_v).min(low_w);
+                }
+            } else if self.on_stack.contains(&w) {
+                let idx_w = self.indices[&w];
+                if let Some(low_v) = self.lowlinks.get_mut(v) {
+                    *low_v = (*low_v).min(idx_w);
+                }
+            }
+        }
+
+        if self.lowlinks[v] == self.indices[v] {
+            let mut component = Vec::new();
+            while let Some(w) = self.stack.pop() {
+                self.on_stack.remove(&w);
+                let done = w == v;
+                component.push(w);
+                if done {
+                    break;
+                }
+            }
+            component.sort_unstable();
+            self.sccs.push(component);
+        }
+    }
+}
+
+fn tarjan_sccs(nodes: &[String], outgoing: &BTreeMap<String, Vec<String>>) -> Vec<Vec<String>> {
+    let mut state = TarjanState {
+        outgoing,
+        index: 0,
+        indices: BTreeMap::new(),
+        lowlinks: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        sccs: Vec::new(),
+    };
+    for node in nodes {
+        if !state.indices.contains_key(node) {
+            state.strongconnect(node);
+        }
+    }
+    state.sccs
 }
 
 fn analyze_join(

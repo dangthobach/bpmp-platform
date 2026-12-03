@@ -1,7 +1,80 @@
 {
   "owner_id": "human-runtime",
-  "manifest_version": "1.0.0",
+  "manifest_version": "1.1.0",
   "entries": [
+    {
+      "resource_type": "work_item",
+      "action": "query",
+      "capability": "task.read",
+      "supported_scope_types": ["own", "queue", "branch", "resource", "tenant"],
+      "readable_fields": [
+        "tenant_id",
+        "work_item_id",
+        "instance_id",
+        "workflow_type",
+        "workflow_version",
+        "node_id",
+        "task_type",
+        "assignee_id",
+        "candidate_group",
+        "form_key",
+        "status",
+        "decision",
+        "sla_deadline_epoch_ms",
+        "version",
+        "record_code",
+        "product_code",
+        "application_code",
+        "customer_code",
+        "customer_name",
+        "branch_code",
+        "branch_name",
+        "created_by",
+        "created_at_epoch_ms",
+        "updated_at_epoch_ms"
+      ],
+      "writable_fields": []
+    },
+    {
+      "resource_type": "work_item",
+      "action": "claim",
+      "capability": "task.claim",
+      "supported_scope_types": ["queue", "branch", "resource", "tenant"],
+      "readable_fields": ["work_item_id", "assignee_id", "version"],
+      "writable_fields": ["assignee_id"]
+    },
+    {
+      "resource_type": "work_item",
+      "action": "unclaim",
+      "capability": "task.unclaim",
+      "supported_scope_types": ["own", "queue", "branch", "resource", "tenant"],
+      "readable_fields": ["work_item_id", "assignee_id", "version"],
+      "writable_fields": ["assignee_id"]
+    },
+    {
+      "resource_type": "work_item",
+      "action": "complete",
+      "capability": "task.complete",
+      "supported_scope_types": ["own", "branch", "resource", "tenant"],
+      "readable_fields": ["work_item_id", "status", "version"],
+      "writable_fields": ["decision", "outputs", "form_version_id"]
+    },
+    {
+      "resource_type": "work_item",
+      "action": "delegate",
+      "capability": "task.delegate",
+      "supported_scope_types": ["own", "queue", "branch", "resource", "tenant"],
+      "readable_fields": ["work_item_id", "assignee_id", "candidate_group", "version"],
+      "writable_fields": ["assignee_id", "candidate_group", "reason"]
+    },
+    {
+      "resource_type": "work_item",
+      "action": "bulk",
+      "capability": "task.bulk",
+      "supported_scope_types": ["queue", "branch", "resource", "tenant"],
+      "readable_fields": ["work_item_id", "status", "version"],
+      "writable_fields": ["assignee_id", "candidate_group", "decision", "reason"]
+    },
     {
       "resource_type": "assignment_policy",
       "action": "query",

@@ -1,9 +1,13 @@
 //! Sandboxed in-process execution for versioned BPMP WebAssembly workers.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use anyhow::Error;
 use bpmp_domain_core::LocalWasmPolicy;
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use wasmtime::{Config, Engine, Module, ResourceLimiter, Store, Trap};
 
@@ -253,6 +257,177 @@ impl WasmtimeWorker {
         }
         let output_range = guest_range(output_offset, output_length, memory.data_size(&store))?;
         Ok(memory.data(&store)[output_range].to_vec())
+    }
+}
+
+struct CachedModuleEntry {
+    module: Arc<CompiledWasmModule>,
+    inserted_seq: u64,
+}
+
+/// Thread-safe bounded cache of pre-compiled WebAssembly modules bound to a single
+/// [`WasmtimeWorker`] engine.
+pub struct WasmModuleCache {
+    worker: WasmtimeWorker,
+    max_entries: usize,
+    entries: RwLock<BTreeMap<[u8; 32], CachedModuleEntry>>,
+    insert_sequence: AtomicU64,
+    compilation_count: AtomicU64,
+}
+
+impl WasmModuleCache {
+    /// Creates a module cache with its own [`WasmtimeWorker`] engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WasmWorkerError`] if `max_entries == 0` or the engine config is invalid.
+    pub fn new(config: &WasmWorkerConfig, max_entries: usize) -> Result<Self, WasmWorkerError> {
+        positive(max_entries, "max_entries")?;
+        let worker = WasmtimeWorker::new(config)?;
+        Ok(Self {
+            worker,
+            max_entries,
+            entries: RwLock::new(BTreeMap::new()),
+            insert_sequence: AtomicU64::new(0),
+            compilation_count: AtomicU64::new(0),
+        })
+    }
+
+    /// Returns a cached compiled module for `wasm` or compiles and caches it once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WasmWorkerError`] when limits are exceeded or compilation fails.
+    pub fn get_or_compile(
+        &self,
+        wasm: &[u8],
+        limits: &WasmExecutionLimits,
+    ) -> Result<Arc<CompiledWasmModule>, WasmWorkerError> {
+        limits.validate()?;
+        if wasm.len() > limits.max_module_bytes {
+            return Err(WasmWorkerError::ModuleTooLarge {
+                actual: wasm.len(),
+                configured_limit: limits.max_module_bytes,
+            });
+        }
+        let digest: [u8; 32] = Sha256::digest(wasm).into();
+        if let Some(existing) = self
+            .entries
+            .read()
+            .map_err(|_| WasmWorkerError::RuntimeConfiguration)?
+            .get(&digest)
+            .map(|entry| Arc::clone(&entry.module))
+        {
+            return Ok(existing);
+        }
+
+        let compiled = Arc::new(self.worker.compile(wasm, limits)?);
+        let mut guard = self
+            .entries
+            .write()
+            .map_err(|_| WasmWorkerError::RuntimeConfiguration)?;
+        if let Some(existing) = guard.get(&digest).map(|entry| Arc::clone(&entry.module)) {
+            return Ok(existing);
+        }
+        if guard.len() >= self.max_entries
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.inserted_seq)
+                .map(|(key, _)| *key)
+        {
+            guard.remove(&oldest_key);
+        }
+        let seq = self.insert_sequence.fetch_add(1, Ordering::Relaxed);
+        self.compilation_count.fetch_add(1, Ordering::Relaxed);
+        guard.insert(
+            digest,
+            CachedModuleEntry {
+                module: Arc::clone(&compiled),
+                inserted_seq: seq,
+            },
+        );
+        Ok(compiled)
+    }
+
+    /// Compiles (if uncached) and executes `wasm` in an isolated store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WasmWorkerError`] on compilation, ABI, resource, or trap failures.
+    pub fn execute_bytes(
+        &self,
+        wasm: &[u8],
+        input: &[u8],
+        limits: &WasmExecutionLimits,
+    ) -> Result<Vec<u8>, WasmWorkerError> {
+        let module = self.get_or_compile(wasm, limits)?;
+        self.worker.execute(&module, input, limits)
+    }
+
+    /// Returns the total number of fresh module compilations performed by this cache.
+    #[must_use]
+    pub fn compilation_count(&self) -> u64 {
+        self.compilation_count.load(Ordering::Relaxed)
+    }
+}
+
+/// Pool of [`WasmModuleCache`] instances keyed by `max_wasm_stack_bytes` so dynamic
+/// configuration reloads reuse already-compiled modules whenever stack limits match.
+pub struct WasmModuleCachePool {
+    max_entries_per_stack: usize,
+    caches: RwLock<BTreeMap<usize, Arc<WasmModuleCache>>>,
+}
+
+impl WasmModuleCachePool {
+    /// Creates a new cache pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WasmWorkerError`] when `max_entries_per_stack == 0`.
+    pub fn new(max_entries_per_stack: usize) -> Result<Self, WasmWorkerError> {
+        positive(max_entries_per_stack, "max_entries_per_stack")?;
+        Ok(Self {
+            max_entries_per_stack,
+            caches: RwLock::new(BTreeMap::new()),
+        })
+    }
+
+    /// Executes `wasm` using the cached engine/module matching `config.max_wasm_stack_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WasmWorkerError`] on configuration, compilation, or runtime failures.
+    pub fn execute(
+        &self,
+        config: &WasmWorkerConfig,
+        wasm: &[u8],
+        input: &[u8],
+        limits: &WasmExecutionLimits,
+    ) -> Result<Vec<u8>, WasmWorkerError> {
+        config.validate()?;
+        let cache = self.cache_for(config)?;
+        cache.execute_bytes(wasm, input, limits)
+    }
+
+    fn cache_for(&self, config: &WasmWorkerConfig) -> Result<Arc<WasmModuleCache>, WasmWorkerError> {
+        if let Some(existing) = self
+            .caches
+            .read()
+            .map_err(|_| WasmWorkerError::RuntimeConfiguration)?
+            .get(&config.max_wasm_stack_bytes)
+            .cloned()
+        {
+            return Ok(existing);
+        }
+        let created = Arc::new(WasmModuleCache::new(config, self.max_entries_per_stack)?);
+        let mut guard = self
+            .caches
+            .write()
+            .map_err(|_| WasmWorkerError::RuntimeConfiguration)?;
+        let entry = guard
+            .entry(config.max_wasm_stack_bytes)
+            .or_insert_with(|| Arc::clone(&created));
+        Ok(Arc::clone(entry))
     }
 }
 
@@ -681,5 +856,34 @@ mod tests {
             worker.execute(&module, b"input", &limits()),
             Err(WasmWorkerError::InstantiationFailed)
         );
+    }
+
+    #[test]
+    fn module_cache_compiles_once_and_reuses_across_concurrent_executions() {
+        let config = WasmWorkerConfig {
+            max_wasm_stack_bytes: 512 * 1024,
+        };
+        let cache = Arc::new(WasmModuleCache::new(&config, 8).unwrap());
+        let wasm = Arc::new(wat::parse_str(ECHO_MODULE).unwrap());
+
+        let handles = (0_u32..8)
+            .map(|idx| {
+                let cache = Arc::clone(&cache);
+                let wasm = Arc::clone(&wasm);
+                std::thread::spawn(move || {
+                    let payload = format!("payload-{idx}").into_bytes();
+                    let out = cache.execute_bytes(&wasm, &payload, &limits()).unwrap();
+                    assert_eq!(out, payload);
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(cache.compilation_count(), 1);
+
+        let pool = WasmModuleCachePool::new(4).unwrap();
+        let out = pool.execute(&config, &wasm, b"pooled", &limits()).unwrap();
+        assert_eq!(out, b"pooled");
     }
 }

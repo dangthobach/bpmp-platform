@@ -1,8 +1,10 @@
 use std::{env, error::Error, fs, io::Write, net::SocketAddr, path::PathBuf};
 
-use bpmn_compiler::{BpmnCompiler, CompileDiagnostic, CompilerLimits, SourceDocument};
+use bpmn_compiler::{
+    BpmnCompiler, CompilationProfile, CompileDiagnostic, CompilerLimits, SourceDocument,
+};
 use bpmp_contracts::compiler::v1::{
-    CompileBpmnRequest, CompileBpmnResponse, Diagnostic, GetWirArtifactRequest,
+    CompileBpmnRequest, CompileBpmnResponse, CompilerProfile, Diagnostic, GetWirArtifactRequest,
     GetWirArtifactResponse, ValidateBpmnRequest, ValidateBpmnResponse, ValidateDmnRequest,
     ValidateDmnResponse,
     bpmn_compiler_service_server::{BpmnCompilerService, BpmnCompilerServiceServer},
@@ -23,6 +25,14 @@ struct CompilerService {
     signer: Option<Ed25519Signer>,
     max_input_bytes: usize,
     artifact_directory: Option<PathBuf>,
+}
+
+fn compiler_for_profile(base: &BpmnCompiler, wire_profile: i32) -> BpmnCompiler {
+    let profile = match CompilerProfile::try_from(wire_profile).ok() {
+        Some(CompilerProfile::Standard) => CompilationProfile::Standard,
+        _ => CompilationProfile::Strict,
+    };
+    BpmnCompiler::with_profile(base.limits(), profile)
 }
 
 #[tonic::async_trait]
@@ -93,7 +103,8 @@ impl BpmnCompilerService for CompilerService {
                 bytes: &source.content,
             })
             .collect::<Vec<_>>();
-        let compiled = self.compiler.compile_with_models(
+        let profile_compiler = compiler_for_profile(&self.compiler, request.profile);
+        let compiled = profile_compiler.compile_with_models(
             SourceDocument {
                 name: &request.bpmn_source_name,
                 bytes: &request.bpmn_xml,
@@ -200,7 +211,8 @@ impl BpmnCompilerService for CompilerService {
             name: &request.source_name,
             bytes: &request.bpmn_xml,
         };
-        let result = self.compiler.compile(
+        let compiler = compiler_for_profile(&self.compiler, request.profile);
+        let result = compiler.compile(
             source,
             &request.tenant_id,
             &format!("{}-r{}", request.process_model_id, request.draft_revision),

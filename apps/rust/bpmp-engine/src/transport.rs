@@ -26,6 +26,11 @@ pub trait CommandDefinitionProviderPort: Send + Sync {
     /// # Errors
     ///
     /// Returns an adapter-safe description when the definition is unavailable.
+    /// Resolves canonical branch ancestry from the organization service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when the branch scope cannot be resolved.
     fn resolve(
         &self,
         tenant_id: &TenantId,
@@ -35,6 +40,11 @@ pub trait CommandDefinitionProviderPort: Send + Sync {
 
     /// Returns whether a workflow version is active for new instances.
     /// `None` preserves legacy static deployments without an activation record.
+    /// Returns whether an explicit workflow version is currently active.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when the active-version lookup cannot be queried.
     fn is_active_version(
         &self,
         _tenant_id: &TenantId,
@@ -57,6 +67,11 @@ pub trait EngineCommandHandlerPort: Send + Sync + 'static {
 /// Resolves branch ancestry from the organization owner using the command-bound
 /// workload proof. Implementations must fail closed on transport or validation errors.
 pub trait BranchScopeResolverPort: Send + Sync + 'static {
+    /// Resolves canonical branch ancestry from the organization service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when the branch scope cannot be resolved.
     fn resolve(
         &self,
         tenant_id: &TenantId,
@@ -126,6 +141,11 @@ impl<C, S, A, D> AuthoritativeCommandHandler<C, S, A, D> {
 }
 
 impl<T: CommandDefinitionProviderPort + ?Sized> CommandDefinitionProviderPort for Arc<T> {
+    /// Resolves canonical branch ancestry from the organization service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when the branch scope cannot be resolved.
     fn resolve(
         &self,
         tenant_id: &TenantId,
@@ -135,6 +155,11 @@ impl<T: CommandDefinitionProviderPort + ?Sized> CommandDefinitionProviderPort fo
         (**self).resolve(tenant_id, workflow_type, workflow_version)
     }
 
+    /// Returns whether an explicit workflow version is currently active.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when the active-version lookup cannot be queried.
     fn is_active_version(
         &self,
         tenant_id: &TenantId,
@@ -186,11 +211,15 @@ where
         self.engine
             .verify_command_proofs(&definition, &request)
             .map_err(TransportError::Engine)?;
-        let branch_id = if matches!(
+        let (branch_id, preloaded) = if matches!(
             &request.command,
             bpmp_domain_core::Command::StartWorkflow { .. }
+                | bpmp_domain_core::Command::StartChildWorkflow { .. }
         ) {
-            configured_branch_id(&definition).map_err(TransportError::Engine)?
+            (
+                configured_branch_id(&definition).map_err(TransportError::Engine)?,
+                None,
+            )
         } else {
             let loaded = self
                 .engine
@@ -202,14 +231,19 @@ where
                 .iter()
                 .map(|event| event.event.clone())
                 .collect::<Vec<_>>();
-            rehydrate(loaded.snapshot.map(|snapshot| snapshot.state), &events).resource_branch_id
+            let branch = rehydrate(
+                loaded.snapshot.as_ref().map(|snapshot| snapshot.state.clone()),
+                &events,
+            )
+            .resource_branch_id;
+            (branch, Some(loaded))
         };
         if let Some(branch_id) = branch_id {
-            let resolver = self
+            let branch_resolver = self
                 .branch_scope_resolver
                 .as_ref()
                 .ok_or(TransportError::BranchScopeResolverUnavailable)?;
-            let resolved = resolver
+            let resolved = branch_resolver
                 .resolve(
                     &request.tenant_id,
                     &branch_id,
@@ -221,7 +255,7 @@ where
         }
         let outcome = self
             .engine
-            .handle(&definition, request)
+            .handle_preloaded(&definition, request, preloaded)
             .map_err(TransportError::Engine)?;
         let (result, duplicate) = match outcome {
             HandleOutcome::Committed(result) => (result, false),
@@ -421,9 +455,25 @@ fn map_command(
         }
         WireCommand::StartWorkflow(value) => {
             variables = map_workflow_variables(&value.initial_variables)?;
-            Command::StartWorkflow {
-                tenant_id: tenant_id.clone(),
-                occurred_at_epoch_ms,
+            if value.parent_instance_id.is_empty() {
+                Command::StartWorkflow {
+                    tenant_id: tenant_id.clone(),
+                    occurred_at_epoch_ms,
+                }
+            } else {
+                Command::StartChildWorkflow {
+                    tenant_id: tenant_id.clone(),
+                    parent_instance_id: InstanceId::new(value.parent_instance_id.clone())
+                        .map_err(invalid("parent_instance_id"))?,
+                    parent_node_id: node_id(&value.parent_node_id)?,
+                    root_instance_id: InstanceId::new(if value.root_instance_id.is_empty() {
+                        value.parent_instance_id.clone()
+                    } else {
+                        value.root_instance_id.clone()
+                    })
+                    .map_err(invalid("root_instance_id"))?,
+                    occurred_at_epoch_ms,
+                }
             }
         }
         WireCommand::CompleteServiceTask(value) => Command::CompleteServiceTask {
@@ -440,6 +490,7 @@ fn map_command(
         },
         WireCommand::CompleteScriptTask(value) => Command::CompleteScriptTask {
             node_id: node_id(&value.node_id)?,
+            outputs: map_workflow_variables(&value.outputs)?,
             occurred_at_epoch_ms,
         },
         WireCommand::CompleteMultiInstanceIteration(value) => {
@@ -451,6 +502,38 @@ fn map_command(
         }
         WireCommand::TriggerBoundaryEvent(value) => Command::TriggerBoundaryEvent {
             boundary_event_id: node_id(&value.boundary_event_id)?,
+            occurred_at_epoch_ms,
+        },
+        WireCommand::SuspendWorkflow(value) => Command::SuspendWorkflow {
+            reason: value.reason.clone(),
+            occurred_at_epoch_ms,
+        },
+        WireCommand::ResumeWorkflow(_) => Command::ResumeWorkflow {
+            occurred_at_epoch_ms,
+        },
+        WireCommand::CancelWorkflow(value) => Command::CancelWorkflow {
+            reason: value.reason.clone(),
+            occurred_at_epoch_ms,
+        },
+        WireCommand::SetVariables(value) => Command::SetVariables {
+            scope_instance_id: if value.scope_instance_id.is_empty() {
+                None
+            } else {
+                Some(
+                    bpmp_domain_core::ScopeInstanceId::new(value.scope_instance_id.clone())
+                        .map_err(invalid("scope_instance_id"))?,
+                )
+            },
+            variables: map_workflow_variables(&value.variables)?,
+            local: value.local,
+            occurred_at_epoch_ms,
+        },
+        WireCommand::CompleteCallActivity(value) => Command::CompleteCallActivity {
+            node_id: node_id(&value.node_id)?,
+            child_instance_id: InstanceId::new(value.child_instance_id.clone())
+                .map_err(invalid("child_instance_id"))?,
+            outputs: map_workflow_variables(&value.outputs)?,
+            error_code: (!value.error_code.is_empty()).then(|| value.error_code.clone()),
             occurred_at_epoch_ms,
         },
     };
@@ -466,7 +549,9 @@ fn command_resource<'a>(
         Command::EvaluateCaseSentries { case_id, .. } => {
             (case_id.as_str(), "EVALUATE_CASE_SENTRIES")
         }
-        Command::StartWorkflow { .. } => (definition.start_node.as_str(), "START"),
+        Command::StartWorkflow { .. } | Command::StartChildWorkflow { .. } => {
+            (definition.start_node.as_str(), "START")
+        }
         Command::CompleteServiceTask { node_id, .. } => (node_id.as_str(), "COMPLETE_SERVICE_TASK"),
         Command::CompleteUserTask { node_id, .. } => (node_id.as_str(), "COMPLETE_USER_TASK"),
         Command::CompleteScriptTask { node_id, .. } => (node_id.as_str(), "COMPLETE_SCRIPT_TASK"),
@@ -476,6 +561,13 @@ fn command_resource<'a>(
         Command::TriggerBoundaryEvent {
             boundary_event_id, ..
         } => (boundary_event_id.as_str(), "TRIGGER_BOUNDARY_EVENT"),
+        Command::SuspendWorkflow { .. } => (definition.start_node.as_str(), "SUSPEND_WORKFLOW"),
+        Command::ResumeWorkflow { .. } => (definition.start_node.as_str(), "RESUME_WORKFLOW"),
+        Command::CancelWorkflow { .. } => (definition.start_node.as_str(), "CANCEL_WORKFLOW"),
+        Command::SetVariables { .. } => (definition.start_node.as_str(), "SET_VARIABLES"),
+        Command::CompleteCallActivity { node_id, .. } => {
+            (node_id.as_str(), "COMPLETE_CALL_ACTIVITY")
+        }
     }
 }
 
@@ -491,12 +583,34 @@ fn workflow_variable_from_wire(
         .as_ref()
         .ok_or(TransportError::InvalidField("case_fact.value"))?
     {
+        Value::NullValue(_) => WorkflowValue::Null,
         Value::BooleanValue(value) => WorkflowValue::Boolean(*value),
         Value::IntegerValue(value) => WorkflowValue::Integer(*value),
+        Value::FloatValue(value) => WorkflowValue::float(*value)
+            .map_err(|_| TransportError::InvalidField("workflow_variable.float_value"))?,
+        Value::DecimalValue(value) => WorkflowValue::decimal(value.clone())
+            .map_err(|_| TransportError::InvalidField("workflow_variable.decimal_value"))?,
         Value::StringValue(value) => WorkflowValue::String(value.clone()),
+        Value::TimestampEpochMs(value) => WorkflowValue::Timestamp(*value),
         Value::ListValue(value) => workflow_value_list_from_wire(value, 0)?,
+        Value::MapValue(map) => workflow_value_map_from_wire(map, 0)?,
     };
     Ok((variable.name.clone(), value))
+}
+
+fn workflow_value_map_from_wire(
+    map: &bpmp_contracts::engine::v1::WorkflowValueMap,
+    depth: usize,
+) -> Result<WorkflowValue, TransportError> {
+    if depth > 16 || map.entries.len() > 256 {
+        return Err(TransportError::InvalidField("workflow_variable.map_value"));
+    }
+    let mut entries = BTreeMap::new();
+    for entry in &map.entries {
+        let (k, v) = workflow_variable_from_wire(entry)?;
+        entries.insert(k, v);
+    }
+    Ok(WorkflowValue::Map(entries))
 }
 
 fn workflow_value_list_from_wire(
@@ -516,10 +630,17 @@ fn workflow_value_list_from_wire(
                 .as_ref()
                 .ok_or(TransportError::InvalidField("workflow_variable.list_item"))?
             {
+                Value::NullValue(_) => Ok(WorkflowValue::Null),
                 Value::BooleanValue(value) => Ok(WorkflowValue::Boolean(*value)),
                 Value::IntegerValue(value) => Ok(WorkflowValue::Integer(*value)),
+                Value::FloatValue(value) => WorkflowValue::float(*value)
+                    .map_err(|_| TransportError::InvalidField("workflow_variable.float_value")),
+                Value::DecimalValue(value) => WorkflowValue::decimal(value.clone())
+                    .map_err(|_| TransportError::InvalidField("workflow_variable.decimal_value")),
                 Value::StringValue(value) => Ok(WorkflowValue::String(value.clone())),
+                Value::TimestampEpochMs(value) => Ok(WorkflowValue::Timestamp(*value)),
                 Value::ListValue(value) => workflow_value_list_from_wire(value, depth + 1),
+                Value::MapValue(map) => workflow_value_map_from_wire(map, depth + 1),
             }
         })
         .collect::<Result<Vec<_>, TransportError>>()?;

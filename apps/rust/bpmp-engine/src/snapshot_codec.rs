@@ -1,18 +1,20 @@
+use std::collections::BTreeMap;
+
 use bpmp_contracts::engine::v1 as wire;
 use bpmp_domain_core::{
-    ActiveBoundarySubscription, ActiveCase, ActiveExecutionScope, ActiveMultiInstance,
-    BoundaryTimerKind, BoundaryTrigger, CaseId, CaseLifecycle, CaseModelId, CasePlanItemKind,
-    CasePlanItemState, CasePlanItemStatus, ConfigVersion, IdentifierError, InstanceId,
-    InstanceState, KeyScope, Lifecycle, MultiInstanceMode, NodeId, PendingGatewayJoin, PlanItemId,
-    PolicyVersion, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowValue,
-    WorkflowVersion,
+    ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow, ActiveExecutionScope,
+    ActiveMultiInstance, BoundaryTimerKind, BoundaryTrigger, CaseId, CaseLifecycle, CaseModelId,
+    CasePlanItemKind, CasePlanItemState, CasePlanItemStatus, ConfigVersion, IdentifierError,
+    InstanceId, InstanceState, KeyScope, Lifecycle, MultiInstanceMode, NodeId, PendingGatewayJoin,
+    PlanItemId, PolicyVersion, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType,
+    WorkflowValue, WorkflowVersion,
 };
 use prost::Message;
 use thiserror::Error;
 
 use crate::SnapshotEnvelope;
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 
 pub struct SnapshotCodec;
 
@@ -39,9 +41,9 @@ fn upcast(
 ) -> Result<wire::WorkflowSnapshot, SnapshotCodecError> {
     match snapshot.schema_version {
         SNAPSHOT_SCHEMA_VERSION => Ok(snapshot),
-        // Older snapshots predate some or all immutable branch metadata.
-        // Existing branch IDs remain readable; missing ancestry stays empty.
-        0 | 1 | 2 => {
+        // Older snapshots predate immutable branch metadata and Phase 1 execution state.
+        // Missing optional/repeated fields default cleanly to None/empty.
+        0..=3 => {
             snapshot.schema_version = SNAPSHOT_SCHEMA_VERSION;
             Ok(snapshot)
         }
@@ -51,14 +53,31 @@ fn upcast(
 
 #[allow(clippy::too_many_lines)]
 fn to_wire(snapshot: &SnapshotEnvelope) -> wire::WorkflowSnapshot {
-    let (lifecycle, active_node_id) = match &snapshot.state.lifecycle {
-        Lifecycle::Initial => (wire::WorkflowLifecycle::Initial, String::new()),
-        Lifecycle::Active { active_node } => {
-            (wire::WorkflowLifecycle::Active, active_node.to_string())
-        }
-        Lifecycle::Completed => (wire::WorkflowLifecycle::Completed, String::new()),
+    let (lifecycle, active_node_id, suspended_active_node_id) = match &snapshot.state.lifecycle {
+        Lifecycle::Initial => (wire::WorkflowLifecycle::Initial, String::new(), String::new()),
+        Lifecycle::Active { active_node } => (
+            wire::WorkflowLifecycle::Active,
+            active_node.to_string(),
+            String::new(),
+        ),
+        Lifecycle::Suspended { active_node } => (
+            wire::WorkflowLifecycle::Suspended,
+            String::new(),
+            active_node.to_string(),
+        ),
+        Lifecycle::Completed => (
+            wire::WorkflowLifecycle::Completed,
+            String::new(),
+            String::new(),
+        ),
+        Lifecycle::Cancelled => (
+            wire::WorkflowLifecycle::Cancelled,
+            String::new(),
+            String::new(),
+        ),
         Lifecycle::TerminatedForCompliance => (
             wire::WorkflowLifecycle::TerminatedForCompliance,
+            String::new(),
             String::new(),
         ),
     };
@@ -166,6 +185,49 @@ fn to_wire(snapshot: &SnapshotEnvelope) -> wire::WorkflowSnapshot {
             .iter()
             .map(active_case_to_wire)
             .collect(),
+        parent_instance_id: snapshot
+            .state
+            .parent_instance_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        parent_node_id: snapshot
+            .state
+            .parent_node_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        root_instance_id: snapshot
+            .state
+            .root_instance_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        active_child_workflows: snapshot
+            .state
+            .active_child_workflows
+            .iter()
+            .map(|(node_id, child)| wire::ActiveChildWorkflow {
+                node_id: node_id.to_string(),
+                child_instance_id: child.child_instance_id.to_string(),
+                called_workflow: child.called_workflow.to_string(),
+                called_version: child
+                    .called_version
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            })
+            .collect(),
+        suspended_active_node_id,
+        node_loop_counters: snapshot
+            .state
+            .node_loop_counts
+            .iter()
+            .map(|(node_id, iterations)| wire::NodeLoopCounter {
+                node_id: node_id.to_string(),
+                iterations: *iterations,
+            })
+            .collect(),
     }
 }
 
@@ -203,6 +265,7 @@ fn active_execution_scope_to_wire(
             .as_ref()
             .map(ToString::to_string),
         invocation: scope.invocation,
+        local_variables: workflow_variables_to_wire(&scope.local_variables),
     }
 }
 
@@ -228,13 +291,18 @@ fn valid_resource_branch_scope(
         && ancestry.iter().all(|branch| !branch.trim().is_empty())
 }
 
+#[allow(clippy::too_many_lines)]
 fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, SnapshotCodecError> {
     if snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION {
         return Err(SnapshotCodecError::UnsupportedSchema(
             snapshot.schema_version,
         ));
     }
-    let lifecycle = lifecycle_from_wire(snapshot.lifecycle, snapshot.active_node_id)?;
+    let lifecycle = lifecycle_from_wire(
+        snapshot.lifecycle,
+        snapshot.active_node_id,
+        snapshot.suspended_active_node_id,
+    )?;
     let active_tokens = snapshot
         .active_tokens
         .into_iter()
@@ -252,7 +320,10 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
         .pending_gateway_joins
         .into_iter()
         .map(|join| {
-            if join.expected_tokens == 0 || join.arrived_tokens >= join.expected_tokens {
+            let valid_structured =
+                join.expected_tokens > 0 && join.arrived_tokens < join.expected_tokens;
+            let valid_unstructured = join.expected_tokens == 0 && join.arrived_tokens > 0;
+            if !valid_structured && !valid_unstructured {
                 return Err(SnapshotCodecError::InvalidTokenState);
             }
             Ok((
@@ -293,6 +364,42 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
     ) {
         return Err(SnapshotCodecError::InvalidResourceBranchScope);
     }
+    let active_child_workflows = snapshot
+        .active_child_workflows
+        .into_iter()
+        .map(|child| {
+            Ok((
+                identifier(NodeId::new, child.node_id, "child_workflow.node_id")?,
+                ActiveChildWorkflow {
+                    child_instance_id: identifier(
+                        InstanceId::new,
+                        child.child_instance_id,
+                        "child_workflow.child_instance_id",
+                    )?,
+                    called_workflow: identifier(
+                        WorkflowType::new,
+                        child.called_workflow,
+                        "child_workflow.called_workflow",
+                    )?,
+                    called_version: optional_non_empty(child.called_version)
+                        .map(|v| {
+                            identifier(WorkflowVersion::new, v, "child_workflow.called_version")
+                        })
+                        .transpose()?,
+                },
+            ))
+        })
+        .collect::<Result<_, _>>()?;
+    let node_loop_counts = snapshot
+        .node_loop_counters
+        .into_iter()
+        .map(|counter| {
+            Ok((
+                identifier(NodeId::new, counter.node_id, "node_loop.node_id")?,
+                counter.iterations,
+            ))
+        })
+        .collect::<Result<_, _>>()?;
     Ok(SnapshotEnvelope {
         tenant_id: identifier(TenantId::new, snapshot.tenant_id, "tenant_id")?,
         instance_id: identifier(InstanceId::new, snapshot.instance_id, "instance_id")?,
@@ -308,6 +415,15 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
             resource_branch_id,
             resource_branch_ancestry: snapshot.resource_branch_ancestry,
             organization_version: snapshot.organization_version,
+            parent_instance_id: optional_non_empty(snapshot.parent_instance_id)
+                .map(|v| identifier(InstanceId::new, v, "parent_instance_id"))
+                .transpose()?,
+            parent_node_id: optional_non_empty(snapshot.parent_node_id)
+                .map(|v| identifier(NodeId::new, v, "parent_node_id"))
+                .transpose()?,
+            root_instance_id: optional_non_empty(snapshot.root_instance_id)
+                .map(|v| identifier(InstanceId::new, v, "root_instance_id"))
+                .transpose()?,
             variables: snapshot
                 .variables
                 .into_iter()
@@ -319,6 +435,8 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
             active_boundary_subscriptions,
             active_scopes: scope_state.active_scopes,
             scope_invocation_counts: scope_state.invocation_counts,
+            active_child_workflows,
+            node_loop_counts,
             active_cases,
         },
         config_version: identifier(
@@ -342,16 +460,47 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
 fn lifecycle_from_wire(
     lifecycle: i32,
     active_node_id: String,
+    suspended_active_node_id: String,
 ) -> Result<Lifecycle, SnapshotCodecError> {
     match wire::WorkflowLifecycle::try_from(lifecycle)
         .map_err(|_| SnapshotCodecError::InvalidLifecycle(lifecycle))?
     {
-        wire::WorkflowLifecycle::Initial if active_node_id.is_empty() => Ok(Lifecycle::Initial),
-        wire::WorkflowLifecycle::Active if !active_node_id.is_empty() => Ok(Lifecycle::Active {
-            active_node: identifier(NodeId::new, active_node_id, "active_node_id")?,
-        }),
-        wire::WorkflowLifecycle::Completed if active_node_id.is_empty() => Ok(Lifecycle::Completed),
-        wire::WorkflowLifecycle::TerminatedForCompliance if active_node_id.is_empty() => {
+        wire::WorkflowLifecycle::Initial
+            if active_node_id.is_empty() && suspended_active_node_id.is_empty() =>
+        {
+            Ok(Lifecycle::Initial)
+        }
+        wire::WorkflowLifecycle::Active
+            if !active_node_id.is_empty() && suspended_active_node_id.is_empty() =>
+        {
+            Ok(Lifecycle::Active {
+                active_node: identifier(NodeId::new, active_node_id, "active_node_id")?,
+            })
+        }
+        wire::WorkflowLifecycle::Suspended
+            if active_node_id.is_empty() && !suspended_active_node_id.is_empty() =>
+        {
+            Ok(Lifecycle::Suspended {
+                active_node: identifier(
+                    NodeId::new,
+                    suspended_active_node_id,
+                    "suspended_active_node_id",
+                )?,
+            })
+        }
+        wire::WorkflowLifecycle::Completed
+            if active_node_id.is_empty() && suspended_active_node_id.is_empty() =>
+        {
+            Ok(Lifecycle::Completed)
+        }
+        wire::WorkflowLifecycle::Cancelled
+            if active_node_id.is_empty() && suspended_active_node_id.is_empty() =>
+        {
+            Ok(Lifecycle::Cancelled)
+        }
+        wire::WorkflowLifecycle::TerminatedForCompliance
+            if active_node_id.is_empty() && suspended_active_node_id.is_empty() =>
+        {
             Ok(Lifecycle::TerminatedForCompliance)
         }
         lifecycle => Err(SnapshotCodecError::InconsistentLifecycle(lifecycle)),
@@ -427,6 +576,11 @@ fn active_execution_scope_from_wire(
                 })
                 .transpose()?,
             invocation: scope.invocation,
+            local_variables: scope
+                .local_variables
+                .into_iter()
+                .map(workflow_variable_from_wire)
+                .collect::<Result<_, _>>()?,
         },
     ))
 }
@@ -497,13 +651,36 @@ const fn case_plan_item_status_name(status: CasePlanItemStatus) -> &'static str 
     }
 }
 
+fn workflow_variables_to_wire(
+    variables: &BTreeMap<String, WorkflowValue>,
+) -> Vec<wire::WorkflowVariable> {
+    variables
+        .iter()
+        .map(|(name, value)| wire::WorkflowVariable {
+            name: name.clone(),
+            value: Some(workflow_value_to_wire(value)),
+        })
+        .collect()
+}
+
 fn workflow_value_to_wire(value: &WorkflowValue) -> wire::workflow_variable::Value {
     match value {
+        WorkflowValue::Null => wire::workflow_variable::Value::NullValue(true),
         WorkflowValue::Boolean(value) => wire::workflow_variable::Value::BooleanValue(*value),
         WorkflowValue::Integer(value) => wire::workflow_variable::Value::IntegerValue(*value),
+        WorkflowValue::Float(value) => wire::workflow_variable::Value::FloatValue(value.value()),
+        WorkflowValue::Decimal(value) => wire::workflow_variable::Value::DecimalValue(value.clone()),
         WorkflowValue::String(value) => wire::workflow_variable::Value::StringValue(value.clone()),
+        WorkflowValue::Timestamp(value) => {
+            wire::workflow_variable::Value::TimestampEpochMs(*value)
+        }
         WorkflowValue::List(items) => {
             wire::workflow_variable::Value::ListValue(workflow_value_list_to_wire(items))
+        }
+        WorkflowValue::Map(entries) => {
+            wire::workflow_variable::Value::MapValue(wire::WorkflowValueMap {
+                entries: workflow_variables_to_wire(entries),
+            })
         }
     }
 }
@@ -516,10 +693,22 @@ fn workflow_variable_from_wire(
         .value
         .ok_or(SnapshotCodecError::MissingWorkflowVariableValue)?
     {
+        wire::workflow_variable::Value::NullValue(_) => WorkflowValue::Null,
         wire::workflow_variable::Value::BooleanValue(value) => WorkflowValue::Boolean(value),
         wire::workflow_variable::Value::IntegerValue(value) => WorkflowValue::Integer(value),
+        wire::workflow_variable::Value::FloatValue(value) => WorkflowValue::float(value)
+            .map_err(|_| SnapshotCodecError::MissingWorkflowVariableValue)?,
+        wire::workflow_variable::Value::DecimalValue(value) => WorkflowValue::decimal(value)
+            .map_err(|_| SnapshotCodecError::MissingWorkflowVariableValue)?,
         wire::workflow_variable::Value::StringValue(value) => WorkflowValue::String(value),
+        wire::workflow_variable::Value::TimestampEpochMs(value) => WorkflowValue::Timestamp(value),
         wire::workflow_variable::Value::ListValue(value) => workflow_value_list_from_wire(value)?,
+        wire::workflow_variable::Value::MapValue(map) => WorkflowValue::Map(
+            map.entries
+                .into_iter()
+                .map(workflow_variable_from_wire)
+                .collect::<Result<_, _>>()?,
+        ),
     };
     Ok((name, value))
 }
@@ -615,10 +804,17 @@ fn workflow_value_list_to_wire(items: &[WorkflowValue]) -> wire::WorkflowValueLi
 fn workflow_value_item_to_wire(value: &WorkflowValue) -> wire::WorkflowValueItem {
     use wire::workflow_value_item::Value;
     let value = match value {
+        WorkflowValue::Null => Value::NullValue(true),
         WorkflowValue::Boolean(value) => Value::BooleanValue(*value),
         WorkflowValue::Integer(value) => Value::IntegerValue(*value),
+        WorkflowValue::Float(value) => Value::FloatValue(value.value()),
+        WorkflowValue::Decimal(value) => Value::DecimalValue(value.clone()),
         WorkflowValue::String(value) => Value::StringValue(value.clone()),
+        WorkflowValue::Timestamp(value) => Value::TimestampEpochMs(*value),
         WorkflowValue::List(items) => Value::ListValue(workflow_value_list_to_wire(items)),
+        WorkflowValue::Map(entries) => Value::MapValue(wire::WorkflowValueMap {
+            entries: workflow_variables_to_wire(entries),
+        }),
     };
     wire::WorkflowValueItem { value: Some(value) }
 }
@@ -642,10 +838,22 @@ fn workflow_value_item_from_wire(
         .value
         .ok_or(SnapshotCodecError::MissingWorkflowVariableValue)?
     {
+        Value::NullValue(_) => Ok(WorkflowValue::Null),
         Value::BooleanValue(value) => Ok(WorkflowValue::Boolean(value)),
         Value::IntegerValue(value) => Ok(WorkflowValue::Integer(value)),
+        Value::FloatValue(value) => WorkflowValue::float(value)
+            .map_err(|_| SnapshotCodecError::MissingWorkflowVariableValue),
+        Value::DecimalValue(value) => WorkflowValue::decimal(value)
+            .map_err(|_| SnapshotCodecError::MissingWorkflowVariableValue),
         Value::StringValue(value) => Ok(WorkflowValue::String(value)),
+        Value::TimestampEpochMs(value) => Ok(WorkflowValue::Timestamp(value)),
         Value::ListValue(value) => workflow_value_list_from_wire(value),
+        Value::MapValue(map) => Ok(WorkflowValue::Map(
+            map.entries
+                .into_iter()
+                .map(workflow_variable_from_wire)
+                .collect::<Result<_, _>>()?,
+        )),
     }
 }
 
@@ -832,10 +1040,16 @@ mod tests {
                         start_node_id: NodeId::new("review-start").unwrap(),
                         parent_scope_instance_id: None,
                         invocation: 1,
+                        local_variables: std::collections::BTreeMap::new(),
                     },
                 )]
                 .into(),
                 scope_invocation_counts: [(NodeId::new("review").unwrap(), 1)].into(),
+                parent_instance_id: None,
+                parent_node_id: None,
+                root_instance_id: None,
+                active_child_workflows: std::collections::BTreeMap::new(),
+                node_loop_counts: std::collections::BTreeMap::new(),
                 active_cases: [(
                     CaseId::new("case-1").unwrap(),
                     ActiveCase {
@@ -862,6 +1076,96 @@ mod tests {
         assert_eq!(
             SnapshotCodec::decode(&SnapshotCodec::encode(&expected)).unwrap(),
             expected
+        );
+    }
+
+    #[test]
+    fn legacy_v3_snapshot_upcasts_to_v4_and_v4_fields_round_trip() {
+        let mut envelope = SnapshotEnvelope {
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            instance_id: InstanceId::new("instance-child").unwrap(),
+            workflow_type: WorkflowType::new("order").unwrap(),
+            workflow_version: WorkflowVersion::new("1").unwrap(),
+            state: InstanceState {
+                lifecycle: Lifecycle::Suspended {
+                    active_node: NodeId::new("charge").unwrap(),
+                },
+                sequence: 12,
+                resource_branch_id: None,
+                resource_branch_ancestry: Vec::new(),
+                organization_version: 0,
+                variables: [
+                    (
+                        "decimal".into(),
+                        WorkflowValue::decimal("42.50".into()).unwrap(),
+                    ),
+                    ("null".into(), WorkflowValue::Null),
+                ]
+                .into(),
+                active_tokens: std::collections::BTreeMap::new(),
+                pending_gateway_joins: [(
+                    NodeId::new("or_join").unwrap(),
+                    bpmp_domain_core::PendingGatewayJoin {
+                        expected_tokens: 0,
+                        arrived_tokens: 1,
+                    },
+                )]
+                .into(),
+                active_multi_instances: std::collections::BTreeMap::new(),
+                active_boundary_subscriptions: std::collections::BTreeMap::new(),
+                active_scopes: [(
+                    ScopeInstanceId::new("sub#1").unwrap(),
+                    ActiveExecutionScope {
+                        scope_node_id: NodeId::new("sub").unwrap(),
+                        start_node_id: NodeId::new("sub_start").unwrap(),
+                        parent_scope_instance_id: None,
+                        invocation: 1,
+                        local_variables: [("scoped".into(), WorkflowValue::Integer(7))].into(),
+                    },
+                )]
+                .into(),
+                scope_invocation_counts: [(NodeId::new("sub").unwrap(), 1)].into(),
+                parent_instance_id: Some(InstanceId::new("instance-parent").unwrap()),
+                parent_node_id: Some(NodeId::new("call_sub").unwrap()),
+                root_instance_id: Some(InstanceId::new("instance-root").unwrap()),
+                active_child_workflows: [(
+                    NodeId::new("call_nested").unwrap(),
+                    bpmp_domain_core::ActiveChildWorkflow {
+                        child_instance_id: InstanceId::new("instance-grandchild").unwrap(),
+                        called_workflow: WorkflowType::new("grandchild").unwrap(),
+                        called_version: Some(WorkflowVersion::new("3").unwrap()),
+                    },
+                )]
+                .into(),
+                node_loop_counts: [(NodeId::new("retry_task").unwrap(), 4)].into(),
+                active_cases: std::collections::BTreeMap::new(),
+            },
+            config_version: ConfigVersion::new("config-7").unwrap(),
+            policy_version: PolicyVersion::new("policy-3").unwrap(),
+            encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
+        };
+        assert_eq!(
+            SnapshotCodec::decode(&SnapshotCodec::encode(&envelope)).unwrap(),
+            envelope
+        );
+
+        // Simulate a v3 wire snapshot by clearing v4 fields and downgrading schema_version to 3.
+        envelope.state.lifecycle = Lifecycle::Active {
+            active_node: NodeId::new("charge").unwrap(),
+        };
+        envelope.state.variables.clear();
+        envelope.state.pending_gateway_joins.clear();
+        envelope.state.active_scopes.clear();
+        envelope.state.parent_instance_id = None;
+        envelope.state.parent_node_id = None;
+        envelope.state.root_instance_id = None;
+        envelope.state.active_child_workflows.clear();
+        envelope.state.node_loop_counts.clear();
+        let mut wire_v3 = wire::WorkflowSnapshot::decode(SnapshotCodec::encode(&envelope).as_slice()).unwrap();
+        wire_v3.schema_version = 3;
+        assert_eq!(
+            SnapshotCodec::decode(&wire_v3.encode_to_vec()).unwrap(),
+            envelope
         );
     }
 }

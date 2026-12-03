@@ -16,12 +16,17 @@ use bpmp_contracts::raft::v1::{
     InstallSnapshotResponse as WireInstallSnapshotResponse, VoteRequest as WireVoteRequest,
     VoteResponse as WireVoteResponse,
 };
-use bpmp_domain_core::{ActorId, CommandId, IdempotencyKey, InstanceId, TenantId};
+use bpmp_domain_core::{ActorId, CommandId, IdempotencyKey, InstanceId, NodeId, TenantId};
 use bpmp_engine::{
-    CommitOutcome, CommitRequest, CommittedResult, EngineCommandHandlerPort, EngineError,
-    HistoryPage, HistoryReadPort, LoadedInstance, LocalTaskActivation, RemoteTask, RemoteTaskClaim,
+    BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort, BoundarySignal,
+    CallActivityRuntimeError, CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer,
+    CommitOutcome, CommitRequest, CommittedResult, DeadLetterEntry, DeadLetterReplayError,
+    DeadLetterReplayStorePort, EngineCommandHandlerPort, EngineError, HistoryPage, HistoryReadPort,
+    LoadedInstance, LocalTaskActivation, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
+    OutboxError, OutboxRecord, OutboxStorePort, RemoteTask, RemoteTaskClaim,
     RemoteTaskClaimRequest, RemoteTaskEnqueueOutcome, RemoteTaskError, RemoteTaskFailureOutcome,
-    RemoteTaskIngressPort, RemoteTaskStorePort, StoreError, TransportError, WorkflowStorePort,
+    RemoteTaskIngressPort, RemoteTaskStorePort, SignalEnqueueOutcome, StoreError,
+    TimerDispatchCompletion, TransportError, WorkflowStorePort,
 };
 use bpmp_payload_crypto::PayloadCryptoPort;
 use bpmp_raft_state_machine::{ApplyOutcome, ApplyResponse, PreparedAtomicBatch, TypeConfig};
@@ -50,6 +55,7 @@ pub struct RaftWorkflowStore<C> {
     raft: Raft<TypeConfig>,
     runtime: Handle,
     proposal_admission: Arc<tokio::sync::Semaphore>,
+    commit_notify: Arc<tokio::sync::Notify>,
     max_prepare_attempts: u32,
     proposal_timeout: Duration,
 }
@@ -834,9 +840,18 @@ impl<C> RaftWorkflowStore<C> {
             raft,
             runtime,
             proposal_admission: Arc::new(tokio::sync::Semaphore::new(max_inflight_proposals)),
+            commit_notify: Arc::new(tokio::sync::Notify::new()),
             max_prepare_attempts,
             proposal_timeout,
         })
+    }
+
+    pub fn commit_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.commit_notify)
+    }
+
+    pub fn local_store(&self) -> &Arc<RocksDbWorkflowStore<C>> {
+        &self.local
     }
 
     /// Proposes a pre-materialized authoritative batch through the local Raft
@@ -936,7 +951,13 @@ impl<C> RaftWorkflowStore<C> {
             .map_err(|error| {
                 StoreError::Unavailable(format!("Raft proposal task failed: {error}"))
             })?
-            .map(|response| response.data)
+            .map(|response| {
+                let data = response.data;
+                if matches!(data.outcome, ApplyOutcome::Applied) {
+                    self.commit_notify.notify_waiters();
+                }
+                data
+            })
             .map_err(|error| {
                 if let Some(forward) = error.forward_to_leader() {
                     StoreError::NotLeader {
@@ -982,32 +1003,317 @@ where
 
     fn commit(&self, request: CommitRequest) -> Result<CommitOutcome, StoreError> {
         let deadline = tokio::time::Instant::now() + self.proposal_timeout;
-        for attempt in 0..self.max_prepare_attempts {
-            let permit = self.admit()?;
-            let batch = match self.local.prepare_workflow_batch(&request)? {
-                WorkflowCommitPreparation::AlreadyCommitted(result) => {
-                    return Ok(CommitOutcome::Duplicate(result));
-                }
-                WorkflowCommitPreparation::Proposal(batch) => batch,
-            };
-            let outbox_condition = batch.preconditions.iter().position(|condition| {
-                condition.storage_key.column_family == "outbox_meta"
-                    && condition.storage_key.key == b"tail"
-            });
-            let response = self.submit_admitted(batch, deadline, permit)?;
-            // Only a globally allocated outbox cursor can be transparently rebased.
-            // Stream version, event identity, audit and idempotency conflicts are final.
-            if matches!(response.outcome, ApplyOutcome::PreconditionFailed {condition_index}
-            if outbox_condition == Some(condition_index as usize))
-                && attempt + 1 < self.max_prepare_attempts
-            {
-                continue;
+        let _ = self.max_prepare_attempts;
+        let permit = self.admit()?;
+        let batch = match self.local.prepare_workflow_batch(&request)? {
+            WorkflowCommitPreparation::AlreadyCommitted(result) => {
+                return Ok(CommitOutcome::Duplicate(result));
             }
-            return self.local.resolve_workflow_apply(&request, &response);
+            WorkflowCommitPreparation::Proposal(batch) => batch,
+        };
+        let response = self.submit_admitted(batch, deadline, permit)?;
+        self.local.resolve_workflow_apply(&request, &response)
+    }
+}
+
+impl<C> OutboxStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn publisher_checkpoint(&self) -> Result<u64, OutboxError> {
+        self.local.publisher_checkpoint()
+    }
+
+    fn read_after(&self, cursor: u64, limit: usize) -> Result<Vec<OutboxRecord>, OutboxError> {
+        self.local.read_after(cursor, limit)
+    }
+
+    fn checkpoint(&self, expected: u64, committed: u64) -> Result<(), OutboxError> {
+        let batch = self
+            .local
+            .prepare_outbox_checkpoint_batch(expected, committed)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| OutboxError::StoreUnavailable(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => Err(OutboxError::CheckpointConflict),
+            ApplyOutcome::Rejected { reason } => Err(OutboxError::StoreUnavailable(reason)),
         }
-        Err(StoreError::Unavailable(
-            "Raft workflow prepare budget exhausted".into(),
-        ))
+    }
+}
+
+impl<C> LocalTaskRuntimeStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn local_task_checkpoint(&self) -> Result<u64, LocalTaskRuntimeError> {
+        self.local.local_task_checkpoint()
+    }
+
+    fn checkpoint_local_task(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), LocalTaskRuntimeError> {
+        let batch = self
+            .local
+            .prepare_local_task_checkpoint_batch(expected, committed)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| LocalTaskRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => {
+                Err(LocalTaskRuntimeError::CheckpointConflict)
+            }
+            ApplyOutcome::Rejected { reason } => Err(LocalTaskRuntimeError::Store(reason)),
+        }
+    }
+}
+
+impl<C> CallActivityRuntimeStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn call_activity_checkpoint(&self) -> Result<u64, CallActivityRuntimeError> {
+        self.local.call_activity_checkpoint()
+    }
+
+    fn checkpoint_call_activity(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), CallActivityRuntimeError> {
+        let batch = self
+            .local
+            .prepare_call_activity_checkpoint_batch(expected, committed)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => {
+                Err(CallActivityRuntimeError::CheckpointConflict)
+            }
+            ApplyOutcome::Rejected { reason } => Err(CallActivityRuntimeError::Store(reason)),
+        }
+    }
+}
+
+impl<C> BoundaryRuntimeStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn projection_checkpoint(&self) -> Result<u64, BoundaryRuntimeError> {
+        self.local.projection_checkpoint()
+    }
+
+    fn apply_projection(
+        &self,
+        expected_checkpoint: u64,
+        committed_checkpoint: u64,
+        mutations: &[BoundaryProjectionMutation],
+    ) -> Result<(), BoundaryRuntimeError> {
+        let batch = self.local.prepare_boundary_projection_batch(
+            expected_checkpoint,
+            committed_checkpoint,
+            mutations,
+        )?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => {
+                Err(BoundaryRuntimeError::ProjectionCheckpointConflict)
+            }
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn claim_due_timers(
+        &self,
+        now_epoch_ms: u64,
+        lease_until_epoch_ms: u64,
+        worker_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ClaimedTimer>, BoundaryRuntimeError> {
+        let Some((batch, claims)) = self.local.prepare_boundary_claim_timers_batch(
+            now_epoch_ms,
+            lease_until_epoch_ms,
+            worker_id,
+            limit,
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(claims),
+            ApplyOutcome::PreconditionFailed { .. } => Ok(Vec::new()),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn complete_timer(
+        &self,
+        claim: &ClaimedTimer,
+        completion: TimerDispatchCompletion,
+    ) -> Result<(), BoundaryRuntimeError> {
+        let batch = self
+            .local
+            .prepare_boundary_complete_timer_batch(claim, completion)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::LeaseConflict),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn fail_timer(
+        &self,
+        claim: &ClaimedTimer,
+        retry_at_epoch_ms: u64,
+        dead_letter: bool,
+    ) -> Result<(), BoundaryRuntimeError> {
+        let batch =
+            self.local
+                .prepare_boundary_fail_timer_batch(claim, retry_at_epoch_ms, dead_letter)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::LeaseConflict),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn enqueue_signal(
+        &self,
+        signal: &BoundarySignal,
+    ) -> Result<SignalEnqueueOutcome, BoundaryRuntimeError> {
+        let Some(batch) = self.local.prepare_boundary_enqueue_signal_batch(signal)? else {
+            return Ok(SignalEnqueueOutcome::Duplicate);
+        };
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied => Ok(SignalEnqueueOutcome::Enqueued),
+            ApplyOutcome::Duplicate => Ok(SignalEnqueueOutcome::Duplicate),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::SignalConflict),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn claim_correlations(
+        &self,
+        now_epoch_ms: u64,
+        lease_until_epoch_ms: u64,
+        worker_id: &str,
+        limit: usize,
+        max_subscriptions_per_instance: usize,
+    ) -> Result<Vec<ClaimedCorrelation>, BoundaryRuntimeError> {
+        let Some((batch, claims)) = self.local.prepare_boundary_claim_correlations_batch(
+            now_epoch_ms,
+            lease_until_epoch_ms,
+            worker_id,
+            limit,
+            max_subscriptions_per_instance,
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(claims),
+            ApplyOutcome::PreconditionFailed { .. } => Ok(Vec::new()),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn complete_correlation(&self, claim: &ClaimedCorrelation) -> Result<(), BoundaryRuntimeError> {
+        let batch = self
+            .local
+            .prepare_boundary_complete_correlation_batch(claim)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::LeaseConflict),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn fail_correlation(
+        &self,
+        claim: &ClaimedCorrelation,
+        retry_at_epoch_ms: u64,
+        dead_letter: bool,
+    ) -> Result<(), BoundaryRuntimeError> {
+        let batch = self.local.prepare_boundary_fail_correlation_batch(
+            claim,
+            retry_at_epoch_ms,
+            dead_letter,
+        )?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::LeaseConflict),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+}
+
+impl<C> DeadLetterReplayStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn load(&self, dead_letter_id: &str) -> Result<DeadLetterEntry, DeadLetterReplayError> {
+        self.local.load_dead_letter_entry(dead_letter_id)
+    }
+
+    fn replay_result(
+        &self,
+        tenant_id: &TenantId,
+        dead_letter_id: &str,
+        replay_id: &str,
+    ) -> Result<Option<NodeId>, DeadLetterReplayError> {
+        self.local
+            .load_dead_letter_replay_result(tenant_id, dead_letter_id, replay_id)
+    }
+
+    fn commit_replay(
+        &self,
+        dead_letter_id: &str,
+        replay_id: &str,
+        node_id: &NodeId,
+    ) -> Result<(), DeadLetterReplayError> {
+        let batch = self
+            .local
+            .prepare_dead_letter_replay_batch(dead_letter_id, replay_id, node_id)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => {
+                Err(DeadLetterReplayError::Store("dead-letter replay conflicted".into()))
+            }
+            ApplyOutcome::Rejected { reason } => Err(DeadLetterReplayError::Store(reason)),
+        }
     }
 }
 
@@ -1222,6 +1528,9 @@ mod tests {
                     resource_branch_id: None,
                     resource_branch_ancestry: Vec::new(),
                     organization_version: 0,
+                    parent_instance_id: None,
+                    parent_node_id: None,
+                    root_instance_id: None,
                     occurred_at_epoch_ms: 42,
                 },
             }],

@@ -3,14 +3,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use bpmp_contracts::WIR_SCHEMA_VERSION;
 use bpmp_contracts::wir::v1::{
     BooleanExpression, BooleanJunction, BoundaryEvent, CallActivityNode, CaseMilestone, CaseModel,
-    CaseSentry, CaseStage, ComparisonOperator, ConditionalTransition, DataContract, DecisionInput,
-    DecisionOutput, DecisionRule, DecisionTable, DecisionTaskNode, EndNode, ErrorTrigger,
-    EventTrigger, ExclusiveGatewayNode, ExtensionProperty, GatewayCoverage, GatewayDirection,
-    GuardExpression, HitPolicy, InclusiveGatewayNode, IntegerInterval, MessageTrigger,
-    MultiInstanceMode, MultiInstanceSpec, Node, ParallelGatewayNode, PropertyValue, ScriptTaskNode,
-    ServiceTaskNode, StartNode, SubProcessNode, TimerKind, TimerTrigger, UnaryTest, UserTaskNode,
-    ValueType, WorkflowIntermediateRepresentation, WorkflowLiteral, boolean_expression,
-    event_trigger, guard_expression, node, property_value, unary_test, workflow_literal,
+    CaseSentry, CaseStage, ComparisonOperator, CompilationProfile as WireCompilationProfile,
+    ConditionalTransition, DataContract, DecisionInput, DecisionOutput, DecisionRule,
+    DecisionTable, DecisionTaskNode, EndNode, ErrorTrigger, EventTrigger, ExclusiveGatewayNode,
+    ExtensionProperty, FeelExpr, GatewayCoverage, GatewayDirection, GuardExpression, HitPolicy,
+    InclusiveGatewayNode, IntegerInterval, MessageTrigger, MultiInstanceMode, MultiInstanceSpec,
+    Node, ParallelGatewayNode, PropertyValue, ScriptTaskNode, ServiceTaskNode, StartNode,
+    SubProcessNode, TimerKind, TimerTrigger, UnaryTest, UserTaskNode, ValueType, VariableMapping,
+    WorkflowIntermediateRepresentation, WorkflowLiteral, boolean_expression, event_trigger,
+    guard_expression, node, property_value, unary_test, workflow_literal,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -21,9 +22,11 @@ use thiserror::Error;
 use crate::bpmn_profile::{BpmnElementDisposition, classify_element};
 use crate::{CompileDiagnostic, DiagnosticKind, SourceSpan};
 
+mod feel_parser;
 mod graph_validation;
 mod normalization;
 
+use feel_parser::parse_feel_expression;
 use graph_validation::validate_gateway_structure;
 use normalization::{normalize_sub_processes, resolve_boundary_targets};
 
@@ -93,13 +96,38 @@ pub struct SourceDocument<'a> {
     pub bytes: &'a [u8],
 }
 
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum CompilationProfile {
+    #[default]
+    Strict,
+    Standard,
+}
+
 pub struct BpmnCompiler {
     limits: CompilerLimits,
+    profile: CompilationProfile,
 }
 
 impl BpmnCompiler {
     pub const fn new(limits: CompilerLimits) -> Self {
-        Self { limits }
+        Self {
+            limits,
+            profile: CompilationProfile::Strict,
+        }
+    }
+
+    pub const fn with_profile(limits: CompilerLimits, profile: CompilationProfile) -> Self {
+        Self { limits, profile }
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> CompilationProfile {
+        self.profile
+    }
+
+    #[must_use]
+    pub const fn limits(&self) -> CompilerLimits {
+        self.limits
     }
 
     /// Compiles one BPMN process into the canonical WIR v1 contract.
@@ -186,6 +214,7 @@ impl BpmnCompiler {
             &mut parsed,
             &locations,
             self.limits.max_symbolic_assignments,
+            self.profile,
         );
         if !parsed.diagnostics.is_empty() {
             parsed.diagnostics.sort_by_key(|diagnostic| {
@@ -247,7 +276,7 @@ impl BpmnCompiler {
         enrich_decision_contracts(&mut parsed, &decision_tables, &locations, &mut diagnostics);
         validate_data_flow_paths(&parsed, &locations, &mut diagnostics);
         if diagnostics.is_empty() {
-            let mut wir = match lower(parsed, tenant_id, workflow_version) {
+            let mut wir = match lower(parsed, tenant_id, workflow_version, self.profile) {
                 Ok(wir) => wir,
                 Err(error) => {
                     return Err(vec![locations.diagnostic(
@@ -410,6 +439,8 @@ struct RawNode {
     implementation_version: Option<String>,
     scope_id: Option<String>,
     multi_instance: Option<RawMultiInstance>,
+    input_mappings: Vec<VariableMapping>,
+    output_mappings: Vec<VariableMapping>,
     properties: Vec<ExtensionProperty>,
     offset: usize,
 }
@@ -485,6 +516,7 @@ struct ParsedProcess {
     text_capture: Option<TextCapture>,
     open_sequence_flow: Option<String>,
     gateway_pairs: BTreeMap<String, String>,
+    unstructured_inclusive_gateways: BTreeSet<String>,
     gateway_coverage: BTreeMap<String, CoverageProof>,
     diagnostics: Vec<CompileDiagnostic>,
 }
@@ -1023,6 +1055,36 @@ fn collect_extension_property(
         ResolveResult::Unbound | ResolveResult::Unknown(_) => String::new(),
     };
     let mut element_name = String::from_utf8_lossy(element.local_name().as_ref()).into_owned();
+    if matches!(element_name.as_str(), "in" | "out")
+        && parsed
+            .nodes
+            .get(&owner)
+            .is_some_and(|node| node.kind == RawNodeKind::CallActivity)
+        && let Some(target) = optional_non_empty_attribute(element, decoder, b"target")
+        && let Some(source) = optional_non_empty_attribute(element, decoder, b"source")
+            .or_else(|| optional_non_empty_attribute(element, decoder, b"sourceExpression"))
+    {
+        match parse_feel_expression(&source) {
+            Ok(source_expr) => {
+                let mapping = VariableMapping {
+                    target_variable: target,
+                    source_expr: Some(source_expr),
+                };
+                if let Some(node) = parsed.nodes.get_mut(&owner) {
+                    if element_name == "in" {
+                        node.input_mappings.push(mapping);
+                    } else {
+                        node.output_mappings.push(mapping);
+                    }
+                }
+            }
+            Err(detail) => parsed.diagnostics.push(locations.diagnostic(
+                offset,
+                DiagnosticKind::InvalidExtensionProperty { owner, detail },
+            )),
+        }
+        return;
+    }
     if element_name == "property" {
         namespace_uri = optional_non_empty_attribute(element, decoder, b"namespaceUri")
             .unwrap_or(namespace_uri);
@@ -1202,6 +1264,8 @@ fn insert_node(
                 implementation_version,
                 scope_id: parsed.scope_stack.last().cloned(),
                 multi_instance: None,
+                input_mappings: Vec::new(),
+                output_mappings: Vec::new(),
                 properties: Vec::new(),
                 offset,
             },
@@ -1564,6 +1628,7 @@ fn validate_graph(
     parsed: &mut ParsedProcess,
     locations: &SourceLocations,
     max_symbolic_assignments: usize,
+    profile: CompilationProfile,
 ) {
     if parsed.process_count == 0 {
         parsed
@@ -1658,8 +1723,23 @@ fn validate_graph(
             continue;
         }
         let invalid_outgoing = match node.kind {
-            RawNodeKind::ExclusiveGateway => outgoing_count < 2,
-            RawNodeKind::InclusiveGateway | RawNodeKind::ParallelGateway => {
+            RawNodeKind::ExclusiveGateway => {
+                if profile == CompilationProfile::Standard {
+                    outgoing_count == 0
+                } else {
+                    outgoing_count < 2
+                }
+            }
+            RawNodeKind::InclusiveGateway => {
+                if profile == CompilationProfile::Standard {
+                    !((incoming_count >= 1 && outgoing_count >= 2)
+                        || (incoming_count >= 2 && outgoing_count == 1))
+                } else {
+                    !((incoming_count == 1 && outgoing_count >= 2)
+                        || (incoming_count >= 2 && outgoing_count == 1))
+                }
+            }
+            RawNodeKind::ParallelGateway => {
                 !((incoming_count == 1 && outgoing_count >= 2)
                     || (incoming_count >= 2 && outgoing_count == 1))
             }
@@ -1683,6 +1763,14 @@ fn validate_graph(
         }
         let valid_incoming = match node.kind {
             RawNodeKind::Start => incoming_count == 0,
+            RawNodeKind::ExclusiveGateway if profile == CompilationProfile::Standard => {
+                incoming_count >= 1
+            }
+            RawNodeKind::End if profile == CompilationProfile::Standard => incoming_count >= 1,
+            RawNodeKind::InclusiveGateway if profile == CompilationProfile::Standard => {
+                (incoming_count >= 1 && outgoing_count >= 2)
+                    || (incoming_count >= 2 && outgoing_count == 1)
+            }
             RawNodeKind::InclusiveGateway | RawNodeKind::ParallelGateway => {
                 (incoming_count == 1 && outgoing_count >= 2)
                     || (incoming_count >= 2 && outgoing_count == 1)
@@ -1747,7 +1835,11 @@ fn validate_graph(
         }
         validate_multi_instance(id, node, locations, &mut parsed.diagnostics);
 
-        if node.kind == RawNodeKind::ExclusiveGateway
+        let is_xor_merge = profile == CompilationProfile::Standard
+            && node.kind == RawNodeKind::ExclusiveGateway
+            && incoming_count >= 2
+            && outgoing_count == 1;
+        if (node.kind == RawNodeKind::ExclusiveGateway && !is_xor_merge)
             || (node.kind == RawNodeKind::InclusiveGateway && outgoing_count >= 2)
         {
             let outgoing_flows: Vec<_> = parsed
@@ -1786,7 +1878,13 @@ fn validate_graph(
                 ));
                 continue;
             }
-            if default_count == 0 {
+            let uses_feel_subset = profile == CompilationProfile::Standard
+                && outgoing_flows.iter().any(|flow| {
+                    flow.condition
+                        .as_deref()
+                        .is_some_and(|cond| parse_boolean_expression(cond).is_err())
+                });
+            if default_count == 0 && !uses_feel_subset {
                 match analyze_gateway_coverage(
                     &outgoing_flows,
                     &node.enum_values,
@@ -1808,7 +1906,9 @@ fn validate_graph(
                         ));
                     }
                     Err(CoverageError::Ambiguous(_)) => {}
-                    Err(CoverageError::NonExhaustive(detail)) => {
+                    Err(CoverageError::NonExhaustive(detail))
+                        if profile == CompilationProfile::Strict =>
+                    {
                         parsed.diagnostics.push(locations.diagnostic(
                             node.offset,
                             DiagnosticKind::NonExhaustiveGateway {
@@ -1817,6 +1917,7 @@ fn validate_graph(
                             },
                         ));
                     }
+                    Err(CoverageError::NonExhaustive(_)) => {}
                 }
             }
         }
@@ -1826,16 +1927,29 @@ fn validate_graph(
         if !parsed.nodes.contains_key(&flow.source) || !parsed.nodes.contains_key(&flow.target) {
             continue;
         }
-        if let Some(condition) = &flow.condition
-            && let Err(detail) = parse_boolean_expression(condition)
-        {
-            parsed.diagnostics.push(locations.diagnostic(
-                flow.offset,
-                DiagnosticKind::InvalidGuardExpression {
-                    flow_id: flow.id.clone(),
-                    detail,
-                },
-            ));
+        if let Some(condition) = &flow.condition {
+            let legacy_result = parse_boolean_expression(condition);
+            if let Err(detail) = legacy_result {
+                if profile == CompilationProfile::Standard {
+                    if let Err(feel_err) = parse_feel_expression(condition) {
+                        parsed.diagnostics.push(locations.diagnostic(
+                            flow.offset,
+                            DiagnosticKind::InvalidGuardExpression {
+                                flow_id: flow.id.clone(),
+                                detail: feel_err,
+                            },
+                        ));
+                    }
+                } else {
+                    parsed.diagnostics.push(locations.diagnostic(
+                        flow.offset,
+                        DiagnosticKind::InvalidGuardExpression {
+                            flow_id: flow.id.clone(),
+                            detail,
+                        },
+                    ));
+                }
+            }
         }
     }
 
@@ -1927,7 +2041,7 @@ fn validate_graph(
     let mut data_diagnostics = Vec::new();
     validate_data_flow_paths(parsed, locations, &mut data_diagnostics);
     parsed.diagnostics.append(&mut data_diagnostics);
-    validate_gateway_structure(parsed, locations);
+    validate_gateway_structure(parsed, locations, profile);
     validate_sla_paths(parsed, locations);
 }
 
@@ -2973,6 +3087,7 @@ fn lower(
     parsed: ParsedProcess,
     tenant_id: &str,
     workflow_version: &str,
+    profile: CompilationProfile,
 ) -> Result<WorkflowIntermediateRepresentation, LoweringError> {
     let mut scope_shapes = BTreeMap::new();
     for (scope_id, scope) in parsed
@@ -3066,48 +3181,81 @@ fn lower(
                     })?,
                     next_node_id: next()?,
                 }),
-                RawNodeKind::CallActivity => node::Kind::CallActivity(CallActivityNode {
-                    called_element: raw.called_element.clone().ok_or_else(|| {
-                        LoweringError::new(
-                            raw.offset,
-                            format!("callActivity {id} has no calledElement"),
-                        )
-                    })?,
-                    called_version: raw.called_version.unwrap_or_default(),
-                    next_node_id: next()?,
-                }),
+                RawNodeKind::CallActivity => {
+                    let mut input_mappings = raw.input_mappings;
+                    input_mappings.sort_unstable_by(|a, b| a.target_variable.cmp(&b.target_variable));
+                    let mut output_mappings = raw.output_mappings;
+                    output_mappings.sort_unstable_by(|a, b| a.target_variable.cmp(&b.target_variable));
+                    node::Kind::CallActivity(CallActivityNode {
+                        called_element: raw.called_element.clone().ok_or_else(|| {
+                            LoweringError::new(
+                                raw.offset,
+                                format!("callActivity {id} has no calledElement"),
+                            )
+                        })?,
+                        called_version: raw.called_version.unwrap_or_default(),
+                        next_node_id: next()?,
+                        input_mappings,
+                        output_mappings,
+                    })
+                }
                 RawNodeKind::ExclusiveGateway => {
                     let outgoing_flows: Vec<_> = parsed
                         .flows
                         .iter()
                         .filter(|flow| flow.source == id)
                         .collect();
-                    let has_default = outgoing_flows.iter().any(|flow| {
-                        flow.is_default || raw.default_flow_id.as_deref() == Some(flow.id.as_str())
-                    });
+                    let is_pure_merge =
+                        profile == CompilationProfile::Standard && outgoing_flows.len() == 1;
+                    let has_default = is_pure_merge
+                        || outgoing_flows.iter().any(|flow| {
+                            flow.is_default
+                                || raw.default_flow_id.as_deref() == Some(flow.id.as_str())
+                        });
                     let coverage = if has_default {
                         None
+                    } else if let Some(proof) = parsed.gateway_coverage.get(&id).cloned() {
+                        Some(coverage_to_wire(proof))
+                    } else if profile == CompilationProfile::Standard {
+                        None
                     } else {
-                        Some(coverage_to_wire(
-                            parsed.gateway_coverage.get(&id).cloned().ok_or_else(|| {
-                                LoweringError::new(
-                                    raw.offset,
-                                    format!("exclusive gateway {id} has no coverage proof"),
-                                )
-                            })?,
-                        ))
+                        return Err(LoweringError::new(
+                            raw.offset,
+                            format!("exclusive gateway {id} has no coverage proof"),
+                        ));
                     };
                     let mut transitions: Vec<_> = parsed
                         .flows
                         .iter()
                         .filter(|flow| flow.source == id)
-                        .map(|flow| ConditionalTransition {
-                            target_node_id: flow.target.clone(),
-                            condition: String::new(),
-                            is_default: flow.is_default
-                                || raw.default_flow_id.as_deref() == Some(flow.id.as_str()),
-                            guard: lower_simple_guard(flow.condition.as_deref()),
-                            expression: lower_complex_guard(flow.condition.as_deref()),
+                        .map(|flow| {
+                            let is_default = is_pure_merge
+                                || flow.is_default
+                                || raw.default_flow_id.as_deref() == Some(flow.id.as_str());
+                            let guard = if is_default {
+                                None
+                            } else {
+                                lower_simple_guard(flow.condition.as_deref())
+                            };
+                            let expression = if is_default {
+                                None
+                            } else {
+                                lower_complex_guard(flow.condition.as_deref())
+                            };
+                            let feel_expression =
+                                if is_default || guard.is_some() || expression.is_some() {
+                                    None
+                                } else {
+                                    lower_feel_guard(flow.condition.as_deref())
+                                };
+                            ConditionalTransition {
+                                target_node_id: flow.target.clone(),
+                                condition: String::new(),
+                                is_default,
+                                guard,
+                                expression,
+                                feel_expression,
+                            }
                         })
                         .collect();
                     transitions.sort_unstable_by(|left, right| {
@@ -3156,27 +3304,49 @@ fn lower(
                         flow.is_default || raw.default_flow_id.as_deref() == Some(flow.id.as_str())
                     });
                     let coverage = if is_split && !has_default {
-                        Some(coverage_to_wire(
-                            parsed.gateway_coverage.get(&id).cloned().ok_or_else(|| {
-                                LoweringError::new(
-                                    raw.offset,
-                                    format!("inclusive gateway {id} has no coverage proof"),
-                                )
-                            })?,
-                        ))
+                        if let Some(proof) = parsed.gateway_coverage.get(&id).cloned() {
+                            Some(coverage_to_wire(proof))
+                        } else if profile == CompilationProfile::Standard {
+                            None
+                        } else {
+                            return Err(LoweringError::new(
+                                raw.offset,
+                                format!("inclusive gateway {id} has no coverage proof"),
+                            ));
+                        }
                     } else {
                         None
                     };
                     let mut transitions = if is_split {
                         outgoing_flows
                             .iter()
-                            .map(|flow| ConditionalTransition {
-                                target_node_id: flow.target.clone(),
-                                condition: String::new(),
-                                is_default: flow.is_default
-                                    || raw.default_flow_id.as_deref() == Some(flow.id.as_str()),
-                                guard: lower_simple_guard(flow.condition.as_deref()),
-                                expression: lower_complex_guard(flow.condition.as_deref()),
+                            .map(|flow| {
+                                let is_default = flow.is_default
+                                    || raw.default_flow_id.as_deref() == Some(flow.id.as_str());
+                                let guard = if is_default {
+                                    None
+                                } else {
+                                    lower_simple_guard(flow.condition.as_deref())
+                                };
+                                let expression = if is_default {
+                                    None
+                                } else {
+                                    lower_complex_guard(flow.condition.as_deref())
+                                };
+                                let feel_expression =
+                                    if is_default || guard.is_some() || expression.is_some() {
+                                        None
+                                    } else {
+                                        lower_feel_guard(flow.condition.as_deref())
+                                    };
+                                ConditionalTransition {
+                                    target_node_id: flow.target.clone(),
+                                    condition: String::new(),
+                                    is_default,
+                                    guard,
+                                    expression,
+                                    feel_expression,
+                                }
                             })
                             .collect::<Vec<_>>()
                     } else {
@@ -3185,6 +3355,17 @@ fn lower(
                     transitions.sort_unstable_by(|left, right| {
                         left.target_node_id.cmp(&right.target_node_id)
                     });
+                    let is_unstructured = parsed.unstructured_inclusive_gateways.contains(&id);
+                    let paired_gateway_id = if is_unstructured {
+                        String::new()
+                    } else {
+                        parsed.gateway_pairs.get(&id).cloned().ok_or_else(|| {
+                            LoweringError::new(
+                                raw.offset,
+                                format!("inclusive gateway {id} has no structural pair"),
+                            )
+                        })?
+                    };
                     node::Kind::InclusiveGateway(InclusiveGatewayNode {
                         direction: if is_split {
                             GatewayDirection::Split.into()
@@ -3205,15 +3386,9 @@ fn lower(
                                     )
                                 })?
                         },
-                        paired_gateway_id: parsed.gateway_pairs.get(&id).cloned().ok_or_else(
-                            || {
-                                LoweringError::new(
-                                    raw.offset,
-                                    format!("inclusive gateway {id} has no structural pair"),
-                                )
-                            },
-                        )?,
+                        paired_gateway_id,
                         coverage,
+                        unstructured_join: is_unstructured,
                     })
                 }
                 RawNodeKind::End => node::Kind::End(EndNode {}),
@@ -3318,10 +3493,24 @@ fn lower(
         case_models: Vec::new(),
         properties: workflow_properties,
         resource_scope_binding,
+        compilation_profile: match profile {
+            CompilationProfile::Strict => WireCompilationProfile::Unspecified.into(),
+            CompilationProfile::Standard => WireCompilationProfile::Standard.into(),
+        },
     })
 }
 
 fn multi_instance_to_wire(spec: RawMultiInstance) -> MultiInstanceSpec {
+    let legacy_completion = spec
+        .completion_condition
+        .as_deref()
+        .and_then(|condition| parse_boolean_expression(condition).ok())
+        .map(boolean_expression_to_wire);
+    let feel_completion = if legacy_completion.is_some() {
+        None
+    } else {
+        lower_feel_guard(spec.completion_condition.as_deref())
+    };
     MultiInstanceSpec {
         mode: if spec.sequential {
             MultiInstanceMode::Sequential.into()
@@ -3332,12 +3521,13 @@ fn multi_instance_to_wire(spec: RawMultiInstance) -> MultiInstanceSpec {
         item_variable: spec.item_variable.unwrap_or_default(),
         cardinality_expression: spec.cardinality_expression.unwrap_or_default(),
         max_parallelism: spec.max_parallelism.unwrap_or_default(),
-        completion_condition: spec
-            .completion_condition
-            .as_deref()
-            .and_then(|condition| parse_boolean_expression(condition).ok())
-            .map(boolean_expression_to_wire),
+        completion_condition: legacy_completion,
+        completion_feel_expression: feel_completion,
     }
+}
+
+fn lower_feel_guard(condition: Option<&str>) -> Option<FeelExpr> {
+    parse_feel_expression(condition?).ok()
 }
 
 fn lower_simple_guard(condition: Option<&str>) -> Option<GuardExpression> {
@@ -5105,5 +5295,118 @@ mod tests {
             ).expect("canonical BPMN must compile");
             prop_assert_eq!(first, second);
         }
+    }
+
+    #[test]
+    fn standard_profile_compiles_bounded_loops_feel_guards_and_call_activity_mappings() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmp="urn:bpmp:extensions">
+  <bpmn:process id="approval-loop" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:exclusiveGateway id="merge"/>
+    <bpmn:callActivity id="call_review" calledElement="child_review">
+      <bpmn:extensionElements>
+        <bpmp:in target="charge" source="order.total * 1.1"/>
+        <bpmp:out target="approved_tier" source="result.tier"/>
+      </bpmn:extensionElements>
+    </bpmn:callActivity>
+    <bpmn:exclusiveGateway id="decide" default="to_retry"/>
+    <bpmn:endEvent id="done"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="merge"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="merge" targetRef="call_review"/>
+    <bpmn:sequenceFlow id="f3" sourceRef="call_review" targetRef="decide"/>
+    <bpmn:sequenceFlow id="to_done" sourceRef="decide" targetRef="done">
+      <bpmn:conditionExpression>order.total &gt; 1000.50 and customer.tier in ["GOLD", "VIP"]</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="to_retry" sourceRef="decide" targetRef="merge"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+        let strict = compiler();
+        assert!(
+            strict
+                .compile(
+                    SourceDocument {
+                        name: "loop.bpmn",
+                        bytes: xml.as_bytes()
+                    },
+                    TENANT_ID,
+                    "v1"
+                )
+                .is_err()
+        );
+
+        let standard = BpmnCompiler::with_profile(strict.limits(), CompilationProfile::Standard);
+        let wir = standard
+            .compile(
+                SourceDocument {
+                    name: "loop.bpmn",
+                    bytes: xml.as_bytes(),
+                },
+                TENANT_ID,
+                "v1",
+            )
+            .expect("standard profile must compile bounded loops and FEEL expressions");
+        assert_eq!(
+            wir.compilation_profile,
+            i32::from(WireCompilationProfile::Standard)
+        );
+        let call = wir
+            .nodes
+            .iter()
+            .find(|n| n.id == "call_review")
+            .and_then(|n| match &n.kind {
+                Some(node::Kind::CallActivity(c)) => Some(c),
+                _ => None,
+            })
+            .expect("call activity lowered");
+        assert_eq!(call.input_mappings.len(), 1);
+        assert_eq!(call.output_mappings.len(), 1);
+        let decide = wir
+            .nodes
+            .iter()
+            .find(|n| n.id == "decide")
+            .and_then(|n| match &n.kind {
+                Some(node::Kind::ExclusiveGateway(g)) => Some(g),
+                _ => None,
+            })
+            .expect("exclusive gateway lowered");
+        assert!(
+            decide
+                .transitions
+                .iter()
+                .any(|t| t.target_node_id == "done" && t.feel_expression.is_some())
+        );
+    }
+
+    #[test]
+    fn standard_profile_rejects_dead_end_infinite_cycle_and_allows_unstructured_inclusive() {
+        let dead_cycle = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <bpmn:process id="dead-loop" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:exclusiveGateway id="a"/>
+    <bpmn:serviceTask id="b" name="work"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="a"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="a" targetRef="b"/>
+    <bpmn:sequenceFlow id="f3" sourceRef="b" targetRef="a"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+        let standard = BpmnCompiler::with_profile(compiler().limits(), CompilationProfile::Standard);
+        let err = standard
+            .compile(
+                SourceDocument {
+                    name: "dead.bpmn",
+                    bytes: dead_cycle.as_bytes(),
+                },
+                TENANT_ID,
+                "v1",
+            )
+            .expect_err("dead-end cycle must fail closed");
+        assert!(
+            err.iter()
+                .any(|d| matches!(d.kind, DiagnosticKind::UnexpectedCycle { .. } | DiagnosticKind::DeadPath { .. }))
+        );
     }
 }

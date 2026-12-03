@@ -48,6 +48,7 @@ message RemoteTaskAcknowledgement {
   string error_code = 5;
   bool retryable = 6;
   uint64 occurred_at_epoch_ms = 7;
+  bool is_bpmn_error = 8;
 }
 
 message RemoteWorkerHeartbeat {

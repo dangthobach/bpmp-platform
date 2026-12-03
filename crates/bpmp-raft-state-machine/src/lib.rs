@@ -106,12 +106,28 @@ impl Mutation {
     }
 }
 
+pub const OUTBOX_COLUMN_FAMILY: &str = "outbox";
+pub const OUTBOX_META_COLUMN_FAMILY: &str = "outbox_meta";
+pub const OUTBOX_TAIL_KEY: &[u8] = b"tail";
+
+/// Deferred outbox entry whose contiguous global sequence is assigned
+/// deterministically inside the sequential Raft `apply()` loop.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OutboxAppend {
+    pub tenant_id: String,
+    pub instance_id: String,
+    pub sequence: u64,
+    pub event_id: String,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PreparedAtomicBatch {
     pub command_id: String,
     pub idempotency_scope: Vec<u8>,
     pub preconditions: Vec<Precondition>,
     pub mutations: Vec<Mutation>,
+    #[serde(default)]
+    pub outbox_appends: Vec<OutboxAppend>,
     pub response_payload: Vec<u8>,
     pub batch_digest: ValueDigest,
 }
@@ -125,11 +141,31 @@ impl PreparedAtomicBatch {
         mutations: Vec<Mutation>,
         response_payload: Vec<u8>,
     ) -> Self {
+        Self::new_with_outbox(
+            command_id,
+            idempotency_scope,
+            preconditions,
+            mutations,
+            Vec::new(),
+            response_payload,
+        )
+    }
+
+    #[must_use]
+    pub fn new_with_outbox(
+        command_id: String,
+        idempotency_scope: Vec<u8>,
+        preconditions: Vec<Precondition>,
+        mutations: Vec<Mutation>,
+        outbox_appends: Vec<OutboxAppend>,
+        response_payload: Vec<u8>,
+    ) -> Self {
         let mut batch = Self {
             command_id,
             idempotency_scope,
             preconditions,
             mutations,
+            outbox_appends,
             response_payload,
             batch_digest: [0; 32],
         };
@@ -153,7 +189,12 @@ impl PreparedAtomicBatch {
         if self.preconditions.len() > limits.max_conditions as usize {
             return Err(BatchValidationError::ConditionLimitExceeded);
         }
-        if self.mutations.len() > limits.max_mutations as usize {
+        if self
+            .mutations
+            .len()
+            .saturating_add(self.outbox_appends.len())
+            > limits.max_mutations as usize
+        {
             return Err(BatchValidationError::MutationLimitExceeded);
         }
         let serialized_size = serde_json::to_vec(self)
@@ -177,6 +218,12 @@ impl PreparedAtomicBatch {
             if !mutations.insert(key.clone()) {
                 return Err(BatchValidationError::DuplicateMutation);
             }
+            if !self.outbox_appends.is_empty()
+                && key.column_family == OUTBOX_META_COLUMN_FAMILY
+                && key.key == OUTBOX_TAIL_KEY
+            {
+                return Err(BatchValidationError::DuplicateMutation);
+            }
             if limits
                 .append_only_column_families
                 .contains(&key.column_family)
@@ -189,12 +236,25 @@ impl PreparedAtomicBatch {
                 return Err(BatchValidationError::AppendOnlyViolation);
             }
         }
+        for append in &self.outbox_appends {
+            if append.tenant_id.trim().is_empty()
+                || append.instance_id.trim().is_empty()
+                || append.event_id.trim().is_empty()
+            {
+                return Err(BatchValidationError::InvalidOutboxAppend);
+            }
+        }
         Ok(())
     }
 
     fn calculate_digest(&self) -> ValueDigest {
         let mut hasher = Sha256::new();
-        digest_bytes(&mut hasher, b"bpmp-authoritative-atomic-batch-v1");
+        let domain: &[u8] = if self.outbox_appends.is_empty() {
+            b"bpmp-authoritative-atomic-batch-v1"
+        } else {
+            b"bpmp-authoritative-atomic-batch-v2"
+        };
+        digest_bytes(&mut hasher, domain);
         digest_bytes(&mut hasher, self.command_id.as_bytes());
         digest_bytes(&mut hasher, &self.idempotency_scope);
         hasher.update((self.preconditions.len() as u64).to_be_bytes());
@@ -223,6 +283,15 @@ impl PreparedAtomicBatch {
             }
         }
         digest_bytes(&mut hasher, &self.response_payload);
+        if !self.outbox_appends.is_empty() {
+            hasher.update((self.outbox_appends.len() as u64).to_be_bytes());
+            for append in &self.outbox_appends {
+                digest_bytes(&mut hasher, append.tenant_id.as_bytes());
+                digest_bytes(&mut hasher, append.instance_id.as_bytes());
+                hasher.update(append.sequence.to_be_bytes());
+                digest_bytes(&mut hasher, append.event_id.as_bytes());
+            }
+        }
         hasher.finalize().into()
     }
 }
@@ -267,6 +336,8 @@ pub enum BatchValidationError {
     DuplicateMutation,
     #[error("batch would overwrite or delete append-only state")]
     AppendOnlyViolation,
+    #[error("batch contains an invalid deferred outbox append")]
+    InvalidOutboxAppend,
 }
 
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
@@ -454,6 +525,36 @@ impl AtomicStateStorage for InMemoryAtomicStateStorage {
                     next_records.remove(storage_key);
                 }
             }
+        }
+        if !batch.outbox_appends.is_empty() {
+            let tail_key = StorageKey {
+                column_family: OUTBOX_META_COLUMN_FAMILY.into(),
+                key: OUTBOX_TAIL_KEY.to_vec(),
+            };
+            let mut tail = match next_records.get(&tail_key) {
+                None => 0_u64,
+                Some(bytes) => {
+                    let array: [u8; 8] = bytes.as_slice().try_into().map_err(|_| {
+                        AtomicStorageError("corrupted outbox tail sequence".into())
+                    })?;
+                    u64::from_be_bytes(array)
+                }
+            };
+            for append in &batch.outbox_appends {
+                tail = tail
+                    .checked_add(1)
+                    .ok_or_else(|| AtomicStorageError("outbox sequence overflow".into()))?;
+                let encoded = serde_json::to_vec(append)
+                    .map_err(|error| AtomicStorageError(error.to_string()))?;
+                next_records.insert(
+                    StorageKey {
+                        column_family: OUTBOX_COLUMN_FAMILY.into(),
+                        key: tail.to_be_bytes().to_vec(),
+                    },
+                    encoded,
+                );
+            }
+            next_records.insert(tail_key, tail.to_be_bytes().to_vec());
         }
         state.records = next_records;
         state.applied.insert(
@@ -859,6 +960,83 @@ mod tests {
         assert_eq!(
             storage.get(&key("events", b"event-1")).unwrap(),
             Some(b"ciphertext".to_vec())
+        );
+    }
+
+    #[test]
+    fn deferred_outbox_appends_assign_contiguous_sequences_without_tail_contention() {
+        let storage = InMemoryAtomicStateStorage::default();
+        let batch_a = PreparedAtomicBatch::new_with_outbox(
+            "cmd-a".into(),
+            b"scope-a".to_vec(),
+            vec![Precondition {
+                storage_key: key("events", b"inst-a/1"),
+                expected: ExpectedValue::Missing,
+            }],
+            vec![Mutation::Put {
+                storage_key: key("events", b"inst-a/1"),
+                value: b"cipher-a".to_vec(),
+            }],
+            vec![
+                OutboxAppend {
+                    tenant_id: "t1".into(),
+                    instance_id: "inst-a".into(),
+                    sequence: 1,
+                    event_id: "evt-a-1".into(),
+                },
+                OutboxAppend {
+                    tenant_id: "t1".into(),
+                    instance_id: "inst-a".into(),
+                    sequence: 2,
+                    event_id: "evt-a-2".into(),
+                },
+            ],
+            b"ok-a".to_vec(),
+        );
+        let batch_b = PreparedAtomicBatch::new_with_outbox(
+            "cmd-b".into(),
+            b"scope-b".to_vec(),
+            vec![Precondition {
+                storage_key: key("events", b"inst-b/1"),
+                expected: ExpectedValue::Missing,
+            }],
+            vec![Mutation::Put {
+                storage_key: key("events", b"inst-b/1"),
+                value: b"cipher-b".to_vec(),
+            }],
+            vec![OutboxAppend {
+                tenant_id: "t2".into(),
+                instance_id: "inst-b".into(),
+                sequence: 1,
+                event_id: "evt-b-1".into(),
+            }],
+            b"ok-b".to_vec(),
+        );
+
+        let resp_a = storage.apply(&batch_a, &limits(), &metadata()).unwrap();
+        let resp_b = storage.apply(&batch_b, &limits(), &metadata()).unwrap();
+        assert_eq!(resp_a.outcome, ApplyOutcome::Applied);
+        assert_eq!(resp_b.outcome, ApplyOutcome::Applied);
+
+        assert_eq!(
+            storage.get(&key(OUTBOX_META_COLUMN_FAMILY, OUTBOX_TAIL_KEY)).unwrap(),
+            Some(3_u64.to_be_bytes().to_vec())
+        );
+        for seq in 1_u64..=3 {
+            assert!(
+                storage
+                    .get(&key(OUTBOX_COLUMN_FAMILY, &seq.to_be_bytes()))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+
+        // Tampering with outbox_appends invalidates the v2 digest.
+        let mut tampered = batch_b;
+        tampered.outbox_appends[0].event_id = "evil".into();
+        assert_eq!(
+            tampered.validate(&limits()),
+            Err(BatchValidationError::DigestMismatch)
         );
     }
 

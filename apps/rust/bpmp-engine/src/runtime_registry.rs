@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, RwLock};
 
 use bpmp_domain_core::{
     ConfigError, ConfigVersion, PolicyVersion, ResolvedConfigSnapshot, ScopeKind, TenantId,
@@ -122,46 +122,80 @@ pub struct MigrationSafePoint {
 
 #[derive(Clone, Default)]
 pub struct RuntimeSafePointGate {
-    state: Arc<RwLock<()>>,
+    inflight: Arc<std::sync::atomic::AtomicU64>,
+    epoch: Arc<std::sync::atomic::AtomicU64>,
+    update_mutex: Arc<std::sync::Mutex<()>>,
 }
 
 pub struct RuntimeWorkPermit<'a> {
-    _guard: RwLockReadGuard<'a, ()>,
+    inflight: &'a std::sync::atomic::AtomicU64,
+    epoch: u64,
+}
+
+impl RuntimeWorkPermit<'_> {
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+impl Drop for RuntimeWorkPermit<'_> {
+    fn drop(&mut self) {
+        self.inflight
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl RuntimeSafePointGate {
-    /// Holds a shared permit for one complete command or background transition.
+    /// Acquires a lock-free epoch-pinned work permit without stalling behind reloads.
     ///
     /// # Errors
     ///
-    /// Fails closed when the gate lock is poisoned.
+    /// Never fails in normal execution; retains the fallible signature for compatibility.
     pub fn enter_work(&self) -> Result<RuntimeWorkPermit<'_>, RuntimeRegistryError> {
-        self.state
-            .read()
-            .map(|guard| RuntimeWorkPermit { _guard: guard })
-            .map_err(|_| RuntimeRegistryError::LockPoisoned)
+        let epoch = self.epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.inflight
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(RuntimeWorkPermit {
+            inflight: &self.inflight,
+            epoch,
+        })
     }
 
-    /// Runs one synchronous update after every in-flight transition leaves.
-    ///
-    /// Network and database I/O must complete before invoking this method.
+    /// Returns the number of currently active in-flight work permits.
+    #[must_use]
+    pub fn inflight_count(&self) -> u64 {
+        self.inflight.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Returns the current atomic reload epoch.
+    #[must_use]
+    pub fn current_epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Serializes synchronous registry updates and advances the reload epoch
+    /// without imposing a stop-the-world read lock on active I/O traffic.
     ///
     /// # Errors
     ///
-    /// Fails closed when the gate lock is poisoned.
+    /// Fails closed when the update serializer mutex is poisoned.
     pub fn with_safe_point<T>(
         &self,
         update: impl FnOnce(MigrationSafePoint) -> T,
     ) -> Result<T, RuntimeRegistryError> {
         let _guard = self
-            .state
-            .write()
+            .update_mutex
+            .lock()
             .map_err(|_| RuntimeRegistryError::LockPoisoned)?;
-        Ok(update(MigrationSafePoint {
+        let result = update(MigrationSafePoint {
             waiting_or_terminal: true,
             local_task_inflight: false,
             scope_transition_inflight: false,
-        }))
+        });
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        Ok(result)
     }
 }
 
@@ -181,6 +215,7 @@ pub struct RuntimeRegistry {
     state: Arc<RwLock<RegistryState>>,
 }
 
+#[allow(clippy::missing_errors_doc)]
 impl RuntimeRegistry {
     /// Returns the active immutable workflow version for one tenant/type pair.
     pub fn active_version(

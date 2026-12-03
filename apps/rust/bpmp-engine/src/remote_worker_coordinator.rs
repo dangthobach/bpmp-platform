@@ -61,6 +61,124 @@ pub trait RemoteWorkerPolicyActivationPort: Send + Sync {
     fn activate(&self, policy: RemoteWorkerPolicy) -> Result<(), RemoteWorkerTransportError>;
 }
 
+/// Optional provider that supplies bounded serialized task inputs for remote
+/// service-task assignments.
+#[allow(clippy::missing_errors_doc)]
+pub trait RemoteTaskInputProviderPort: Send + Sync {
+    fn load_input_payload(
+        &self,
+        task: &crate::RemoteTask,
+        max_input_bytes: usize,
+    ) -> Result<(Vec<u8>, String), RemoteTaskError>;
+}
+
+/// Encodes workflow variables into deterministic JSON bytes bounded by
+/// `max_bytes`.
+///
+/// # Errors
+///
+/// Returns [`RemoteTaskError::InvalidRequest`] if serialization fails or the
+/// encoded payload exceeds `max_bytes`.
+pub fn encode_workflow_variables_json(
+    variables: &BTreeMap<String, WorkflowValue>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RemoteTaskError> {
+    let mut object = serde_json::Map::with_capacity(variables.len());
+    for (name, value) in variables {
+        object.insert(name.clone(), workflow_value_to_json(value));
+    }
+    let bytes = serde_json::to_vec(&serde_json::Value::Object(object))
+        .map_err(|_| RemoteTaskError::InvalidRequest)?;
+    if bytes.len() > max_bytes {
+        return Err(RemoteTaskError::InvalidRequest);
+    }
+    Ok(bytes)
+}
+
+/// Decodes a JSON object into typed workflow variables.
+///
+/// # Errors
+///
+/// Fails closed if the payload is not a JSON object, contains empty keys, or
+/// contains non-finite numeric values.
+pub fn decode_workflow_variables_json(
+    bytes: &[u8],
+) -> Result<BTreeMap<String, WorkflowValue>, String> {
+    if bytes.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid json payload: {error}"))?;
+    let serde_json::Value::Object(entries) = value else {
+        return Err("workflow variable json payload must be an object".into());
+    };
+    let mut variables = BTreeMap::new();
+    for (name, item) in entries {
+        if name.trim().is_empty() {
+            return Err("workflow variable name must not be empty".into());
+        }
+        variables.insert(name, workflow_value_from_json(item)?);
+    }
+    Ok(variables)
+}
+
+fn workflow_value_to_json(value: &WorkflowValue) -> serde_json::Value {
+    match value {
+        WorkflowValue::Null => serde_json::Value::Null,
+        WorkflowValue::Boolean(value) => serde_json::Value::Bool(*value),
+        WorkflowValue::Integer(value) | WorkflowValue::Timestamp(value) => {
+            serde_json::Value::Number((*value).into())
+        }
+        WorkflowValue::Float(value) => serde_json::Number::from_f64(value.value())
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        WorkflowValue::Decimal(value) | WorkflowValue::String(value) => {
+            serde_json::Value::String(value.clone())
+        }
+        WorkflowValue::List(items) => {
+            serde_json::Value::Array(items.iter().map(workflow_value_to_json).collect())
+        }
+        WorkflowValue::Map(entries) => {
+            let mut object = serde_json::Map::with_capacity(entries.len());
+            for (key, item) in entries {
+                object.insert(key.clone(), workflow_value_to_json(item));
+            }
+            serde_json::Value::Object(object)
+        }
+    }
+}
+
+fn workflow_value_from_json(value: serde_json::Value) -> Result<WorkflowValue, String> {
+    match value {
+        serde_json::Value::Null => Ok(WorkflowValue::Null),
+        serde_json::Value::Bool(value) => Ok(WorkflowValue::Boolean(value)),
+        serde_json::Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                Ok(WorkflowValue::Integer(integer))
+            } else if let Some(float) = number.as_f64() {
+                WorkflowValue::float(float).map_err(|error| error.to_string())
+            } else {
+                Err("unsupported json number".into())
+            }
+        }
+        serde_json::Value::String(value) => Ok(WorkflowValue::String(value)),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(workflow_value_from_json)
+            .collect::<Result<Vec<_>, _>>()
+            .map(WorkflowValue::List),
+        serde_json::Value::Object(entries) => {
+            let mut map = BTreeMap::new();
+            for (key, item) in entries {
+                if key.trim().is_empty() {
+                    return Err("workflow map key must not be empty".into());
+                }
+                map.insert(key, workflow_value_from_json(item)?);
+            }
+            Ok(WorkflowValue::Map(map))
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RemoteWorkerPolicyHandle {
     value: Arc<RwLock<RemoteWorkerPolicy>>,
@@ -130,6 +248,7 @@ pub struct RemoteWorkerCoordinator<S, C, V, T, K> {
     tokens: T,
     clock: K,
     policy: RemoteWorkerPolicyHandle,
+    input_provider: Option<Arc<dyn RemoteTaskInputProviderPort>>,
     state: Mutex<CoordinatorState>,
 }
 
@@ -162,6 +281,7 @@ where
             tokens,
             clock,
             policy,
+            input_provider: None,
             state: Mutex::new(CoordinatorState {
                 registry: RemoteDispatchRegistry::new(limits)
                     .map_err(remote_dispatch_transport_error)?,
@@ -169,6 +289,12 @@ where
                 assignments: BTreeMap::new(),
             }),
         })
+    }
+
+    #[must_use]
+    pub fn with_input_provider(mut self, provider: Arc<dyn RemoteTaskInputProviderPort>) -> Self {
+        self.input_provider = Some(provider);
+        self
     }
 
     pub const fn policy_handle(&self) -> &RemoteWorkerPolicyHandle {
@@ -308,6 +434,22 @@ where
             self.cancel_reservation(worker_id, task_ref)?;
             return Ok(false);
         };
+        let max_input_bytes = usize::try_from(policy.max_input_bytes)
+            .map_err(|_| RemoteWorkerTransportError::InvalidConfiguration)?;
+        let (input_payload, input_content_type) = match self.input_provider.as_ref() {
+            Some(provider) => {
+                let (payload, content_type) = provider
+                    .load_input_payload(task, max_input_bytes)
+                    .map_err(remote_task_transport_error)?;
+                if payload.len() > max_input_bytes {
+                    return Err(RemoteWorkerTransportError::InvalidFrame(
+                        "remote task input payload exceeds policy bound".into(),
+                    ));
+                }
+                (payload, content_type)
+            }
+            None => (Vec::new(), "application/octet-stream".into()),
+        };
         let frame = RemoteTaskAssignment {
             assignment_id: assignment_id.clone(),
             assignment_token: token,
@@ -323,8 +465,8 @@ where
             lease_expires_at_epoch_ms: claim.lease_until_epoch_ms,
             config_version: task.config_version.to_string(),
             policy_version: task.policy_version.to_string(),
-            input_payload: Vec::new(),
-            input_content_type: "application/octet-stream".into(),
+            input_payload,
+            input_content_type,
             correlation_id: task.correlation_id.to_string(),
         };
         let send_result = {
@@ -424,12 +566,26 @@ where
                         "failed remote task requires an error code".into(),
                     ));
                 }
-                let dead_letter =
-                    !acknowledgement.retryable || active.claim.attempt >= policy.max_attempts;
-                let retry_at = now.saturating_add(policy.retry_delay_ms);
-                self.store
-                    .fail_remote_task(&active.claim, retry_at, dead_letter)
-                    .map_err(remote_task_transport_error)?;
+                if acknowledgement.is_bpmn_error {
+                    let occurred_at = valid_occurrence(acknowledgement.occurred_at_epoch_ms, now)?;
+                    self.completion
+                        .fail_with_bpmn_error(
+                            &active.claim,
+                            acknowledgement.error_code.trim(),
+                            occurred_at,
+                        )
+                        .map_err(remote_task_transport_error)?;
+                    self.store
+                        .complete_remote_task(&active.claim)
+                        .map_err(remote_task_transport_error)?;
+                } else {
+                    let dead_letter =
+                        !acknowledgement.retryable || active.claim.attempt >= policy.max_attempts;
+                    let retry_at = now.saturating_add(policy.retry_delay_ms);
+                    self.store
+                        .fail_remote_task(&active.claim, retry_at, dead_letter)
+                        .map_err(remote_task_transport_error)?;
+                }
                 self.finish_assignment(&acknowledgement.assignment_id, &active)?;
             }
             RemoteTaskAcknowledgementStatus::Unspecified => {
@@ -776,9 +932,17 @@ fn workflow_value(
 ) -> Result<WorkflowValue, RemoteWorkerTransportError> {
     use bpmp_contracts::engine::v1::workflow_variable::Value;
     Ok(match value {
+        Value::NullValue(_) => WorkflowValue::Null,
         Value::BooleanValue(value) => WorkflowValue::Boolean(*value),
         Value::IntegerValue(value) => WorkflowValue::Integer(*value),
+        Value::FloatValue(value) => WorkflowValue::float(*value).map_err(|_| {
+            RemoteWorkerTransportError::InvalidFrame("remote float output is non-finite".into())
+        })?,
+        Value::DecimalValue(value) => WorkflowValue::decimal(value.clone()).map_err(|_| {
+            RemoteWorkerTransportError::InvalidFrame("remote decimal output is invalid".into())
+        })?,
         Value::StringValue(value) => WorkflowValue::String(value.clone()),
+        Value::TimestampEpochMs(value) => WorkflowValue::Timestamp(*value),
         Value::ListValue(list) => WorkflowValue::List(
             list.items
                 .iter()
@@ -794,6 +958,7 @@ fn workflow_value(
                 })
                 .collect::<Result<_, _>>()?,
         ),
+        Value::MapValue(map) => WorkflowValue::Map(workflow_outputs(&map.entries)?),
     })
 }
 
@@ -802,9 +967,17 @@ fn workflow_item_value(
 ) -> Result<WorkflowValue, RemoteWorkerTransportError> {
     use bpmp_contracts::engine::v1::workflow_value_item::Value;
     Ok(match value {
+        Value::NullValue(_) => WorkflowValue::Null,
         Value::BooleanValue(value) => WorkflowValue::Boolean(*value),
         Value::IntegerValue(value) => WorkflowValue::Integer(*value),
+        Value::FloatValue(value) => WorkflowValue::float(*value).map_err(|_| {
+            RemoteWorkerTransportError::InvalidFrame("remote nested float output is non-finite".into())
+        })?,
+        Value::DecimalValue(value) => WorkflowValue::decimal(value.clone()).map_err(|_| {
+            RemoteWorkerTransportError::InvalidFrame("remote nested decimal output is invalid".into())
+        })?,
         Value::StringValue(value) => WorkflowValue::String(value.clone()),
+        Value::TimestampEpochMs(value) => WorkflowValue::Timestamp(*value),
         Value::ListValue(list) => WorkflowValue::List(
             list.items
                 .iter()
@@ -820,6 +993,7 @@ fn workflow_item_value(
                 })
                 .collect::<Result<_, _>>()?,
         ),
+        Value::MapValue(map) => WorkflowValue::Map(workflow_outputs(&map.entries)?),
     })
 }
 

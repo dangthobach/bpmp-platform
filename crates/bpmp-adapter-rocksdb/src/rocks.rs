@@ -20,19 +20,21 @@ use bpmp_domain_core::{
 };
 use bpmp_engine::{
     BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort, BoundarySignal,
-    BoundarySignalKind, BoundarySubscriptionKey, ClaimedCorrelation, ClaimedTimer, CommitOutcome,
-    CommitRequest, CommittedResult, EventCodec, EventEnvelope, GovernanceTransitionPlan,
-    HistoryPage, HistoryReadPort, LoadedInstance, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
-    OutboxError, OutboxRecord, OutboxStorePort, ProjectedBoundarySubscription, RemoteTask,
-    RemoteTaskClaim, RemoteTaskClaimRequest, RemoteTaskError, SignalEnqueueOutcome, SnapshotCodec,
-    SnapshotEnvelope, StoreError, TimerDispatchCompletion, TimerSchedule, WorkflowStorePort,
+    BoundarySignalKind, BoundarySubscriptionKey, CallActivityRuntimeError,
+    CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer, CommitOutcome, CommitRequest,
+    CommittedResult, DeadLetterEntry, DeadLetterReplayError, EventCodec, EventEnvelope,
+    GovernanceTransitionPlan, HistoryPage, HistoryReadPort, LoadedInstance, LocalTaskRuntimeError,
+    LocalTaskRuntimeStorePort, OutboxError, OutboxRecord, OutboxStorePort,
+    ProjectedBoundarySubscription, RemoteTask, RemoteTaskClaim, RemoteTaskClaimRequest,
+    RemoteTaskError, SignalEnqueueOutcome, SnapshotCodec, SnapshotEnvelope, StoreError,
+    TimerDispatchCompletion, TimerSchedule, WorkflowStorePort,
 };
 use bpmp_governance_domain::{CompensationLedgerEntry, CompensationStatus, GovernanceAuditRef};
 use bpmp_payload_crypto::{CryptoError, EncryptedPayload, EncryptionContext, PayloadCryptoPort};
 use bpmp_raft_state_machine::{
     ApplyOutcome, ApplyResponse, AtomicStateStorage, AtomicStorageError, ExpectedValue, Mutation,
-    Precondition, PreparedAtomicBatch, StateMachineLimits, StateMachineMetadata, StorageKey,
-    value_digest,
+    OutboxAppend, Precondition, PreparedAtomicBatch, StateMachineLimits, StateMachineMetadata,
+    StorageKey, value_digest,
 };
 use prost::Message;
 use rocksdb::{
@@ -61,6 +63,7 @@ const REMOTE_TASKS_CF: &str = "remote_tasks";
 const REMOTE_TASK_READY_INDEX_CF: &str = "remote_task_ready_index";
 const REMOTE_TASK_LEASE_INDEX_CF: &str = "remote_task_lease_index";
 const COMPENSATION_LEDGER_CF: &str = "compensation_ledger";
+const DEAD_LETTER_REPLAYS_CF: &str = "dead_letter_replays";
 const RECONCILIATION_WORK_ITEMS_CF: &str = "reconciliation_work_items";
 const GOVERNANCE_AUDIT_CF: &str = "governance_audit";
 const RUNTIME_DEPLOYMENT_EVENTS_CF: &str = "runtime_deployment_events";
@@ -73,6 +76,7 @@ const OUTBOX_TAIL_KEY: &[u8] = b"tail";
 const OUTBOX_CHECKPOINT_KEY: &[u8] = b"publisher-checkpoint";
 const BOUNDARY_PROJECTION_CHECKPOINT_KEY: &[u8] = b"projection-checkpoint";
 const LOCAL_TASK_CHECKPOINT_KEY: &[u8] = b"checkpoint";
+const CALL_ACTIVITY_CHECKPOINT_KEY: &[u8] = b"call-activity-checkpoint";
 const RAFT_STATE_METADATA_KEY: &[u8] = b"metadata";
 
 const fn authoritative_column_families() -> &'static [&'static str] {
@@ -95,6 +99,7 @@ const fn authoritative_column_families() -> &'static [&'static str] {
         REMOTE_TASK_READY_INDEX_CF,
         REMOTE_TASK_LEASE_INDEX_CF,
         COMPENSATION_LEDGER_CF,
+        DEAD_LETTER_REPLAYS_CF,
         RECONCILIATION_WORK_ITEMS_CF,
         GOVERNANCE_AUDIT_CF,
         RUNTIME_DEPLOYMENT_EVENTS_CF,
@@ -435,6 +440,7 @@ impl<C: PayloadCryptoPort> RocksDbWorkflowStore<C> {
             REMOTE_TASK_READY_INDEX_CF,
             REMOTE_TASK_LEASE_INDEX_CF,
             COMPENSATION_LEDGER_CF,
+            DEAD_LETTER_REPLAYS_CF,
             RECONCILIATION_WORK_ITEMS_CF,
             GOVERNANCE_AUDIT_CF,
             RUNTIME_DEPLOYMENT_EVENTS_CF,
@@ -748,21 +754,12 @@ impl<C: PayloadCryptoPort> RocksDbWorkflowStore<C> {
             snapshot_key.clone(),
         )?;
 
-        let outbox_tail = read_u64_value(&self.db, OUTBOX_META_CF, OUTBOX_TAIL_KEY)?;
-        let next_outbox = outbox_tail
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Unavailable("outbox sequence overflow".into()))?;
-        add_current_db_precondition(
-            &self.db,
-            &mut preconditions,
-            OUTBOX_META_CF,
-            OUTBOX_TAIL_KEY.to_vec(),
-        )?;
-        add_missing_precondition(
-            &mut preconditions,
-            OUTBOX_CF,
-            next_outbox.to_be_bytes().to_vec(),
-        );
+        let outbox_appends = vec![OutboxAppend {
+            tenant_id: tenant.to_string(),
+            instance_id: instance.to_string(),
+            sequence: plan.event.metadata.sequence,
+            event_id: plan.event.metadata.event_id.clone(),
+        }];
 
         mutations.push(Mutation::Put {
             storage_key: raft_storage_key(EVENTS_CF, event_key),
@@ -789,21 +786,6 @@ impl<C: PayloadCryptoPort> RocksDbWorkflowStore<C> {
         mutations.push(Mutation::Put {
             storage_key: raft_storage_key(STREAM_META_CF, stream_meta_key(tenant, instance)),
             value: plan.event.metadata.sequence.to_be_bytes().to_vec(),
-        });
-        mutations.push(Mutation::Put {
-            storage_key: raft_storage_key(OUTBOX_CF, next_outbox.to_be_bytes().to_vec()),
-            value: OutboxEntry {
-                tenant_id: tenant.to_string(),
-                instance_id: instance.to_string(),
-                sequence: plan.event.metadata.sequence,
-                event_id: plan.event.metadata.event_id.clone(),
-                outbox_sequence: next_outbox,
-            }
-            .encode_to_vec(),
-        });
-        mutations.push(Mutation::Put {
-            storage_key: raft_storage_key(OUTBOX_META_CF, OUTBOX_TAIL_KEY.to_vec()),
-            value: next_outbox.to_be_bytes().to_vec(),
         });
 
         for update in &plan.ledger_updates {
@@ -929,11 +911,12 @@ impl<C: PayloadCryptoPort> RocksDbWorkflowStore<C> {
             config_version: plan.event.metadata.config_version.to_string(),
             policy_version: plan.event.metadata.policy_version.to_string(),
         };
-        Ok(PreparedAtomicBatch::new(
+        Ok(PreparedAtomicBatch::new_with_outbox(
             command.to_string(),
             idempotency_scope,
             preconditions,
             mutations,
+            outbox_appends,
             result.encode_to_vec(),
         ))
     }
@@ -1433,6 +1416,825 @@ impl<C> RocksDbWorkflowStore<C> {
         }
         Ok(claims)
     }
+
+    /// Prepares a Raft-replicated outbox publisher checkpoint advance.
+    ///
+    /// # Errors
+    /// Returns [`OutboxError`] for checkpoint conflict, out-of-range cursor, or storage failure.
+    pub fn prepare_outbox_checkpoint_batch(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<PreparedAtomicBatch, OutboxError> {
+        let current = read_outbox_u64(&self.db, OUTBOX_CHECKPOINT_KEY)?;
+        let tail = read_outbox_u64(&self.db, OUTBOX_TAIL_KEY)?;
+        if current != expected {
+            return Err(OutboxError::CheckpointConflict);
+        }
+        if committed <= expected || committed > tail {
+            return Err(OutboxError::StoreUnavailable(
+                "outbox checkpoint is outside the committed range".into(),
+            ));
+        }
+        let mut preconditions = Vec::with_capacity(1);
+        add_current_value_precondition(
+            &mut preconditions,
+            OUTBOX_META_CF,
+            OUTBOX_CHECKPOINT_KEY.to_vec(),
+            Some(expected.to_be_bytes().as_slice()).filter(|_| expected > 0),
+        );
+        let command_id = format!("outbox-checkpoint:{expected}:{committed}");
+        let scope = format!("outbox-checkpoint/{expected}/{committed}").into_bytes();
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            preconditions,
+            vec![put_mutation(
+                OUTBOX_META_CF,
+                OUTBOX_CHECKPOINT_KEY.to_vec(),
+                committed.to_be_bytes().to_vec(),
+            )],
+            Vec::new(),
+        ))
+    }
+
+    /// Prepares a Raft-replicated local-task runtime checkpoint advance.
+    ///
+    /// # Errors
+    /// Returns [`LocalTaskRuntimeError`] for checkpoint conflict, out-of-range cursor, or storage failure.
+    pub fn prepare_local_task_checkpoint_batch(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<PreparedAtomicBatch, LocalTaskRuntimeError> {
+        let current = read_meta_u64(&self.db, LOCAL_TASK_META_CF, LOCAL_TASK_CHECKPOINT_KEY)
+            .map_err(LocalTaskRuntimeError::Store)?;
+        let tail = read_outbox_u64(&self.db, OUTBOX_TAIL_KEY)
+            .map_err(|error| LocalTaskRuntimeError::Store(error.to_string()))?;
+        if current != expected {
+            return Err(LocalTaskRuntimeError::CheckpointConflict);
+        }
+        if committed <= expected || committed > tail {
+            return Err(LocalTaskRuntimeError::Store(
+                "local task checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        let mut preconditions = Vec::with_capacity(1);
+        add_current_value_precondition(
+            &mut preconditions,
+            LOCAL_TASK_META_CF,
+            LOCAL_TASK_CHECKPOINT_KEY.to_vec(),
+            Some(expected.to_be_bytes().as_slice()).filter(|_| expected > 0),
+        );
+        let command_id = format!("local-task-checkpoint:{expected}:{committed}");
+        let scope = format!("local-task-checkpoint/{expected}/{committed}").into_bytes();
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            preconditions,
+            vec![put_mutation(
+                LOCAL_TASK_META_CF,
+                LOCAL_TASK_CHECKPOINT_KEY.to_vec(),
+                committed.to_be_bytes().to_vec(),
+            )],
+            Vec::new(),
+        ))
+    }
+
+    /// Reads the durable call-activity coordinator checkpoint.
+    ///
+    /// # Errors
+    /// Returns [`CallActivityRuntimeError`] when storage cannot be read.
+    pub fn read_call_activity_checkpoint(&self) -> Result<u64, CallActivityRuntimeError> {
+        read_meta_u64(&self.db, LOCAL_TASK_META_CF, CALL_ACTIVITY_CHECKPOINT_KEY)
+            .map_err(CallActivityRuntimeError::Store)
+    }
+
+    /// Prepares a Raft-replicated call-activity coordinator checkpoint advance.
+    ///
+    /// # Errors
+    /// Returns [`CallActivityRuntimeError`] for checkpoint conflict, out-of-range cursor, or storage failure.
+    pub fn prepare_call_activity_checkpoint_batch(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<PreparedAtomicBatch, CallActivityRuntimeError> {
+        let current = self.read_call_activity_checkpoint()?;
+        let tail = read_outbox_u64(&self.db, OUTBOX_TAIL_KEY)
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))?;
+        if current != expected {
+            return Err(CallActivityRuntimeError::CheckpointConflict);
+        }
+        if committed <= expected || committed > tail {
+            return Err(CallActivityRuntimeError::Store(
+                "call activity checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        let mut preconditions = Vec::with_capacity(1);
+        add_current_value_precondition(
+            &mut preconditions,
+            LOCAL_TASK_META_CF,
+            CALL_ACTIVITY_CHECKPOINT_KEY.to_vec(),
+            Some(expected.to_be_bytes().as_slice()).filter(|_| expected > 0),
+        );
+        let command_id = format!("call-activity-checkpoint:{expected}:{committed}");
+        let scope = format!("call-activity-checkpoint/{expected}/{committed}").into_bytes();
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            preconditions,
+            vec![put_mutation(
+                LOCAL_TASK_META_CF,
+                CALL_ACTIVITY_CHECKPOINT_KEY.to_vec(),
+                committed.to_be_bytes().to_vec(),
+            )],
+            Vec::new(),
+        ))
+    }
+
+    /// Prepares a Raft-replicated boundary projection batch.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] for checkpoint conflict, non-contiguous progress, or storage failure.
+    pub fn prepare_boundary_projection_batch(
+        &self,
+        expected_checkpoint: u64,
+        committed_checkpoint: u64,
+        projection_mutations: &[BoundaryProjectionMutation],
+    ) -> Result<PreparedAtomicBatch, BoundaryRuntimeError> {
+        let current = read_boundary_u64(&self.db, BOUNDARY_PROJECTION_CHECKPOINT_KEY)?;
+        if current != expected_checkpoint {
+            return Err(BoundaryRuntimeError::ProjectionCheckpointConflict);
+        }
+        if committed_checkpoint <= expected_checkpoint {
+            return Err(BoundaryRuntimeError::NonContiguousProjection);
+        }
+        let mut preconditions = Vec::new();
+        let mut mutations = Vec::new();
+        add_current_value_precondition(
+            &mut preconditions,
+            BOUNDARY_META_CF,
+            BOUNDARY_PROJECTION_CHECKPOINT_KEY.to_vec(),
+            Some(expected_checkpoint.to_be_bytes().as_slice()).filter(|_| expected_checkpoint > 0),
+        );
+        for mutation in projection_mutations {
+            append_boundary_projection_raft_mutations(&self.db, &mut mutations, mutation)?;
+        }
+        mutations.push(put_mutation(
+            BOUNDARY_META_CF,
+            BOUNDARY_PROJECTION_CHECKPOINT_KEY.to_vec(),
+            committed_checkpoint.to_be_bytes().to_vec(),
+        ));
+        Ok(PreparedAtomicBatch::new(
+            format!("boundary-projection:{expected_checkpoint}:{committed_checkpoint}"),
+            format!("boundary-projection/{expected_checkpoint}/{committed_checkpoint}").into_bytes(),
+            preconditions,
+            mutations,
+            Vec::new(),
+        ))
+    }
+
+    /// Prepares a Raft-replicated boundary signal enqueue. Returns `None` when
+    /// an identical signal is already persisted.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] for conflicting signal identity or storage failure.
+    pub fn prepare_boundary_enqueue_signal_batch(
+        &self,
+        signal: &BoundarySignal,
+    ) -> Result<Option<PreparedAtomicBatch>, BoundaryRuntimeError> {
+        let key = boundary_signal_storage_key(&signal.tenant_id, &signal.signal_id);
+        if let Some(bytes) = self
+            .db
+            .get_cf(boundary_signals_cf(&self.db)?, &key)
+            .map_err(boundary_unavailable)?
+        {
+            let existing = decode_boundary_signal(&bytes)?;
+            return if signal_from_record(&existing)? == *signal {
+                Ok(None)
+            } else {
+                Err(BoundaryRuntimeError::SignalConflict)
+            };
+        }
+        let record = signal_to_record(signal);
+        let index_key = boundary_due_index_key(record.available_at_epoch_ms, &key);
+        let mut scope = b"boundary-signal-enqueue/".to_vec();
+        scope.extend_from_slice(&key);
+        Ok(Some(PreparedAtomicBatch::new(
+            format!("boundary-signal-enqueue:{}:{}", signal.tenant_id, signal.signal_id),
+            scope,
+            vec![
+                missing_precondition(BOUNDARY_SIGNALS_CF, key.clone()),
+                missing_precondition(BOUNDARY_SIGNAL_INDEX_CF, index_key.clone()),
+            ],
+            vec![
+                put_mutation(BOUNDARY_SIGNALS_CF, key, record.encode_to_vec()),
+                put_mutation(BOUNDARY_SIGNAL_INDEX_CF, index_key, Vec::new()),
+            ],
+            Vec::new(),
+        )))
+    }
+
+    /// Prepares a Raft-replicated batch that leases up to `limit` due boundary timers.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] on corrupt index/subscription state or storage failure.
+    pub fn prepare_boundary_claim_timers_batch(
+        &self,
+        now_epoch_ms: u64,
+        lease_until_epoch_ms: u64,
+        worker_id: &str,
+        limit: usize,
+    ) -> Result<Option<(PreparedAtomicBatch, Vec<ClaimedTimer>)>, BoundaryRuntimeError> {
+        let mut preconditions = Vec::new();
+        let mut mutations = Vec::new();
+        let mut claims = Vec::with_capacity(limit);
+        for item in self
+            .db
+            .iterator_cf(boundary_timer_index_cf(&self.db)?, IteratorMode::Start)
+        {
+            if claims.len() == limit {
+                break;
+            }
+            let (index_key, _) = item.map_err(boundary_unavailable)?;
+            let (available_at, subscription_key) = split_due_index_key(index_key.as_ref())?;
+            if available_at > now_epoch_ms {
+                break;
+            }
+            let Some(bytes) = self
+                .db
+                .get_cf(boundary_subscriptions_cf(&self.db)?, subscription_key)
+                .map_err(boundary_unavailable)?
+            else {
+                return Err(BoundaryRuntimeError::Store(
+                    "timer index references a missing subscription".into(),
+                ));
+            };
+            let mut record = decode_boundary_subscription(&bytes)?;
+            if record.timer_schedule.is_none() || record.available_at_epoch_ms != available_at {
+                return Err(BoundaryRuntimeError::Store(
+                    "timer index and subscription disagree".into(),
+                ));
+            }
+            if record.dead_lettered || record.lease_until_epoch_ms > now_epoch_ms {
+                continue;
+            }
+            record.attempts = record.attempts.saturating_add(1);
+            record.lease_version = record.lease_version.saturating_add(1);
+            record.lease_until_epoch_ms = lease_until_epoch_ms;
+            worker_id.clone_into(&mut record.worker_id);
+            let subscription = subscription_from_record(&record)?;
+            preconditions.push(digest_precondition(
+                BOUNDARY_SUBSCRIPTIONS_CF,
+                subscription_key.to_vec(),
+                &bytes,
+            ));
+            mutations.push(put_mutation(
+                BOUNDARY_SUBSCRIPTIONS_CF,
+                subscription_key.to_vec(),
+                record.encode_to_vec(),
+            ));
+            claims.push(ClaimedTimer {
+                subscription,
+                generation: record.generation,
+                attempts: record.attempts,
+                lease_version: record.lease_version,
+            });
+        }
+        if claims.is_empty() {
+            return Ok(None);
+        }
+        let first = &claims[0];
+        let command_id = format!(
+            "boundary-claim-timers:{}:{}:{}:{}",
+            worker_id, now_epoch_ms, first.subscription.key.boundary_event_id, first.lease_version
+        );
+        let scope = format!("boundary-claim-timers/{command_id}").into_bytes();
+        Ok(Some((
+            PreparedAtomicBatch::new(command_id, scope, preconditions, mutations, Vec::new()),
+            claims,
+        )))
+    }
+
+    /// Prepares a Raft-replicated timer completion or cycle re-arm.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] on stale lease or storage failure.
+    pub fn prepare_boundary_complete_timer_batch(
+        &self,
+        claim: &ClaimedTimer,
+        completion: TimerDispatchCompletion,
+    ) -> Result<PreparedAtomicBatch, BoundaryRuntimeError> {
+        let key = boundary_subscription_storage_key(&claim.subscription.key);
+        let bytes = self
+            .db
+            .get_cf(boundary_subscriptions_cf(&self.db)?, &key)
+            .map_err(boundary_unavailable)?
+            .ok_or(BoundaryRuntimeError::LeaseConflict)?;
+        let mut record = decode_boundary_subscription(&bytes)?;
+        validate_boundary_timer_claim(&record, claim)?;
+        let old_index = boundary_due_index_key(record.available_at_epoch_ms, &key);
+        let mut mutations = vec![delete_mutation(BOUNDARY_TIMER_INDEX_CF, old_index)];
+        if let Some(schedule) = completion.next_schedule {
+            set_record_schedule(&mut record, Some(schedule));
+            record.generation = record.generation.saturating_add(1);
+            record.attempts = 0;
+            record.available_at_epoch_ms = schedule.due_at_epoch_ms;
+            record.lease_until_epoch_ms = 0;
+            record.worker_id.clear();
+            mutations.push(put_mutation(
+                BOUNDARY_TIMER_INDEX_CF,
+                boundary_due_index_key(schedule.due_at_epoch_ms, &key),
+                Vec::new(),
+            ));
+        } else {
+            set_record_schedule(&mut record, None);
+            record.lease_until_epoch_ms = 0;
+            record.worker_id.clear();
+        }
+        mutations.push(put_mutation(
+            BOUNDARY_SUBSCRIPTIONS_CF,
+            key.clone(),
+            record.encode_to_vec(),
+        ));
+        let command_id = format!(
+            "boundary-complete-timer:{}:{}:{}:{}",
+            claim.subscription.key.tenant_id,
+            claim.subscription.key.instance_id,
+            claim.subscription.key.boundary_event_id,
+            claim.lease_version
+        );
+        let mut scope = b"boundary-complete-timer/".to_vec();
+        scope.extend_from_slice(&key);
+        scope.extend_from_slice(&claim.lease_version.to_be_bytes());
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            vec![digest_precondition(BOUNDARY_SUBSCRIPTIONS_CF, key, &bytes)],
+            mutations,
+            Vec::new(),
+        ))
+    }
+
+    /// Prepares a Raft-replicated timer failure retry or dead-letter transition.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] on stale lease or storage failure.
+    pub fn prepare_boundary_fail_timer_batch(
+        &self,
+        claim: &ClaimedTimer,
+        retry_at_epoch_ms: u64,
+        dead_letter: bool,
+    ) -> Result<PreparedAtomicBatch, BoundaryRuntimeError> {
+        let key = boundary_subscription_storage_key(&claim.subscription.key);
+        let bytes = self
+            .db
+            .get_cf(boundary_subscriptions_cf(&self.db)?, &key)
+            .map_err(boundary_unavailable)?
+            .ok_or(BoundaryRuntimeError::LeaseConflict)?;
+        let mut record = decode_boundary_subscription(&bytes)?;
+        validate_boundary_timer_claim(&record, claim)?;
+        let mut mutations = vec![delete_mutation(
+            BOUNDARY_TIMER_INDEX_CF,
+            boundary_due_index_key(record.available_at_epoch_ms, &key),
+        )];
+        record.available_at_epoch_ms = retry_at_epoch_ms;
+        record.lease_until_epoch_ms = 0;
+        record.worker_id.clear();
+        record.dead_lettered = dead_letter;
+        if !dead_letter {
+            mutations.push(put_mutation(
+                BOUNDARY_TIMER_INDEX_CF,
+                boundary_due_index_key(retry_at_epoch_ms, &key),
+                Vec::new(),
+            ));
+        }
+        mutations.push(put_mutation(
+            BOUNDARY_SUBSCRIPTIONS_CF,
+            key.clone(),
+            record.encode_to_vec(),
+        ));
+        let command_id = format!(
+            "boundary-fail-timer:{}:{}:{}:{}",
+            claim.subscription.key.tenant_id,
+            claim.subscription.key.instance_id,
+            claim.subscription.key.boundary_event_id,
+            claim.lease_version
+        );
+        let mut scope = b"boundary-fail-timer/".to_vec();
+        scope.extend_from_slice(&key);
+        scope.extend_from_slice(&claim.lease_version.to_be_bytes());
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            vec![digest_precondition(BOUNDARY_SUBSCRIPTIONS_CF, key, &bytes)],
+            mutations,
+            Vec::new(),
+        ))
+    }
+
+    /// Prepares a Raft-replicated batch leasing up to `limit` pending boundary signals.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] on correlation ambiguity, scan limit, or storage failure.
+    pub fn prepare_boundary_claim_correlations_batch(
+        &self,
+        now_epoch_ms: u64,
+        lease_until_epoch_ms: u64,
+        worker_id: &str,
+        limit: usize,
+        max_subscriptions_per_instance: usize,
+    ) -> Result<Option<(PreparedAtomicBatch, Vec<ClaimedCorrelation>)>, BoundaryRuntimeError> {
+        let mut preconditions = Vec::new();
+        let mut mutations = Vec::new();
+        let mut claims = Vec::with_capacity(limit);
+        for item in self
+            .db
+            .iterator_cf(boundary_signal_index_cf(&self.db)?, IteratorMode::Start)
+        {
+            if claims.len() == limit {
+                break;
+            }
+            let (index_key, _) = item.map_err(boundary_unavailable)?;
+            let (available_at, signal_key) = split_due_index_key(index_key.as_ref())?;
+            if available_at > now_epoch_ms {
+                break;
+            }
+            let Some(bytes) = self
+                .db
+                .get_cf(boundary_signals_cf(&self.db)?, signal_key)
+                .map_err(boundary_unavailable)?
+            else {
+                return Err(BoundaryRuntimeError::Store(
+                    "signal index references a missing record".into(),
+                ));
+            };
+            let mut record = decode_boundary_signal(&bytes)?;
+            if record.available_at_epoch_ms != available_at {
+                return Err(BoundaryRuntimeError::Store(
+                    "signal index and record disagree".into(),
+                ));
+            }
+            if record.completed
+                || record.dead_lettered
+                || record.lease_until_epoch_ms > now_epoch_ms
+            {
+                continue;
+            }
+            let signal = signal_from_record(&record)?;
+            let subscription =
+                correlate_boundary_subscription(&self.db, &signal, max_subscriptions_per_instance)?;
+            record.attempts = record.attempts.saturating_add(1);
+            record.lease_version = record.lease_version.saturating_add(1);
+            record.lease_until_epoch_ms = lease_until_epoch_ms;
+            worker_id.clone_into(&mut record.worker_id);
+            preconditions.push(digest_precondition(
+                BOUNDARY_SIGNALS_CF,
+                signal_key.to_vec(),
+                &bytes,
+            ));
+            mutations.push(put_mutation(
+                BOUNDARY_SIGNALS_CF,
+                signal_key.to_vec(),
+                record.encode_to_vec(),
+            ));
+            claims.push(ClaimedCorrelation {
+                signal,
+                subscription,
+                attempts: record.attempts,
+                lease_version: record.lease_version,
+            });
+        }
+        if claims.is_empty() {
+            return Ok(None);
+        }
+        let first = &claims[0];
+        let command_id = format!(
+            "boundary-claim-signals:{}:{}:{}:{}",
+            worker_id, now_epoch_ms, first.signal.signal_id, first.lease_version
+        );
+        let scope = format!("boundary-claim-signals/{command_id}").into_bytes();
+        Ok(Some((
+            PreparedAtomicBatch::new(command_id, scope, preconditions, mutations, Vec::new()),
+            claims,
+        )))
+    }
+
+    /// Prepares a Raft-replicated signal completion batch.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] on stale lease or storage failure.
+    pub fn prepare_boundary_complete_correlation_batch(
+        &self,
+        claim: &ClaimedCorrelation,
+    ) -> Result<PreparedAtomicBatch, BoundaryRuntimeError> {
+        self.prepare_boundary_signal_update_batch(claim, 0, false, true)
+    }
+
+    /// Prepares a Raft-replicated signal failure retry or dead-letter batch.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] on stale lease or storage failure.
+    pub fn prepare_boundary_fail_correlation_batch(
+        &self,
+        claim: &ClaimedCorrelation,
+        retry_at_epoch_ms: u64,
+        dead_letter: bool,
+    ) -> Result<PreparedAtomicBatch, BoundaryRuntimeError> {
+        self.prepare_boundary_signal_update_batch(claim, retry_at_epoch_ms, dead_letter, false)
+    }
+
+    fn prepare_boundary_signal_update_batch(
+        &self,
+        claim: &ClaimedCorrelation,
+        retry_at_epoch_ms: u64,
+        dead_letter: bool,
+        completed: bool,
+    ) -> Result<PreparedAtomicBatch, BoundaryRuntimeError> {
+        let key = boundary_signal_storage_key(&claim.signal.tenant_id, &claim.signal.signal_id);
+        let bytes = self
+            .db
+            .get_cf(boundary_signals_cf(&self.db)?, &key)
+            .map_err(boundary_unavailable)?
+            .ok_or(BoundaryRuntimeError::LeaseConflict)?;
+        let mut record = decode_boundary_signal(&bytes)?;
+        if record.lease_version != claim.lease_version || record.worker_id.is_empty() {
+            return Err(BoundaryRuntimeError::LeaseConflict);
+        }
+        let mut mutations = vec![delete_mutation(
+            BOUNDARY_SIGNAL_INDEX_CF,
+            boundary_due_index_key(record.available_at_epoch_ms, &key),
+        )];
+        record.available_at_epoch_ms = retry_at_epoch_ms;
+        record.lease_until_epoch_ms = 0;
+        record.worker_id.clear();
+        record.dead_lettered = dead_letter;
+        record.completed = completed;
+        if !dead_letter && !completed {
+            mutations.push(put_mutation(
+                BOUNDARY_SIGNAL_INDEX_CF,
+                boundary_due_index_key(retry_at_epoch_ms, &key),
+                Vec::new(),
+            ));
+        }
+        mutations.push(put_mutation(
+            BOUNDARY_SIGNALS_CF,
+            key.clone(),
+            record.encode_to_vec(),
+        ));
+        let op = if completed { "complete" } else { "fail" };
+        let command_id = format!(
+            "boundary-{op}-signal:{}:{}:{}",
+            claim.signal.tenant_id, claim.signal.signal_id, claim.lease_version
+        );
+        let mut scope = format!("boundary-{op}-signal/").into_bytes();
+        scope.extend_from_slice(&key);
+        scope.extend_from_slice(&claim.lease_version.to_be_bytes());
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            vec![digest_precondition(BOUNDARY_SIGNALS_CF, key, &bytes)],
+            mutations,
+            Vec::new(),
+        ))
+    }
+
+    /// Loads one dead-lettered remote task entry identified by `<tenant_id>/<task_id>`.
+    ///
+    /// # Errors
+    /// Returns [`DeadLetterReplayError`] if the identifier is malformed, missing, or not dead-lettered.
+    pub fn load_dead_letter_entry(
+        &self,
+        dead_letter_id: &str,
+    ) -> Result<DeadLetterEntry, DeadLetterReplayError> {
+        let Some((raw_tenant, task_id)) = dead_letter_id.split_once('/') else {
+            return Err(DeadLetterReplayError::InvalidIdentity);
+        };
+        let tenant_id =
+            TenantId::new(raw_tenant).map_err(|_| DeadLetterReplayError::InvalidIdentity)?;
+        if task_id.trim().is_empty() {
+            return Err(DeadLetterReplayError::InvalidIdentity);
+        }
+        let key = remote_task_storage_key(&tenant_id, task_id);
+        let bytes = self
+            .db
+            .get_cf(
+                remote_tasks_cf(&self.db)
+                    .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?,
+                &key,
+            )
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?
+            .ok_or(DeadLetterReplayError::NotFound)?;
+        let record = decode_remote_task_record(&bytes)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?;
+        let status = remote_status(&record)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?;
+        if status != RemoteTaskRecordStatus::DeadLettered {
+            return Err(DeadLetterReplayError::NotFound);
+        }
+        Ok(DeadLetterEntry {
+            tenant_id,
+            instance_id: record.instance_id,
+            failed_node_id: NodeId::new(record.node_id)
+                .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?,
+            original_event_id: record.activation_event_id,
+            payload_reference: format!("remote-task:{dead_letter_id}"),
+            attempt_count: record.attempts,
+        })
+    }
+
+    /// Looks up a previously committed dead-letter replay result.
+    ///
+    /// # Errors
+    /// Returns [`DeadLetterReplayError`] when storage fails or persisted data is corrupt.
+    pub fn load_dead_letter_replay_result(
+        &self,
+        tenant_id: &TenantId,
+        dead_letter_id: &str,
+        replay_id: &str,
+    ) -> Result<Option<NodeId>, DeadLetterReplayError> {
+        let Some((raw_tenant, _)) = dead_letter_id.split_once('/') else {
+            return Err(DeadLetterReplayError::InvalidIdentity);
+        };
+        if raw_tenant != tenant_id.as_str() {
+            return Err(DeadLetterReplayError::TenantDenied);
+        }
+        let key = dead_letter_replay_storage_key(dead_letter_id, replay_id);
+        let family = cf(&self.db, DEAD_LETTER_REPLAYS_CF)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?;
+        let Some(bytes) = self
+            .db
+            .get_cf(family, &key)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let raw = String::from_utf8(bytes)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?;
+        NodeId::new(raw)
+            .map(Some)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))
+    }
+
+    /// Prepares a Raft-replicated dead-letter replay record.
+    ///
+    /// # Errors
+    /// Returns [`DeadLetterReplayError`] when identity is invalid.
+    pub fn prepare_dead_letter_replay_batch(
+        &self,
+        dead_letter_id: &str,
+        replay_id: &str,
+        node_id: &NodeId,
+    ) -> Result<PreparedAtomicBatch, DeadLetterReplayError> {
+        if dead_letter_id.trim().is_empty() || replay_id.trim().is_empty() {
+            return Err(DeadLetterReplayError::InvalidIdentity);
+        }
+        let key = dead_letter_replay_storage_key(dead_letter_id, replay_id);
+        let mut scope = b"dead-letter-replay/".to_vec();
+        scope.extend_from_slice(&key);
+        Ok(PreparedAtomicBatch::new(
+            format!("dead-letter-replay:{dead_letter_id}:{replay_id}"),
+            scope,
+            vec![missing_precondition(DEAD_LETTER_REPLAYS_CF, key.clone())],
+            vec![put_mutation(
+                DEAD_LETTER_REPLAYS_CF,
+                key,
+                node_id.as_str().as_bytes().to_vec(),
+            )],
+            node_id.as_str().as_bytes().to_vec(),
+        ))
+    }
+}
+
+impl<C: PayloadCryptoPort> CallActivityRuntimeStorePort for RocksDbWorkflowStore<C> {
+    fn call_activity_checkpoint(&self) -> Result<u64, CallActivityRuntimeError> {
+        self.read_call_activity_checkpoint()
+    }
+
+    fn checkpoint_call_activity(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), CallActivityRuntimeError> {
+        let _guard = self
+            .commit_lock
+            .lock()
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))?;
+        let current = self.read_call_activity_checkpoint()?;
+        let tail = read_outbox_u64(&self.db, OUTBOX_TAIL_KEY)
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))?;
+        if current != expected {
+            return Err(CallActivityRuntimeError::CheckpointConflict);
+        }
+        if committed <= expected || committed > tail {
+            return Err(CallActivityRuntimeError::Store(
+                "call activity checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        let mut options = WriteOptions::default();
+        options.set_sync(true);
+        self.db
+            .put_cf_opt(
+                cf(&self.db, LOCAL_TASK_META_CF)
+                    .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))?,
+                CALL_ACTIVITY_CHECKPOINT_KEY,
+                committed.to_be_bytes(),
+                &options,
+            )
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))
+    }
+}
+
+fn dead_letter_replay_storage_key(dead_letter_id: &str, replay_id: &str) -> Vec<u8> {
+    let mut key = Vec::new();
+    push_component(&mut key, dead_letter_id);
+    push_component(&mut key, replay_id);
+    key
+}
+
+fn append_boundary_projection_raft_mutations(
+    db: &DB,
+    mutations: &mut Vec<Mutation>,
+    mutation: &BoundaryProjectionMutation,
+) -> Result<(), BoundaryRuntimeError> {
+    match mutation {
+        BoundaryProjectionMutation::Upsert(subscription) => {
+            let key = boundary_subscription_storage_key(&subscription.key);
+            if let Some(bytes) = db
+                .get_cf(boundary_subscriptions_cf(db)?, &key)
+                .map_err(boundary_unavailable)?
+            {
+                let existing = decode_boundary_subscription(&bytes)?;
+                if existing.timer_schedule.is_some() {
+                    mutations.push(delete_mutation(
+                        BOUNDARY_TIMER_INDEX_CF,
+                        boundary_due_index_key(existing.available_at_epoch_ms, &key),
+                    ));
+                }
+            }
+            let record = subscription_to_record(subscription);
+            if record.timer_schedule.is_some() {
+                mutations.push(put_mutation(
+                    BOUNDARY_TIMER_INDEX_CF,
+                    boundary_due_index_key(record.available_at_epoch_ms, &key),
+                    Vec::new(),
+                ));
+            }
+            mutations.push(put_mutation(
+                BOUNDARY_SUBSCRIPTIONS_CF,
+                key,
+                record.encode_to_vec(),
+            ));
+        }
+        BoundaryProjectionMutation::DisarmBoundary(key) => {
+            let storage_key = boundary_subscription_storage_key(key);
+            if let Some(bytes) = db
+                .get_cf(boundary_subscriptions_cf(db)?, &storage_key)
+                .map_err(boundary_unavailable)?
+            {
+                let record = decode_boundary_subscription(&bytes)?;
+                if record.timer_schedule.is_some() {
+                    mutations.push(delete_mutation(
+                        BOUNDARY_TIMER_INDEX_CF,
+                        boundary_due_index_key(record.available_at_epoch_ms, &storage_key),
+                    ));
+                }
+                mutations.push(delete_mutation(BOUNDARY_SUBSCRIPTIONS_CF, storage_key));
+            }
+        }
+        BoundaryProjectionMutation::DisarmAttached {
+            tenant_id,
+            instance_id,
+            attached_node_id,
+        } => {
+            for (storage_key, record) in scan_boundary_subscriptions(db, tenant_id, instance_id)? {
+                if record.attached_node_id == attached_node_id.as_str() {
+                    if record.timer_schedule.is_some() {
+                        mutations.push(delete_mutation(
+                            BOUNDARY_TIMER_INDEX_CF,
+                            boundary_due_index_key(record.available_at_epoch_ms, &storage_key),
+                        ));
+                    }
+                    mutations.push(delete_mutation(BOUNDARY_SUBSCRIPTIONS_CF, storage_key));
+                }
+            }
+        }
+        BoundaryProjectionMutation::RemoveInstance {
+            tenant_id,
+            instance_id,
+        } => {
+            for (storage_key, record) in scan_boundary_subscriptions(db, tenant_id, instance_id)? {
+                if record.timer_schedule.is_some() {
+                    mutations.push(delete_mutation(
+                        BOUNDARY_TIMER_INDEX_CF,
+                        boundary_due_index_key(record.available_at_epoch_ms, &storage_key),
+                    ));
+                }
+                mutations.push(delete_mutation(BOUNDARY_SUBSCRIPTIONS_CF, storage_key));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl<C: PayloadCryptoPort> HistoryReadPort for RocksDbWorkflowStore<C> {
@@ -1807,6 +2609,32 @@ impl AtomicStateStorage for RocksDbAtomicStateStorage {
                     &storage_key.key,
                 ),
             }
+        }
+        if !batch.outbox_appends.is_empty() {
+            let outbox_cf = raft_cf(&self.db, OUTBOX_CF)?;
+            let outbox_meta_cf = raft_cf(&self.db, OUTBOX_META_CF)?;
+            let mut outbox_sequence = self
+                .db
+                .get_cf(outbox_meta_cf, OUTBOX_TAIL_KEY)
+                .map_err(raft_unavailable)?
+                .map_or(Ok(0_u64), |bytes| {
+                    decode_u64_value(Some(bytes.as_slice())).map_err(AtomicStorageError)
+                })?;
+            for append in &batch.outbox_appends {
+                outbox_sequence = outbox_sequence
+                    .checked_add(1)
+                    .ok_or_else(|| AtomicStorageError("outbox sequence overflow".into()))?;
+                let entry = OutboxEntry {
+                    tenant_id: append.tenant_id.clone(),
+                    instance_id: append.instance_id.clone(),
+                    sequence: append.sequence,
+                    event_id: append.event_id.clone(),
+                    outbox_sequence,
+                }
+                .encode_to_vec();
+                write_batch.put_cf(outbox_cf, outbox_sequence.to_be_bytes(), entry);
+            }
+            write_batch.put_cf(outbox_meta_cf, OUTBOX_TAIL_KEY, outbox_sequence.to_be_bytes());
         }
         write_batch.put_cf(
             applied_cf,
@@ -2934,9 +3762,10 @@ fn build_prepared_workflow_batch(
     );
     let stream_key = stream_meta_key(&request.tenant_id, &request.instance_id);
     let mut preconditions =
-        Vec::with_capacity(prepared_events.len().saturating_mul(3).saturating_add(6));
+        Vec::with_capacity(prepared_events.len().saturating_mul(2).saturating_add(4));
     let mut mutations =
-        Vec::with_capacity(prepared_events.len().saturating_mul(3).saturating_add(5));
+        Vec::with_capacity(prepared_events.len().saturating_mul(2).saturating_add(4));
+    let mut outbox_appends = Vec::with_capacity(prepared_events.len());
     add_current_value_precondition(
         &mut preconditions,
         STREAM_META_CF,
@@ -2950,17 +3779,10 @@ fn build_prepared_workflow_batch(
         AUTHORIZATION_AUDIT_CF,
         prepared_audit.0.clone(),
     );
-    add_current_db_precondition(
-        db,
-        &mut preconditions,
-        OUTBOX_META_CF,
-        OUTBOX_TAIL_KEY.to_vec(),
-    )?;
     if let Some((snapshot_key, _)) = &prepared_snapshot {
         add_current_db_precondition(db, &mut preconditions, SNAPSHOTS_CF, snapshot_key.clone())?;
     }
 
-    let mut outbox_sequence = read_u64_value(db, OUTBOX_META_CF, OUTBOX_TAIL_KEY)?;
     let mut event_ids = BTreeSet::new();
     for (event, record, event_key) in prepared_events {
         if !event_ids.insert(event.metadata.event_id.clone()) {
@@ -2969,11 +3791,6 @@ fn build_prepared_workflow_batch(
         add_missing_precondition(&mut preconditions, EVENTS_CF, event_key.clone());
         let dedup_key = dedup_storage_key(&request.tenant_id, &event.metadata.event_id);
         add_missing_precondition(&mut preconditions, DEDUP_CF, dedup_key.clone());
-        outbox_sequence = outbox_sequence
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Unavailable("outbox sequence overflow".into()))?;
-        let outbox_key = outbox_sequence.to_be_bytes().to_vec();
-        add_missing_precondition(&mut preconditions, OUTBOX_CF, outbox_key.clone());
 
         mutations.push(Mutation::Put {
             storage_key: raft_storage_key(EVENTS_CF, event_key),
@@ -2983,22 +3800,13 @@ fn build_prepared_workflow_batch(
             storage_key: raft_storage_key(DEDUP_CF, dedup_key),
             value: Vec::new(),
         });
-        mutations.push(Mutation::Put {
-            storage_key: raft_storage_key(OUTBOX_CF, outbox_key),
-            value: OutboxEntry {
-                tenant_id: request.tenant_id.to_string(),
-                instance_id: request.instance_id.to_string(),
-                sequence: event.metadata.sequence,
-                event_id: event.metadata.event_id,
-                outbox_sequence,
-            }
-            .encode_to_vec(),
+        outbox_appends.push(OutboxAppend {
+            tenant_id: request.tenant_id.to_string(),
+            instance_id: request.instance_id.to_string(),
+            sequence: event.metadata.sequence,
+            event_id: event.metadata.event_id,
         });
     }
-    mutations.push(Mutation::Put {
-        storage_key: raft_storage_key(OUTBOX_META_CF, OUTBOX_TAIL_KEY.to_vec()),
-        value: outbox_sequence.to_be_bytes().to_vec(),
-    });
     if let Some((snapshot_key, snapshot)) = prepared_snapshot {
         mutations.push(Mutation::Put {
             storage_key: raft_storage_key(SNAPSHOTS_CF, snapshot_key),
@@ -3018,11 +3826,12 @@ fn build_prepared_workflow_batch(
         storage_key: raft_storage_key(AUTHORIZATION_AUDIT_CF, prepared_audit.0),
         value: prepared_audit.1.encode_to_vec(),
     });
-    Ok(PreparedAtomicBatch::new(
+    Ok(PreparedAtomicBatch::new_with_outbox(
         request.command_id.to_string(),
         idempotency_key,
         preconditions,
         mutations,
+        outbox_appends,
         result.encode_to_vec(),
     ))
 }
@@ -4308,6 +5117,9 @@ mod tests {
                 resource_branch_id: None,
                 resource_branch_ancestry: Vec::new(),
                 organization_version: 0,
+                parent_instance_id: None,
+                parent_node_id: None,
+                root_instance_id: None,
                 occurred_at_epoch_ms: 42,
             },
         }
@@ -4460,6 +5272,7 @@ mod tests {
                     active_scopes: BTreeMap::default(),
                     scope_invocation_counts: BTreeMap::default(),
                     active_cases: BTreeMap::default(),
+                    ..bpmp_domain_core::InstanceState::default()
                 },
                 config_version: ConfigVersion::new("config-1").unwrap(),
                 policy_version: PolicyVersion::new("policy-1").unwrap(),

@@ -23,6 +23,11 @@ message CommandEnvelope {
     CompleteScriptTask complete_script_task = 17;
     ActivateCase activate_case = 18;
     EvaluateCaseSentries evaluate_case_sentries = 19;
+    SuspendWorkflow suspend_workflow = 20;
+    ResumeWorkflow resume_workflow = 21;
+    CancelWorkflow cancel_workflow = 22;
+    SetVariables set_variables = 23;
+    CompleteCallActivity complete_call_activity = 24;
   }
   string encryption_key_scope = 12;
   bpmp.authorization.v1.AuthorizationContext authorization_context = 13;
@@ -30,6 +35,9 @@ message CommandEnvelope {
 
 message StartWorkflow {
   repeated WorkflowVariable initial_variables = 1;
+  string parent_instance_id = 2;
+  string parent_node_id = 3;
+  string root_instance_id = 4;
 }
 
 message CompleteServiceTask {
@@ -46,6 +54,30 @@ message CompleteUserTask {
 
 message CompleteScriptTask {
   string node_id = 1;
+  repeated WorkflowVariable outputs = 2;
+}
+
+message SuspendWorkflow {
+  string reason = 1;
+}
+
+message ResumeWorkflow {}
+
+message CancelWorkflow {
+  string reason = 1;
+}
+
+message SetVariables {
+  string scope_instance_id = 1;
+  repeated WorkflowVariable variables = 2;
+  bool local = 3;
+}
+
+message CompleteCallActivity {
+  string node_id = 1;
+  string child_instance_id = 2;
+  repeated WorkflowVariable outputs = 3;
+  string error_code = 4;
 }
 
 message CompleteMultiInstanceIteration {
@@ -115,6 +147,15 @@ message EventEnvelope {
     CaseSentrySatisfied case_sentry_satisfied = 35;
     CaseCompleted case_completed = 36;
     WorkflowTerminatedForCompliance workflow_terminated_for_compliance = 37;
+    WorkflowSuspended workflow_suspended = 38;
+    WorkflowResumed workflow_resumed = 39;
+    WorkflowCancelled workflow_cancelled = 40;
+    VariablesUpdated variables_updated = 41;
+    ScopeCancelled scope_cancelled = 42;
+    ChildWorkflowRequested child_workflow_requested = 43;
+    ChildWorkflowCompleted child_workflow_completed = 44;
+    ChildWorkflowCancelRequested child_workflow_cancel_requested = 45;
+    ErrorPropagated error_propagated = 46;
   }
 }
 
@@ -127,6 +168,9 @@ message WorkflowStarted {
   repeated WorkflowVariable initial_variables = 6;
   repeated string resource_branch_ancestry = 7;
   uint64 organization_version = 8;
+  string parent_instance_id = 9;
+  string parent_node_id = 10;
+  string root_instance_id = 11;
 }
 
 message ServiceTaskActivated {
@@ -231,6 +275,56 @@ message ScriptTaskActivated {
 
 message ScriptTaskCompleted {
   string node_id = 1;
+  repeated WorkflowVariable outputs = 2;
+}
+
+message WorkflowSuspended {
+  string reason = 1;
+}
+
+message WorkflowResumed {}
+
+message WorkflowCancelled {
+  string reason = 1;
+}
+
+message VariablesUpdated {
+  string scope_instance_id = 1;
+  repeated WorkflowVariable variables = 2;
+  bool local = 3;
+}
+
+message ScopeCancelled {
+  string scope_instance_id = 1;
+  string scope_node_id = 2;
+  string reason = 3;
+}
+
+message ChildWorkflowRequested {
+  string node_id = 1;
+  string called_workflow = 2;
+  string called_version = 3;
+  string child_instance_id = 4;
+  string root_instance_id = 5;
+  repeated WorkflowVariable input_variables = 6;
+}
+
+message ChildWorkflowCompleted {
+  string node_id = 1;
+  string child_instance_id = 2;
+  repeated WorkflowVariable outputs = 3;
+}
+
+message ChildWorkflowCancelRequested {
+  string node_id = 1;
+  string child_instance_id = 2;
+  string reason = 3;
+}
+
+message ErrorPropagated {
+  string origin_node_id = 1;
+  string error_code = 2;
+  string handled_by_boundary_event_id = 3;
 }
 
 message WorkflowCompleted {}
@@ -269,11 +363,20 @@ message WorkflowVariable {
     sint64 integer_value = 3;
     string string_value = 4;
     WorkflowValueList list_value = 5;
+    bool null_value = 6;
+    double float_value = 7;
+    string decimal_value = 8;
+    int64 timestamp_epoch_ms = 9;
+    WorkflowValueMap map_value = 10;
   }
 }
 
 message WorkflowValueList {
   repeated WorkflowValueItem items = 1;
+}
+
+message WorkflowValueMap {
+  repeated WorkflowVariable entries = 1;
 }
 
 message WorkflowValueItem {
@@ -282,6 +385,11 @@ message WorkflowValueItem {
     sint64 integer_value = 2;
     string string_value = 3;
     WorkflowValueList list_value = 4;
+    bool null_value = 5;
+    double float_value = 6;
+    string decimal_value = 7;
+    int64 timestamp_epoch_ms = 8;
+    WorkflowValueMap map_value = 9;
   }
 }
 
@@ -375,6 +483,8 @@ enum WorkflowLifecycle {
   WORKFLOW_LIFECYCLE_ACTIVE = 2;
   WORKFLOW_LIFECYCLE_COMPLETED = 3;
   WORKFLOW_LIFECYCLE_TERMINATED_FOR_COMPLIANCE = 4;
+  WORKFLOW_LIFECYCLE_SUSPENDED = 5;
+  WORKFLOW_LIFECYCLE_CANCELLED = 6;
 }
 
 message WorkflowSnapshot {
@@ -400,6 +510,12 @@ message WorkflowSnapshot {
   string resource_branch_id = 20;
   repeated string resource_branch_ancestry = 21;
   uint64 organization_version = 22;
+  string parent_instance_id = 23;
+  string parent_node_id = 24;
+  string root_instance_id = 25;
+  repeated ActiveChildWorkflow active_child_workflows = 26;
+  string suspended_active_node_id = 27;
+  repeated NodeLoopCounter node_loop_counters = 28;
 }
 
 message ActiveCase {
@@ -456,9 +572,73 @@ message ActiveExecutionScope {
   string start_node_id = 3;
   optional string parent_scope_instance_id = 4;
   uint64 invocation = 5;
+  repeated WorkflowVariable local_variables = 6;
 }
 
 message ScopeInvocationCounter {
   string scope_node_id = 1;
   uint64 invocations = 2;
+}
+
+message ActiveChildWorkflow {
+  string node_id = 1;
+  string child_instance_id = 2;
+  string called_workflow = 3;
+  string called_version = 4;
+}
+
+message NodeLoopCounter {
+  string node_id = 1;
+  uint32 iterations = 2;
+}
+
+// Operational management APIs for boundary signal ingress, dead-letter replay,
+// and reverse-order saga compensation. Restricted to authorized operational workloads.
+service EngineManagementService {
+  rpc EnqueueBoundarySignal(EnqueueBoundarySignalRequest) returns (EnqueueBoundarySignalResponse);
+  rpc ReplayDeadLetter(ReplayDeadLetterRequest) returns (ReplayDeadLetterResponse);
+  rpc RunCompensation(RunCompensationRequest) returns (RunCompensationResponse);
+}
+
+enum ManagementSignalKind {
+  MANAGEMENT_SIGNAL_KIND_UNSPECIFIED = 0;
+  MANAGEMENT_SIGNAL_KIND_MESSAGE = 1;
+  MANAGEMENT_SIGNAL_KIND_ERROR = 2;
+}
+
+message EnqueueBoundarySignalRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  string signal_id = 3;
+  ManagementSignalKind kind = 4;
+  string reference = 5;
+  string attached_node_id = 6;
+  uint64 occurred_at_epoch_ms = 7;
+}
+
+message EnqueueBoundarySignalResponse {
+  bool duplicate = 1;
+}
+
+message ReplayDeadLetterRequest {
+  string tenant_id = 1;
+  string dead_letter_id = 2;
+  string replay_id = 3;
+}
+
+message ReplayDeadLetterResponse {
+  string node_id = 1;
+  bool duplicate = 2;
+}
+
+message RunCompensationRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  uint64 occurred_at_epoch_ms = 3;
+}
+
+message RunCompensationResponse {
+  bool executed = 1;
+  string ledger_entry_id = 2;
+  string compensation_handler_id = 3;
 }

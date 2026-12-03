@@ -49,6 +49,46 @@
       "supported_scope_types": ["branch", "resource"],
       "readable_fields": [],
       "writable_fields": []
+    },
+    {
+      "resource_type": "workflow_instance",
+      "action": "workflow.suspend",
+      "capability": "workflow.suspend",
+      "supported_scope_types": ["branch", "resource"],
+      "readable_fields": [],
+      "writable_fields": []
+    },
+    {
+      "resource_type": "workflow_instance",
+      "action": "workflow.resume",
+      "capability": "workflow.resume",
+      "supported_scope_types": ["branch", "resource"],
+      "readable_fields": [],
+      "writable_fields": []
+    },
+    {
+      "resource_type": "workflow_instance",
+      "action": "workflow.cancel",
+      "capability": "workflow.cancel",
+      "supported_scope_types": ["branch", "resource"],
+      "readable_fields": [],
+      "writable_fields": []
+    },
+    {
+      "resource_type": "workflow_instance",
+      "action": "workflow.variables.set",
+      "capability": "workflow.variables.set",
+      "supported_scope_types": ["branch", "resource"],
+      "readable_fields": [],
+      "writable_fields": []
+    },
+    {
+      "resource_type": "workflow_instance",
+      "action": "task.call_activity.complete",
+      "capability": "task.call_activity.complete",
+      "supported_scope_types": ["branch", "resource"],
+      "readable_fields": [],
+      "writable_fields": []
     }
   ]
 }

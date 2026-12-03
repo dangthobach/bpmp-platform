@@ -421,6 +421,7 @@ impl<C, S, A, R, P> EngineBoundaryCommandDispatcher<C, S, A, R, P> {
         }
     }
 
+    #[must_use]
     pub fn with_branch_scope_resolver(
         mut self,
         resolver: Option<Arc<dyn BranchScopeResolverPort>>,
@@ -468,7 +469,10 @@ where
             .iter()
             .map(|event| event.event.clone())
             .collect::<Vec<_>>();
-        let state = rehydrate(loaded.snapshot.map(|snapshot| snapshot.state), &events);
+        let state = rehydrate(
+            loaded.snapshot.as_ref().map(|snapshot| snapshot.state.clone()),
+            &events,
+        );
         let resolved_branch_scope = match state.resource_branch_id {
             Some(branch_id) => Some(
                 self.branch_scope_resolver
@@ -489,7 +493,7 @@ where
             None => None,
         };
         self.engine
-            .handle(
+            .handle_preloaded(
                 &definition,
                 AuthorizedCommand {
                     tenant_id: request.tenant_id.clone(),
@@ -506,6 +510,7 @@ where
                     command: request.command.clone(),
                     resolved_branch_scope,
                 },
+                Some(loaded),
             )
             .map_err(|error| BoundaryRuntimeError::Dispatch(error.to_string()))?;
         Ok(())
@@ -576,7 +581,7 @@ impl BoundaryPolicyHandle {
         Ok(())
     }
 
-    fn snapshot(&self) -> Result<BoundaryRuntimePolicy, BoundaryRuntimeError> {
+    pub(crate) fn snapshot(&self) -> Result<BoundaryRuntimePolicy, BoundaryRuntimeError> {
         self.value
             .read()
             .map(|policy| policy.clone())

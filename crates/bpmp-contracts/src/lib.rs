@@ -6,7 +6,12 @@ pub const PUBLIC_FILE_DESCRIPTOR_SET: &[u8] =
     tonic::include_file_descriptor_set!("bpmp_public_descriptor");
 
 pub mod compiler {
-    #[allow(clippy::doc_markdown)]
+    #[allow(
+        clippy::default_trait_access,
+        clippy::doc_markdown,
+        clippy::missing_errors_doc,
+        clippy::too_many_lines
+    )]
     pub mod v1 {
         include!(concat!(env!("OUT_DIR"), "/bpmp.compiler.v1.rs"));
     }

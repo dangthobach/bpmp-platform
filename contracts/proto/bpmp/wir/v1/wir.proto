@@ -2,6 +2,12 @@ syntax = "proto3";
 
 package bpmp.wir.v1;
 
+enum CompilationProfile {
+  COMPILATION_PROFILE_UNSPECIFIED = 0;
+  COMPILATION_PROFILE_STRICT = 1;
+  COMPILATION_PROFILE_STANDARD = 2;
+}
+
 message WorkflowIntermediateRepresentation {
   uint32 schema_version = 1;
   string workflow_type = 2;
@@ -15,6 +21,7 @@ message WorkflowIntermediateRepresentation {
   repeated CaseModel case_models = 10;
   repeated ExtensionProperty properties = 11;
   ResourceScopeBinding resource_scope_binding = 12;
+  CompilationProfile compilation_profile = 13;
 }
 
 // Maps a workflow input variable to authoritative resource scope metadata.
@@ -80,6 +87,13 @@ message CallActivityNode {
   string called_element = 1;
   string called_version = 2;
   string next_node_id = 3;
+  repeated VariableMapping input_mappings = 4;
+  repeated VariableMapping output_mappings = 5;
+}
+
+message VariableMapping {
+  string target_variable = 1;
+  FeelExpr source_expr = 2;
 }
 
 message SubProcessNode {
@@ -113,6 +127,7 @@ message InclusiveGatewayNode {
   string next_node_id = 3;
   string paired_gateway_id = 4;
   GatewayCoverage coverage = 5;
+  bool unstructured_join = 6;
 }
 
 message ConditionalTransition {
@@ -121,6 +136,7 @@ message ConditionalTransition {
   bool is_default = 3;
   GuardExpression guard = 4;
   BooleanExpression expression = 5;
+  FeelExpr feel_expression = 6;
 }
 
 message BooleanExpression {
@@ -244,6 +260,105 @@ message MultiInstanceSpec {
   string cardinality_expression = 4;
   uint32 max_parallelism = 5;
   BooleanExpression completion_condition = 6;
+  FeelExpr completion_feel_expression = 7;
+}
+
+// Compile-time FEEL subset AST evaluated deterministically with zero runtime parsing.
+message FeelExpr {
+  oneof expr {
+    FeelLiteral literal = 1;
+    FeelPathRef path_ref = 2;
+    FeelUnaryExpr unary = 3;
+    FeelBinaryExpr binary = 4;
+    FeelConditionalExpr conditional = 5;
+    FeelFunctionCall function_call = 6;
+    FeelListExpr list = 7;
+    FeelMapExpr map = 8;
+    FeelInRangeExpr in_range = 9;
+  }
+}
+
+message FeelLiteral {
+  oneof value {
+    bool null_value = 1;
+    bool boolean_value = 2;
+    sint64 integer_value = 3;
+    double float_value = 4;
+    string decimal_value = 5;
+    string string_value = 6;
+    int64 timestamp_epoch_ms = 7;
+  }
+}
+
+message FeelPathRef {
+  repeated string segments = 1;
+}
+
+enum FeelUnaryOperator {
+  FEEL_UNARY_OPERATOR_UNSPECIFIED = 0;
+  FEEL_UNARY_OPERATOR_NOT = 1;
+  FEEL_UNARY_OPERATOR_NEGATE = 2;
+}
+
+message FeelUnaryExpr {
+  FeelUnaryOperator operator = 1;
+  FeelExpr operand = 2;
+}
+
+enum FeelBinaryOperator {
+  FEEL_BINARY_OPERATOR_UNSPECIFIED = 0;
+  FEEL_BINARY_OPERATOR_ADD = 1;
+  FEEL_BINARY_OPERATOR_SUB = 2;
+  FEEL_BINARY_OPERATOR_MUL = 3;
+  FEEL_BINARY_OPERATOR_DIV = 4;
+  FEEL_BINARY_OPERATOR_MOD = 5;
+  FEEL_BINARY_OPERATOR_EQ = 6;
+  FEEL_BINARY_OPERATOR_NEQ = 7;
+  FEEL_BINARY_OPERATOR_LT = 8;
+  FEEL_BINARY_OPERATOR_LTE = 9;
+  FEEL_BINARY_OPERATOR_GT = 10;
+  FEEL_BINARY_OPERATOR_GTE = 11;
+  FEEL_BINARY_OPERATOR_AND = 12;
+  FEEL_BINARY_OPERATOR_OR = 13;
+  FEEL_BINARY_OPERATOR_IN = 14;
+}
+
+message FeelBinaryExpr {
+  FeelBinaryOperator operator = 1;
+  FeelExpr left = 2;
+  FeelExpr right = 3;
+}
+
+message FeelConditionalExpr {
+  FeelExpr condition = 1;
+  FeelExpr then_branch = 2;
+  FeelExpr else_branch = 3;
+}
+
+message FeelFunctionCall {
+  string name = 1;
+  repeated FeelExpr arguments = 2;
+}
+
+message FeelListExpr {
+  repeated FeelExpr items = 1;
+}
+
+message FeelMapExpr {
+  repeated FeelMapEntry entries = 1;
+}
+
+message FeelMapEntry {
+  string key = 1;
+  FeelExpr value = 2;
+}
+
+message FeelInRangeExpr {
+  FeelExpr target = 1;
+  FeelExpr lower = 2;
+  FeelExpr upper = 3;
+  bool lower_inclusive = 4;
+  bool upper_inclusive = 5;
 }
 
 message BoundaryEvent {

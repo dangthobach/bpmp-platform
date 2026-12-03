@@ -72,6 +72,9 @@ impl RetryPolicy {
     }
 }
 
+pub const DEFAULT_MAX_LOOP_ITERATIONS: u32 = 1_000;
+pub const DEFAULT_MAX_EXPRESSION_EVAL_STEPS: u32 = 2_048;
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct EnginePolicy {
     pub snapshot_interval_events: u32,
@@ -85,6 +88,8 @@ pub struct EnginePolicy {
     pub event_payload_key_scope: KeyScope,
     pub authorization_audit_key_scope: KeyScope,
     pub workers: EngineWorkerPolicy,
+    pub max_loop_iterations: u32,
+    pub max_expression_eval_steps: u32,
 }
 
 impl EnginePolicy {
@@ -114,7 +119,14 @@ impl EnginePolicy {
         }
         self.optimistic_conflict_retry.validate()?;
         self.local_wasm.validate()?;
-        self.workers.validate()
+        self.workers.validate()?;
+        if self.max_loop_iterations == 0 {
+            return Err(ConfigError::NonPositiveValue("max_loop_iterations"));
+        }
+        if self.max_expression_eval_steps == 0 {
+            return Err(ConfigError::NonPositiveValue("max_expression_eval_steps"));
+        }
+        Ok(())
     }
 }
 

@@ -462,6 +462,8 @@ fn configuration(snapshot_interval_events: u32) -> ResolvedConfigSnapshot {
         EnginePolicy {
             snapshot_interval_events,
             max_events_per_decision: 8,
+            max_loop_iterations: bpmp_domain_core::DEFAULT_MAX_LOOP_ITERATIONS,
+            max_expression_eval_steps: bpmp_domain_core::DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
             max_multi_instance_cardinality: 10_000,
             default_multi_instance_parallelism: 32,
             boundary_runtime: BoundaryRuntimePolicy {
@@ -780,7 +782,7 @@ fn commits_configuration_metadata_and_returns_duplicate_result() {
         .unwrap();
     assert_eq!(loaded.events.len(), 2);
     assert!(loaded.events.iter().all(|event| {
-        event.metadata.schema_version == 1
+        event.metadata.schema_version == bpmp_engine::EVENT_SCHEMA_VERSION
             && event.metadata.config_version.as_str() == "config-v7"
             && event.metadata.policy_version.as_str() == "policy-v3"
     }));
@@ -1319,4 +1321,70 @@ fn complete_user_envelope() -> CommandEnvelope {
             }),
         }),
     }
+}
+
+#[test]
+fn authoritative_command_handler_loads_instance_once_per_non_start_command() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingStore {
+        inner: InMemoryWorkflowStore,
+        loads: AtomicUsize,
+    }
+
+    impl WorkflowStorePort for CountingStore {
+        fn lookup_idempotency(
+            &self,
+            tenant_id: &TenantId,
+            actor_id: &bpmp_domain_core::ActorId,
+            idempotency_key: &IdempotencyKey,
+            command_id: &CommandId,
+        ) -> Result<Option<bpmp_engine::CommittedResult>, bpmp_engine::StoreError> {
+            self.inner
+                .lookup_idempotency(tenant_id, actor_id, idempotency_key, command_id)
+        }
+
+        fn load(
+            &self,
+            tenant_id: &TenantId,
+            instance_id: &InstanceId,
+        ) -> Result<bpmp_engine::LoadedInstance, bpmp_engine::StoreError> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            self.inner.load(tenant_id, instance_id)
+        }
+
+        fn commit(
+            &self,
+            request: bpmp_engine::CommitRequest,
+        ) -> Result<bpmp_engine::CommitOutcome, bpmp_engine::StoreError> {
+            self.inner.commit(request)
+        }
+    }
+
+    let definition = user_task_definition();
+    let mut provider = InMemoryConfigurationProvider::default();
+    provider.insert(
+        ConfigurationLookup {
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            workflow_type: definition.workflow_type.clone(),
+            workflow_version: definition.workflow_version.clone(),
+        },
+        configuration(100),
+    );
+    let store = Arc::new(CountingStore {
+        inner: InMemoryWorkflowStore::default(),
+        loads: AtomicUsize::new(0),
+    });
+    let engine = Engine::new(provider, Arc::clone(&store), authorization());
+    engine.handle(&definition, start_request()).unwrap();
+    store.loads.store(0, Ordering::SeqCst);
+
+    let handler = AuthoritativeCommandHandler::new(engine, StaticDefinitionProvider(definition));
+    handler.handle(complete_user_envelope()).unwrap();
+    assert_eq!(
+        store.loads.load(Ordering::SeqCst),
+        1,
+        "AuthoritativeCommandHandler must reuse the single preloaded instance instead of rehydrating twice"
+    );
 }

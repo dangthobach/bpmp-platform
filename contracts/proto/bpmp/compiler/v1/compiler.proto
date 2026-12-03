@@ -16,6 +16,12 @@ message CompileSource {
   bytes content = 2;
 }
 
+enum CompilerProfile {
+  COMPILER_PROFILE_UNSPECIFIED = 0;
+  COMPILER_PROFILE_STRICT = 1;
+  COMPILER_PROFILE_STANDARD = 2;
+}
+
 message CompileBpmnRequest {
   string tenant_id = 1;
   string process_model_id = 2;
@@ -26,6 +32,7 @@ message CompileBpmnRequest {
   bytes bpmn_xml = 7;
   repeated CompileSource decision_models = 8;
   repeated CompileSource case_models = 9;
+  CompilerProfile profile = 10;
 }
 
 message CompileBpmnResponse {
@@ -46,6 +53,7 @@ message ValidateBpmnRequest {
   int64 draft_revision = 3;
   string source_name = 4;
   bytes bpmn_xml = 5;
+  CompilerProfile profile = 6;
 }
 
 message ValidateBpmnResponse {

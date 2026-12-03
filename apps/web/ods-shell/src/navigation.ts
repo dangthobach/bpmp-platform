@@ -33,11 +33,18 @@ export function resolveRemoteForPath(
     .sort((left, right) => (right.routeBasePath?.length ?? 0) - (left.routeBasePath?.length ?? 0))[0];
 }
 
+const ADMIN_ROLE_SET = new Set(["ADMIN", "SUPER_ADMIN"]);
+
+export function hasAdminRole(grantedRoles?: readonly string[]): boolean {
+  return Boolean(grantedRoles?.some((role) => ADMIN_ROLE_SET.has(role.toUpperCase())));
+}
+
 export function filterRemotesByCapabilities(
   remotes: readonly RemoteCatalogEntry[],
   grantedCapabilities?: ReadonlySet<string>,
+  grantedRoles?: readonly string[],
 ): RemoteCatalogEntry[] {
-  if (grantedCapabilities === undefined) {
+  if (hasAdminRole(grantedRoles) || grantedCapabilities === undefined) {
     return [...remotes];
   }
   return remotes.filter((remote) =>

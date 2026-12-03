@@ -15,7 +15,7 @@ use crate::ports::{
 };
 
 /// Immutable wire-contract version for `bpmp.engine.v1.EventEnvelope`.
-pub const EVENT_SCHEMA_VERSION: u32 = 1;
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct AuthorizedCommand {
@@ -124,6 +124,7 @@ pub struct Engine<C, S, A> {
     configuration: C,
     store: S,
     authorization: A,
+    registry: Option<crate::RuntimeRegistry>,
 }
 
 impl<C, S, A> Engine<C, S, A>
@@ -137,7 +138,14 @@ where
             configuration,
             store,
             authorization,
+            registry: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_runtime_registry(mut self, registry: crate::RuntimeRegistry) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     pub const fn store(&self) -> &S {
@@ -150,6 +158,7 @@ where
 
     /// Verifies actor and workload proofs before a transport adapter loads
     /// tenant-scoped resource data for authorization.
+    #[allow(clippy::missing_errors_doc)]
     pub fn verify_command_proofs(
         &self,
         definition: &WorkflowDefinition,
@@ -186,15 +195,36 @@ where
         definition: &WorkflowDefinition,
         request: AuthorizedCommand,
     ) -> Result<HandleOutcome, EngineError> {
+        self.handle_preloaded(definition, request, None)
+    }
+
+    /// Re-authorizes a command and commits its resulting events, reusing an
+    /// already-loaded instance snapshot/tail to avoid double decryption and rehydration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] when configuration resolution, domain decision,
+    /// sequence generation, or the atomic store commit fails.
+    #[allow(clippy::too_many_lines)]
+    pub fn handle_preloaded(
+        &self,
+        definition: &WorkflowDefinition,
+        request: AuthorizedCommand,
+        preloaded: Option<LoadedInstance>,
+    ) -> Result<HandleOutcome, EngineError> {
         self.verify_command_proofs(definition, &request)?;
         let (active_node_id, action) = transition_selector(definition, &request.command);
-        let start_branch_id = if matches!(&request.command, Command::StartWorkflow { .. }) {
+        let is_start = matches!(
+            &request.command,
+            Command::StartWorkflow { .. } | Command::StartChildWorkflow { .. }
+        );
+        let start_branch_id = if is_start {
             configured_branch_id(definition)?
         } else {
             None
         };
         if let Some(scope) = &request.resolved_branch_scope {
-            let expected_branch = if matches!(&request.command, Command::StartWorkflow { .. }) {
+            let expected_branch = if is_start {
                 start_branch_id.as_deref()
             } else {
                 None
@@ -216,7 +246,10 @@ where
             workflow_type: definition.workflow_type.clone(),
             workflow_version: definition.workflow_version.clone(),
         })?;
-        let loaded = self.load_instance(&request)?;
+        let loaded = match preloaded {
+            Some(existing) => existing,
+            None => self.load_instance(&request)?,
+        };
         if loaded.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.workflow_type != definition.workflow_type
                 || snapshot.workflow_version != definition.workflow_version
@@ -241,7 +274,7 @@ where
                 .map(|snapshot| snapshot.state.clone()),
             &history,
         );
-        let branch_id = if matches!(&request.command, Command::StartWorkflow { .. }) {
+        let branch_id = if is_start {
             start_branch_id.clone()
         } else {
             state.resource_branch_id.clone()
@@ -278,7 +311,7 @@ where
             resource_type: "workflow_instance",
             action: resource_action,
             resource_id: request.instance_id.as_str(),
-            resource_owned_by_actor: matches!(&request.command, Command::StartWorkflow { .. }),
+            resource_owned_by_actor: is_start,
             branch_path: &resource_branch_path,
             queue_id: None,
         });
@@ -313,23 +346,53 @@ where
                 variables: &request.variables,
             },
         )?;
-        if let Some(branch_id) = start_branch_id {
-            for event in &mut domain_events {
-                if let DomainEvent::WorkflowStarted {
+        // Enrich events with authoritative instance-scoped metadata (branch & child IDs).
+        let effective_root_id = state
+            .root_instance_id
+            .clone()
+            .unwrap_or_else(|| request.instance_id.clone());
+        for event in &mut domain_events {
+            if let Some(branch_id) = &start_branch_id
+                && let DomainEvent::WorkflowStarted {
                     resource_branch_id,
                     resource_branch_ancestry,
                     organization_version,
                     ..
                 } = event
+            {
+                *resource_branch_id = Some(branch_id.clone());
+                if let Some(scope) = &request.resolved_branch_scope {
+                    resource_branch_ancestry.clone_from(&scope.ancestry);
+                    *organization_version = scope.organization_version;
+                }
+            }
+            if let DomainEvent::ChildWorkflowRequested {
+                child_instance_id,
+                root_instance_id,
+                ..
+            } = event
+            {
+                if let Ok(qualified) =
+                    InstanceId::new(format!("{}-{}", request.instance_id, child_instance_id))
                 {
-                    *resource_branch_id = Some(branch_id.clone());
-                    if let Some(scope) = &request.resolved_branch_scope {
-                        *resource_branch_ancestry = scope.ancestry.clone();
-                        *organization_version = scope.organization_version;
-                    }
+                    *child_instance_id = qualified;
+                }
+                if root_instance_id.is_none() {
+                    *root_instance_id = Some(effective_root_id.clone());
                 }
             }
         }
+        let started_instance = domain_events
+            .iter()
+            .any(|e| matches!(e, DomainEvent::WorkflowStarted { .. }));
+        let ended_instance = domain_events.iter().any(|e| {
+            matches!(
+                e,
+                DomainEvent::WorkflowCompleted { .. }
+                    | DomainEvent::WorkflowCancelled { .. }
+                    | DomainEvent::WorkflowTerminatedForCompliance { .. }
+            )
+        });
         let envelopes = attach_metadata(
             definition,
             &request,
@@ -358,6 +421,7 @@ where
             &resource_branch_path,
             organization_version,
         );
+        let tenant_for_ref = request.tenant_id.clone();
         let commit = self.store.commit(CommitRequest {
             tenant_id: request.tenant_id,
             instance_id: request.instance_id,
@@ -370,6 +434,26 @@ where
             authorization_audit,
             result,
         })?;
+
+        if let CommitOutcome::Committed(_) = &commit
+            && let Some(registry) = &self.registry
+        {
+            if started_instance && !ended_instance {
+                let _ = registry.acquire_reference(
+                    &tenant_for_ref,
+                    &definition.workflow_type,
+                    &definition.workflow_version,
+                    crate::RuntimeReferenceKind::ActiveInstance,
+                );
+            } else if ended_instance && !started_instance {
+                let _ = registry.release_reference(
+                    &tenant_for_ref,
+                    &definition.workflow_type,
+                    &definition.workflow_version,
+                    crate::RuntimeReferenceKind::ActiveInstance,
+                );
+            }
+        }
 
         Ok(match commit {
             CommitOutcome::Committed(result) => HandleOutcome::Committed(result),
@@ -384,6 +468,7 @@ where
     }
 }
 
+#[allow(clippy::missing_errors_doc)]
 pub fn configured_branch_id(
     definition: &WorkflowDefinition,
 ) -> Result<Option<String>, EngineError> {
@@ -410,12 +495,19 @@ pub fn configured_branch_id(
 
 fn workflow_resource_action(command: &Command) -> Option<&'static str> {
     match command {
-        Command::StartWorkflow { .. } => Some("workflow.start"),
+        Command::StartWorkflow { .. } | Command::StartChildWorkflow { .. } => {
+            Some("workflow.start")
+        }
         Command::CompleteServiceTask { .. } => Some("task.service.complete"),
         Command::CompleteUserTask { .. } => Some("task.user.complete"),
         Command::CompleteScriptTask { .. } => Some("task.script.complete"),
         Command::CompleteMultiInstanceIteration { .. } => Some("task.multi_instance.complete"),
         Command::TriggerBoundaryEvent { .. } => Some("workflow.boundary.trigger"),
+        Command::SuspendWorkflow { .. } => Some("workflow.suspend"),
+        Command::ResumeWorkflow { .. } => Some("workflow.resume"),
+        Command::CancelWorkflow { .. } => Some("workflow.cancel"),
+        Command::SetVariables { .. } => Some("workflow.variables.set"),
+        Command::CompleteCallActivity { .. } => Some("task.call_activity.complete"),
         Command::ActivateCase { .. } | Command::EvaluateCaseSentries { .. } => None,
     }
 }
@@ -456,6 +548,7 @@ fn committed_result(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_authorization_audit(
     definition: &WorkflowDefinition,
     request: &AuthorizedCommand,
@@ -502,7 +595,9 @@ fn transition_selector<'a>(
         Command::EvaluateCaseSentries { case_id, .. } => {
             (case_id.as_str(), "EVALUATE_CASE_SENTRIES")
         }
-        Command::StartWorkflow { .. } => (definition.start_node.as_str(), "START"),
+        Command::StartWorkflow { .. } | Command::StartChildWorkflow { .. } => {
+            (definition.start_node.as_str(), "START")
+        }
         Command::CompleteServiceTask { node_id, .. } => (node_id.as_str(), "COMPLETE_SERVICE_TASK"),
         Command::CompleteUserTask { node_id, .. } => (node_id.as_str(), "COMPLETE_USER_TASK"),
         Command::CompleteScriptTask { node_id, .. } => (node_id.as_str(), "COMPLETE_SCRIPT_TASK"),
@@ -512,6 +607,13 @@ fn transition_selector<'a>(
         Command::TriggerBoundaryEvent {
             boundary_event_id, ..
         } => (boundary_event_id.as_str(), "TRIGGER_BOUNDARY_EVENT"),
+        Command::SuspendWorkflow { .. } => (definition.start_node.as_str(), "SUSPEND_WORKFLOW"),
+        Command::ResumeWorkflow { .. } => (definition.start_node.as_str(), "RESUME_WORKFLOW"),
+        Command::CancelWorkflow { .. } => (definition.start_node.as_str(), "CANCEL_WORKFLOW"),
+        Command::SetVariables { .. } => (definition.start_node.as_str(), "SET_VARIABLES"),
+        Command::CompleteCallActivity { node_id, .. } => {
+            (node_id.as_str(), "COMPLETE_CALL_ACTIVITY")
+        }
     }
 }
 
@@ -693,6 +795,42 @@ const fn event_time(event: &DomainEvent) -> u64 {
             occurred_at_epoch_ms,
         }
         | DomainEvent::WorkflowTerminatedForCompliance {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::WorkflowSuspended {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::WorkflowResumed {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::WorkflowCancelled {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::VariablesUpdated {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::ScopeCancelled {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::ChildWorkflowRequested {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::ChildWorkflowCompleted {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::ChildWorkflowCancelRequested {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::ErrorPropagated {
             occurred_at_epoch_ms,
             ..
         } => *occurred_at_epoch_ms,

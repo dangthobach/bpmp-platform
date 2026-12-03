@@ -63,6 +63,10 @@ impl EmbeddedAuthorizationProvider {
     }
 
     /// Installs a newly published signed policy bundle in the local evaluator.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when bundle signature or schema validation fails.
     pub fn install_policy_bundle(
         &self,
         bytes: &[u8],

@@ -194,7 +194,9 @@ BEGIN
         ('authoring.listFormVersions', 'form_definition', 'query', 'all'),
         ('authoring.getFormVersion', 'form_definition', 'read', 'all'),
 
-        -- Engine & Projection (Workflows, Operation, Optimize)
+        -- Engine & Projection (Workflows, Operation, Optimize, Monitoring MFE)
+        ('process.read', 'workflow_instance', 'query', 'all'),
+        ('process.manage', 'workflow_instance', 'trigger', 'all'),
         ('workflow.start', 'workflow_instance', 'start', 'all'),
         ('workflow.query.all', 'workflow_instance', 'query', 'all'),
         ('workflow.query.own', 'workflow_instance', 'query', 'own'),
@@ -290,9 +292,11 @@ BEGIN
         ('audit.projection.read', 'audit_record', 'read', 'all'),
         ('audit.projection.rebuild', 'audit_record', 'rebuild', 'all'),
 
-        -- Configuration Service
+        -- Configuration Service (API + Studio MFE)
         ('configuration.read', 'configuration_profile', 'read', 'all'),
         ('configuration.manage', 'configuration_profile', 'manage', 'all'),
+        ('configuration.profile.read', 'configuration_profile', 'read', 'all'),
+        ('configuration.profile.manage', 'configuration_profile', 'manage', 'all'),
 
         -- Governance (Maker-Checker)
         ('governance.approval.read', 'governance_approval', 'read', 'all'),

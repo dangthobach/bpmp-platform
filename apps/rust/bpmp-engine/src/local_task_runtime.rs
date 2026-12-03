@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use bpmp_domain_core::{
     ConfigVersion, CorrelationId, DomainEvent, NodeId, PolicyVersion, TenantId, WorkflowType,
-    WorkflowVersion,
+    WorkflowValue, WorkflowVersion,
 };
 use thiserror::Error;
 
@@ -14,10 +15,20 @@ pub enum LocalTaskKind {
     Script,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum LocalTaskExecutionOutcome {
-    Completed,
+    Completed {
+        outputs: BTreeMap<String, WorkflowValue>,
+    },
     NotHandled,
+}
+
+impl LocalTaskExecutionOutcome {
+    pub const fn completed_empty() -> Self {
+        Self::Completed {
+            outputs: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -74,6 +85,15 @@ pub trait LocalTaskExecutorPort: Send + Sync {
         &self,
         activation: &LocalTaskActivation,
     ) -> Result<LocalTaskExecutionOutcome, LocalTaskRuntimeError>;
+}
+
+impl<T: LocalTaskExecutorPort + ?Sized> LocalTaskExecutorPort for Arc<T> {
+    fn execute(
+        &self,
+        activation: &LocalTaskActivation,
+    ) -> Result<LocalTaskExecutionOutcome, LocalTaskRuntimeError> {
+        (**self).execute(activation)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -215,6 +235,7 @@ pub trait LocalTaskCompletionDispatcherPort: Send + Sync {
     fn dispatch_completion(
         &self,
         activation: &LocalTaskActivation,
+        outputs: BTreeMap<String, WorkflowValue>,
     ) -> Result<(), LocalTaskRuntimeError>;
 }
 
@@ -314,8 +335,8 @@ where
             }
             if let Some(activation) = activation(record.cursor, &envelope) {
                 match self.executor.execute(&activation)? {
-                    LocalTaskExecutionOutcome::Completed => {
-                        self.dispatcher.dispatch_completion(&activation)?;
+                    LocalTaskExecutionOutcome::Completed { outputs } => {
+                        self.dispatcher.dispatch_completion(&activation, outputs)?;
                         executed += 1;
                     }
                     LocalTaskExecutionOutcome::NotHandled => {
@@ -473,17 +494,21 @@ mod tests {
             _: &LocalTaskActivation,
         ) -> Result<LocalTaskExecutionOutcome, LocalTaskRuntimeError> {
             *self.0.lock().unwrap() += 1;
-            Ok(LocalTaskExecutionOutcome::Completed)
+            Ok(LocalTaskExecutionOutcome::completed_empty())
         }
     }
     #[derive(Default)]
-    struct Dispatcher(Mutex<Vec<String>>);
+    struct Dispatcher(Mutex<Vec<(String, BTreeMap<String, WorkflowValue>)>>);
     impl LocalTaskCompletionDispatcherPort for Dispatcher {
         fn dispatch_completion(
             &self,
             activation: &LocalTaskActivation,
+            outputs: BTreeMap<String, WorkflowValue>,
         ) -> Result<(), LocalTaskRuntimeError> {
-            self.0.lock().unwrap().push(activation.event_id.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .push((activation.event_id.clone(), outputs));
             Ok(())
         }
     }

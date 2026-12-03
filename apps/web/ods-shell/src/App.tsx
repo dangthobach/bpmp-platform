@@ -78,8 +78,8 @@ export function App(): ReactNode {
               ...(typeof payload.tenant_name === "string" && payload.tenant_name ? { tenantName: payload.tenant_name } : {}),
               actorId: payload.actor_id,
               ...(typeof payload.actor_username === "string" && payload.actor_username ? { actorUsername: payload.actor_username } : {}),
-              ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
-              ...(roles && roles.length > 0 ? { roles } : {}),
+              ...(capabilities !== undefined ? { capabilities } : {}),
+              ...(roles !== undefined ? { roles } : {}),
             };
           }
         } catch {
@@ -137,10 +137,10 @@ export function App(): ReactNode {
   } else if (state.status === "failed") {
     content = <Page title="ODS unavailable"><ErrorPanel title="Application catalog could not be loaded" detail={state.error.message} onRetry={() => setAttempt((value) => value + 1)} /></Page>;
   } else {
-    const grantedCapabilities = session?.capabilities && session.capabilities.length > 0
+    const grantedCapabilities = session && Array.isArray(session.capabilities)
       ? new Set(session.capabilities)
       : undefined;
-    const remotes = filterRemotesByCapabilities(state.catalog.remotes, grantedCapabilities);
+    const remotes = filterRemotesByCapabilities(state.catalog.remotes, grantedCapabilities, session?.roles);
     availableRemotes = remotes;
     const selected = resolveRemoteForPath(remotes, currentPath)
       ?? remotes.find((remote) => remote.name === activeRemote)

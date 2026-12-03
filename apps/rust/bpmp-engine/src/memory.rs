@@ -13,10 +13,11 @@ use crate::ports::{
 };
 use crate::{
     AuthorizationAudit, BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort,
-    BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey, ClaimedCorrelation, ClaimedTimer,
-    CommittedResult, EventCodec, EventEnvelope, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
-    OutboxError, OutboxRecord, OutboxStorePort, ProjectedBoundarySubscription,
-    SignalEnqueueOutcome, SnapshotEnvelope, TimerDispatchCompletion,
+    BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey, CallActivityRuntimeError,
+    CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer, CommittedResult, EventCodec,
+    EventEnvelope, LocalTaskRuntimeError, LocalTaskRuntimeStorePort, OutboxError, OutboxRecord,
+    OutboxStorePort, ProjectedBoundarySubscription, SignalEnqueueOutcome, SnapshotEnvelope,
+    TimerDispatchCompletion,
 };
 
 #[derive(Default)]
@@ -77,6 +78,7 @@ struct MemoryState {
     outbox: Vec<OutboxRecord>,
     outbox_checkpoint: u64,
     local_task_checkpoint: u64,
+    call_activity_checkpoint: u64,
 }
 
 #[derive(Default)]
@@ -388,6 +390,36 @@ impl LocalTaskRuntimeStorePort for InMemoryWorkflowStore {
             ));
         }
         state.local_task_checkpoint = committed;
+        Ok(())
+    }
+}
+
+impl CallActivityRuntimeStorePort for InMemoryWorkflowStore {
+    fn call_activity_checkpoint(&self) -> Result<u64, CallActivityRuntimeError> {
+        self.state
+            .lock()
+            .map(|state| state.call_activity_checkpoint)
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))
+    }
+
+    fn checkpoint_call_activity(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), CallActivityRuntimeError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))?;
+        if state.call_activity_checkpoint != expected {
+            return Err(CallActivityRuntimeError::CheckpointConflict);
+        }
+        if committed <= expected || committed > state.outbox.len() as u64 {
+            return Err(CallActivityRuntimeError::Store(
+                "call activity checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        state.call_activity_checkpoint = committed;
         Ok(())
     }
 }
@@ -904,8 +936,10 @@ mod tests {
                 },
             })
             .collect();
-        let mut snapshot_state = InstanceState::default();
-        snapshot_state.sequence = 2;
+        let snapshot_state = InstanceState {
+            sequence: 2,
+            ..InstanceState::default()
+        };
         let snapshot = SnapshotEnvelope {
             tenant_id: tenant_id.clone(),
             instance_id: instance_id.clone(),

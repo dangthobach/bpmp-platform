@@ -12,7 +12,7 @@ use bpmp_adapter_identity_jwt::{JwtIdentityVerifier, JwtVerificationConfig};
 use bpmp_adapter_kms::{RevocationBarrierPort, VaultTransitKeyManagement};
 use bpmp_adapter_policy_bundle::VerifiedAuthorizationStore;
 use bpmp_adapter_rocksdb::{RocksDbConfig, RocksDbWorkflowStore};
-use bpmp_adapter_wasmtime::{WasmExecutionLimits, WasmWorkerConfig, WasmtimeWorker};
+use bpmp_adapter_wasmtime::{WasmExecutionLimits, WasmModuleCachePool, WasmWorkerConfig};
 use bpmp_authz_contracts::authorization::v1::{
     AuthorizationPolicyBundleAcknowledgement, AuthorizationPolicyBundlePublication,
 };
@@ -26,27 +26,35 @@ use bpmp_contracts::Ed25519Verifier;
 use bpmp_contracts::configuration::v1 as configurationv1;
 use bpmp_domain_core::{
     BoundaryRuntimePolicy, Command, CommandId, ConfigId, ConfigVersion, ConfigurationScope,
-    CorrelationId, EnginePolicy, EngineWorkerPolicy, IdempotencyKey, InstanceId, KeyScope,
-    LocalWasmPolicy, PolicyVersion, RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy,
-    ScopeKind, TenantId, WorkflowType, WorkflowVersion, rehydrate,
+    CorrelationId, DEFAULT_MAX_EXPRESSION_EVAL_STEPS, DEFAULT_MAX_LOOP_ITERATIONS, EnginePolicy,
+    EngineWorkerPolicy, IdempotencyKey, InstanceId, KeyScope, LocalWasmPolicy, PolicyVersion,
+    RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy, ScopeKind, TenantId, WorkflowType,
+    WorkflowValue, WorkflowVersion, rehydrate,
 };
 use bpmp_engine::{
     ActorProofKind, AuthoritativeCommandHandler, AuthorizationProviderPort, AuthorizedCommand,
     BoundaryDispatchCredentials, BoundaryDispatchCredentialsPort, BoundaryDispatchRequest,
-    BoundaryPolicyHandle, BoundaryRuntime, BoundaryRuntimeError, BranchScopeResolverPort,
-    ConfigurationLookup, ConfigurationProviderPort, EmbeddedAuthorizationProvider, Engine,
+    BoundaryPolicyHandle, BoundaryRuntime, BoundaryRuntimeError, BoundaryRuntimeStorePort,
+    BoundarySignal, BoundarySignalKind, BranchScopeResolverPort, CallActivityCoordinator,
+    CallActivityDispatcherPort, CallActivityRuntimeError, ChildWorkflowCancelRequest,
+    ChildWorkflowStartRequest, CompensationExecutorPort, CompensationRuntime,
+    CompensationRuntimeError, CompensationStorePort, ConfigurationLookup,
+    ConfigurationProviderPort, DeadLetterEntry, DeadLetterReplayError,
+    DeadLetterReplayExecutorPort, DeadLetterReplayRuntime, EmbeddedAuthorizationProvider, Engine,
     EngineBoundaryCommandDispatcher, GrpcEngineCommandService, GrpcEngineGovernanceService,
-    GrpcEngineHistoryService, GrpcRemoteWorkerDispatchService, GrpcTransportConfig,
-    LocalTaskActivation, LocalTaskCompletionDispatcherPort, LocalTaskExecutionOutcome,
-    LocalTaskExecutorPort, LocalTaskKind, LocalTaskRetryPolicy, LocalTaskRetryPolicyHandle,
-    LocalTaskRuntime, LocalTaskRuntimeError, OutboxBoundaryEventSource, OutboxError,
-    OutboxPublisher, OutboxPublisherConfig, OutboxRecord, OutboxStorePort, PublishAcknowledgement,
-    RemoteTaskClaim, RemoteTaskCompletionPort, RemoteTaskError, RemoteWorkerCoordinator,
-    RemoteWorkerPolicyActivationPort, RemoteWorkerPolicyHandle, ResolvedBranchScope,
-    RetryDelayPort, RetryingLocalTaskExecutor, RuntimeConfigurationUpdate,
+    GrpcEngineHistoryService, GrpcEngineManagementService, GrpcRemoteWorkerDispatchService,
+    GrpcTransportConfig, LoadedInstance, LocalTaskActivation, LocalTaskCompletionDispatcherPort,
+    LocalTaskExecutionOutcome, LocalTaskExecutorPort, LocalTaskKind, LocalTaskRetryPolicy,
+    LocalTaskRetryPolicyHandle, LocalTaskRuntime, LocalTaskRuntimeError, OutboxBoundaryEventSource,
+    OutboxError, OutboxPublisher, OutboxPublisherConfig, OutboxRecord, OutboxStorePort,
+    ParentCallActivityCompletionRequest, PublishAcknowledgement, RemoteTaskClaim,
+    RemoteTaskCompletionPort, RemoteTaskError, RemoteTaskInputProviderPort,
+    RemoteWorkerCoordinator, RemoteWorkerPolicyActivationPort, RemoteWorkerPolicyHandle,
+    ResolvedBranchScope, RetryDelayPort, RetryingLocalTaskExecutor, RuntimeConfigurationUpdate,
     RuntimeGovernancePolicyUpdate, RuntimeRegistry, RuntimeSafePointGate, SafePointCommandHandler,
     StoreError, SystemClock, WirLoader, WorkflowDefinitionProviderPort, WorkflowStorePort,
-    configuration_publication_matches_scope,
+    configuration_publication_matches_scope, decode_workflow_variables_json,
+    encode_workflow_variables_json,
 };
 use bpmp_governance_domain::GovernancePolicy;
 use bpmp_payload_crypto::{AesGcmPayloadCrypto, CryptoError, DataKeyResolverPort, ResolvedDataKey};
@@ -383,7 +391,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
             election_timeout_min: config.raft.election_timeout_min_ms,
             election_timeout_max: config.raft.election_timeout_max_ms,
             snapshot_max_chunk_size: config.raft.snapshot_chunk_bytes,
-            max_payload_entries: 1,
+            max_payload_entries: config.raft.max_payload_entries,
             ..Default::default()
         }
         .validate()?,
@@ -435,7 +443,12 @@ pub async fn run(path: PathBuf) -> Result<()> {
     } else {
         None
     };
-    let command_engine = Engine::new(registry.clone(), raft_store.clone(), authorization.clone());
+    let command_engine = Engine::with_runtime_registry(
+        registry.clone(),
+        raft_store.clone(),
+        authorization.clone(),
+        registry.clone(),
+    );
     let authoritative_handler = if let Some(resolver) = &branch_scope_resolver {
         AuthoritativeCommandHandler::new_with_branch_scope_resolver(
             command_engine,
@@ -533,8 +546,14 @@ pub async fn run(path: PathBuf) -> Result<()> {
         raft.initialize(peer_directory.membership()).await?;
     }
 
+    let commit_notify = raft_store.commit_notify();
     let dispatch_credentials = DispatchCredentialProvider::load(&config, registry.clone())?;
-    let scheduler_engine = Engine::new(registry.clone(), raft_store.clone(), authorization.clone());
+    let scheduler_engine = Engine::with_runtime_registry(
+        registry.clone(),
+        raft_store.clone(),
+        authorization.clone(),
+        registry.clone(),
+    );
     let boundary_resolver: Option<Arc<dyn BranchScopeResolverPort>> = branch_scope_resolver
         .as_ref()
         .map(|resolver| resolver.clone() as Arc<dyn BranchScopeResolverPort>);
@@ -545,20 +564,29 @@ pub async fn run(path: PathBuf) -> Result<()> {
     )
     .with_branch_scope_resolver(boundary_resolver);
     let boundary = Arc::new(BoundaryRuntime::new_with_handle(
-        OutboxBoundaryEventSource::new(store.clone()),
-        store.clone(),
+        OutboxBoundaryEventSource::new(raft_store.clone()),
+        raft_store.clone(),
         dispatcher,
         SystemClock,
         boundary_policy.clone(),
     ));
     let local_task_credentials = DispatchCredentialProvider::load(&config, registry.clone())?;
-    let local_task_engine =
-        Engine::new(registry.clone(), raft_store.clone(), authorization.clone());
+    let local_task_engine = Engine::with_runtime_registry(
+        registry.clone(),
+        raft_store.clone(),
+        authorization.clone(),
+        registry.clone(),
+    );
+    let wasm_executor = Arc::new(ConfiguredWasmExecutor::load(
+        registry.clone(),
+        raft_store.clone(),
+        &config.wasm_modules,
+    )?);
     let local_tasks = Arc::new(LocalTaskRuntime::new(
-        store.clone(),
-        store.clone(),
+        raft_store.clone(),
+        raft_store.clone(),
         RetryingLocalTaskExecutor::new_with_handle(
-            ConfiguredWasmExecutor::load(registry.clone(), &config.wasm_modules)?,
+            Arc::clone(&wasm_executor),
             ThreadDelay,
             local_task_retry_policy.clone(),
         )?,
@@ -571,6 +599,26 @@ pub async fn run(path: PathBuf) -> Result<()> {
         },
         usize::try_from(worker_policy.snapshot()?.local_task_batch_size)
             .context("local task batch size exceeds usize")?,
+    )?);
+    let call_activity_credentials = DispatchCredentialProvider::load(&config, registry.clone())?;
+    let call_activity_engine = Engine::with_runtime_registry(
+        registry.clone(),
+        raft_store.clone(),
+        authorization.clone(),
+        registry.clone(),
+    );
+    let call_activities = Arc::new(CallActivityCoordinator::new(
+        raft_store.clone(),
+        raft_store.clone(),
+        raft_store.clone(),
+        EngineCallActivityDispatcher {
+            engine: call_activity_engine,
+            definitions: registry.clone(),
+            credentials: call_activity_credentials,
+            branch_scope_resolver: branch_scope_resolver.clone(),
+        },
+        usize::try_from(worker_policy.snapshot()?.local_task_batch_size)
+            .context("call activity batch size exceeds usize")?,
     )?);
     let remote_proof_limits = AuthorizationProofLimits::new(
         config.authorization.max_proof_bytes,
@@ -592,8 +640,12 @@ pub async fn run(path: PathBuf) -> Result<()> {
         read_exact_32(&config.authorization.remote_workers.assignment_signing_key)?,
     )?;
     let remote_task_credentials = DispatchCredentialProvider::load(&config, registry.clone())?;
-    let remote_task_engine =
-        Engine::new(registry.clone(), raft_store.clone(), authorization.clone());
+    let remote_task_engine = Engine::with_runtime_registry(
+        registry.clone(),
+        raft_store.clone(),
+        authorization.clone(),
+        registry.clone(),
+    );
     let remote_workers = Arc::new(
         RemoteWorkerCoordinator::new(
             raft_store.clone(),
@@ -602,13 +654,17 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 definitions: registry.clone(),
                 credentials: remote_task_credentials,
                 branch_scope_resolver: branch_scope_resolver.clone(),
+                boundary_store: raft_store.clone(),
             },
             remote_verifier,
             remote_token_issuer,
             SystemClock,
             remote_worker_policy.clone(),
         )
-        .map_err(anyhow::Error::msg)?,
+        .map_err(anyhow::Error::msg)?
+        .with_input_provider(Arc::new(WorkflowVariableInputProvider {
+            store: raft_store.clone(),
+        })),
     );
     let remote_grpc = GrpcRemoteWorkerDispatchService::new(remote_workers.clone()).into_server(
         config.grpc.max_decoding_bytes,
@@ -616,16 +672,17 @@ pub async fn run(path: PathBuf) -> Result<()> {
     );
     let initial_outbox_config = outbox_publisher_config(&worker_policy.snapshot()?)?;
     let outbox = Arc::new(OutboxPublisher::new(
-        store.clone(),
+        raft_store.clone(),
         KafkaPublisher::new(&config.kafka)?,
         ThreadDelay,
         initial_outbox_config,
     ));
 
     let local_node_id = config.raft.node_id;
-    let outbox_store = store.clone();
+    let outbox_store = raft_store.clone();
     let outbox_raft = raft.clone();
     let outbox_worker_policy = worker_policy.clone();
+    let outbox_notify = Arc::clone(&commit_notify);
     let outbox_worker = tokio::spawn(async move {
         loop {
             let policy = match outbox_worker_policy.snapshot() {
@@ -672,13 +729,17 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 Ok(Err(error)) => error!(%error, "publish engine outbox batch"),
                 Err(error) => error!(%error, "outbox worker join failure"),
             }
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = outbox_notify.notified() => {}
+            }
         }
     });
 
     let boundary_raft = raft.clone();
     let boundary_safe_point_gate = safe_point_gate.clone();
     let boundary_worker_policy = worker_policy.clone();
+    let boundary_notify = Arc::clone(&commit_notify);
     let boundary_worker = tokio::spawn(async move {
         loop {
             let interval = match boundary_worker_policy.snapshot() {
@@ -708,13 +769,17 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 Ok(Err(error)) => error!(%error, "run boundary scheduler batch"),
                 Err(error) => error!(%error, "boundary worker join failure"),
             }
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = boundary_notify.notified() => {}
+            }
         }
     });
 
     let local_task_raft = raft.clone();
     let local_task_safe_point_gate = safe_point_gate.clone();
     let local_task_worker_policy = worker_policy.clone();
+    let local_task_notify = Arc::clone(&commit_notify);
     let local_task_worker = tokio::spawn(async move {
         loop {
             let policy = match local_task_worker_policy.snapshot() {
@@ -755,13 +820,68 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 Ok(Err(error)) => error!(%error, "execute local task batch"),
                 Err(error) => error!(%error, "local task worker join failure"),
             }
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = local_task_notify.notified() => {}
+            }
+        }
+    });
+
+    let call_activity_raft = raft.clone();
+    let call_activity_safe_point_gate = safe_point_gate.clone();
+    let call_activity_worker_policy = worker_policy.clone();
+    let call_activity_notify = Arc::clone(&commit_notify);
+    let call_activity_worker = tokio::spawn(async move {
+        loop {
+            let policy = match call_activity_worker_policy.snapshot() {
+                Ok(value) => value,
+                Err(error) => {
+                    error!(%error, "read call activity worker policy");
+                    break;
+                }
+            };
+            let interval = Duration::from_millis(policy.poll_interval_ms);
+            let batch_size = match usize::try_from(policy.local_task_batch_size) {
+                Ok(value) => value,
+                Err(error) => {
+                    error!(%error, "call activity batch size exceeds usize");
+                    break;
+                }
+            };
+            if !is_current_leader(&call_activity_raft, local_node_id) {
+                tokio::time::sleep(interval).await;
+                continue;
+            }
+            let runtime = call_activities.clone();
+            let gate = call_activity_safe_point_gate.clone();
+            match tokio::task::spawn_blocking(move || {
+                let _permit = gate.enter_work()?;
+                runtime
+                    .run_once_with_batch_size(batch_size)
+                    .map_err(anyhow::Error::from)
+            })
+            .await
+            {
+                Ok(Ok(outcome)) if outcome.dispatched > 0 => info!(
+                    dispatched = outcome.dispatched,
+                    checkpoint = outcome.checkpoint,
+                    "dispatched call activity batch"
+                ),
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => error!(%error, "dispatch call activity batch"),
+                Err(error) => error!(%error, "call activity worker join failure"),
+            }
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = call_activity_notify.notified() => {}
+            }
         }
     });
 
     let remote_task_raft = raft.clone();
     let remote_task_worker_policy = worker_policy.clone();
     let remote_task_workers = remote_workers.clone();
+    let remote_task_notify = Arc::clone(&commit_notify);
     let remote_task_worker = tokio::spawn(async move {
         loop {
             let interval = match remote_task_worker_policy.snapshot() {
@@ -796,7 +916,10 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 Ok(Err(error)) => error!(%error, "process remote task batch"),
                 Err(error) => error!(%error, "remote task worker join failure"),
             }
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = remote_task_notify.notified() => {}
+            }
         }
     });
 
@@ -875,6 +998,57 @@ pub async fn run(path: PathBuf) -> Result<()> {
             config.grpc.max_decoding_bytes,
             config.grpc.max_encoding_bytes,
         );
+    let management_fingerprints = if config
+        .authorization
+        .management_client_certificate_sha256
+        .is_empty()
+    {
+        &config.authorization.governance_client_certificate_sha256
+    } else {
+        &config.authorization.management_client_certificate_sha256
+    };
+    let management_authorization = WorkloadAuthorization::try_new(
+        management_fingerprints,
+        &[
+            "/bpmp.engine.v1.EngineManagementService/EnqueueBoundarySignal".into(),
+            "/bpmp.engine.v1.EngineManagementService/ReplayDeadLetter".into(),
+            "/bpmp.engine.v1.EngineManagementService/RunCompensation".into(),
+        ],
+    )
+    .map_err(anyhow::Error::msg)
+    .context("build Engine management workload authorization")?;
+    let dead_letter_runtime = Arc::new(DeadLetterReplayRuntime::new(
+        raft_store.clone(),
+        Arc::new(RemoteTaskDeadLetterReplayExecutor {
+            store: raft_store.clone(),
+        }),
+    ));
+    let compensation_store = Arc::new(RaftCompensationStore {
+        raft_store: raft_store.clone(),
+        registry: registry.clone(),
+    });
+    let compensation_runtime = Arc::new(
+        CompensationRuntime::new(
+            compensation_store,
+            Arc::new(WasmCompensationExecutor {
+                wasm: Arc::clone(&wasm_executor),
+                store: raft_store.clone(),
+            }),
+            128,
+        )
+        .map_err(anyhow::Error::from)?,
+    );
+    let management_grpc = GrpcEngineManagementService::new(
+        raft_store.clone(),
+        boundary_policy.clone(),
+        dead_letter_runtime,
+        compensation_runtime,
+    )
+    .with_workload_authorization(management_authorization)
+    .into_server(
+        config.grpc.max_decoding_bytes,
+        config.grpc.max_encoding_bytes,
+    );
     let deployment_config = Arc::new(config.clone());
     let deployment_store = store.clone();
     let deployment_raft_store = raft_store.clone();
@@ -912,6 +1086,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 .with_service_name("bpmp.governance.v1.EngineGovernanceService")
                 .with_service_name("bpmp.engine.v1.EngineDeploymentService")
                 .with_service_name("bpmp.engine.v1.EngineHistoryService")
+                .with_service_name("bpmp.engine.v1.EngineManagementService")
                 .build_v1()
         })
         .transpose()
@@ -932,6 +1107,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
         .add_service(governance_grpc)
         .add_service(deployment_grpc)
         .add_service(history_grpc)
+        .add_service(management_grpc)
         .add_optional_service(reflection)
         .serve_with_shutdown(config.listen_addr, shutdown());
     tokio::pin!(server);
@@ -975,6 +1151,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
     outbox_worker.abort();
     boundary_worker.abort();
     local_task_worker.abort();
+    call_activity_worker.abort();
     remote_task_worker.abort();
     if let Some(worker) = configuration_worker {
         worker.abort();
@@ -1282,14 +1459,20 @@ const fn local_task_retry_policy(policy: &EngineWorkerPolicy) -> LocalTaskRetryP
     }
 }
 
-struct ConfiguredWasmExecutor {
+struct ConfiguredWasmExecutor<S> {
     registry: Arc<RuntimeRegistry>,
+    store: Arc<S>,
+    cache_pool: WasmModuleCachePool,
     modules: BTreeMap<(String, String), Vec<u8>>,
     service_bindings: BTreeMap<String, (String, String)>,
 }
 
-impl ConfiguredWasmExecutor {
-    fn load(registry: Arc<RuntimeRegistry>, configured: &[WasmModuleConfig]) -> Result<Self> {
+impl<S: WorkflowStorePort> ConfiguredWasmExecutor<S> {
+    fn load(
+        registry: Arc<RuntimeRegistry>,
+        store: Arc<S>,
+        configured: &[WasmModuleConfig],
+    ) -> Result<Self> {
         let mut modules = BTreeMap::new();
         let mut service_bindings = BTreeMap::new();
         for module in configured {
@@ -1311,8 +1494,12 @@ impl ConfiguredWasmExecutor {
                 }
             }
         }
+        let cache_pool = WasmModuleCachePool::new(configured.len().max(16))
+            .map_err(|error| anyhow::anyhow!("initialize WASM module cache pool: {error}"))?;
         Ok(Self {
             registry,
+            store,
+            cache_pool,
             modules,
             service_bindings,
         })
@@ -1336,7 +1523,7 @@ fn verify_module_digest(bytes: &[u8], version: &str) -> Result<()> {
     Ok(())
 }
 
-impl LocalTaskExecutorPort for ConfiguredWasmExecutor {
+impl<S: WorkflowStorePort> LocalTaskExecutorPort for ConfiguredWasmExecutor<S> {
     fn execute(
         &self,
         activation: &LocalTaskActivation,
@@ -1367,22 +1554,42 @@ impl LocalTaskExecutorPort for ConfiguredWasmExecutor {
             .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
         let limits = WasmExecutionLimits::try_from(&configuration.engine.local_wasm)
             .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
-        let worker = WasmtimeWorker::new(&worker_config)
-            .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
-        let compiled = worker
-            .compile(module, &limits)
-            .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
+        let variables_json = match InstanceId::new(activation.instance_id.clone())
+            .ok()
+            .and_then(|instance_id| self.store.load(&activation.tenant_id, &instance_id).ok())
+        {
+            Some(loaded) => {
+                let events: Vec<_> = loaded.events.iter().map(|event| event.event.clone()).collect();
+                let state = rehydrate(loaded.snapshot.map(|snapshot| snapshot.state), &events);
+                let encoded = encode_workflow_variables_json(
+                    &state.variables,
+                    limits.max_input_bytes,
+                )
+                .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
+                serde_json::from_slice::<serde_json::Value>(&encoded)
+                    .unwrap_or_else(|_| serde_json::json!({}))
+            }
+            None => serde_json::json!({}),
+        };
         let input = serde_json::to_vec(&serde_json::json!({
             "tenant_id": activation.tenant_id.as_str(),
             "instance_id": activation.instance_id,
             "node_id": activation.node_id.as_str(),
             "activation_event_id": activation.event_id,
+            "variables": variables_json,
         }))
         .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
-        let _ = worker
-            .execute(&compiled, &input, &limits)
+        let output_bytes = self
+            .cache_pool
+            .execute(&worker_config, module, &input, &limits)
             .map_err(|error| LocalTaskRuntimeError::Execution(error.to_string()))?;
-        Ok(LocalTaskExecutionOutcome::Completed)
+        let outputs = if output_bytes.is_empty() {
+            BTreeMap::new()
+        } else {
+            decode_workflow_variables_json(&output_bytes)
+                .map_err(LocalTaskRuntimeError::Execution)?
+        };
+        Ok(LocalTaskExecutionOutcome::Completed { outputs })
     }
 }
 
@@ -1400,7 +1607,7 @@ fn resolve_existing_branch_scope<C, S, A>(
     instance_id: &InstanceId,
     command_id: &CommandId,
     workload_proof: &[u8],
-) -> Result<Option<ResolvedBranchScope>, String>
+) -> Result<(Option<ResolvedBranchScope>, LoadedInstance), String>
 where
     C: ConfigurationProviderPort,
     S: WorkflowStorePort,
@@ -1415,14 +1622,19 @@ where
         .iter()
         .map(|event| event.event.clone())
         .collect::<Vec<_>>();
-    let state = rehydrate(loaded.snapshot.map(|snapshot| snapshot.state), &events);
-    match state.resource_branch_id {
-        Some(branch_id) => resolver
-            .ok_or_else(|| "branch scope resolver is unavailable".to_owned())?
-            .resolve(tenant_id, &branch_id, command_id, workload_proof)
-            .map(Some),
-        None => Ok(None),
-    }
+    let state = rehydrate(
+        loaded.snapshot.as_ref().map(|snapshot| snapshot.state.clone()),
+        &events,
+    );
+    let resolved = match state.resource_branch_id {
+        Some(branch_id) => Some(
+            resolver
+                .ok_or_else(|| "branch scope resolver is unavailable".to_owned())?
+                .resolve(tenant_id, &branch_id, command_id, workload_proof)?,
+        ),
+        None => None,
+    };
+    Ok((resolved, loaded))
 }
 
 impl<C, S, A> LocalTaskCompletionDispatcherPort for LocalTaskCompletionDispatcher<C, S, A>
@@ -1434,6 +1646,7 @@ where
     fn dispatch_completion(
         &self,
         activation: &LocalTaskActivation,
+        outputs: BTreeMap<String, WorkflowValue>,
     ) -> Result<(), LocalTaskRuntimeError> {
         let definition = WorkflowDefinitionProviderPort::resolve(
             &*self.definitions,
@@ -1457,11 +1670,12 @@ where
             command: match activation.kind {
                 LocalTaskKind::Service => Command::CompleteServiceTask {
                     node_id: activation.node_id.clone(),
-                    outputs: BTreeMap::new(),
+                    outputs,
                     occurred_at_epoch_ms: activation.occurred_at_epoch_ms,
                 },
                 LocalTaskKind::Script => Command::CompleteScriptTask {
                     node_id: activation.node_id.clone(),
+                    outputs,
                     occurred_at_epoch_ms: activation.occurred_at_epoch_ms,
                 },
             },
@@ -1475,7 +1689,7 @@ where
             .credentials
             .resolve(&request)
             .map_err(|error| LocalTaskRuntimeError::Dispatch(error.to_string()))?;
-        let resolved_branch_scope = resolve_existing_branch_scope(
+        let (resolved_branch_scope, loaded) = resolve_existing_branch_scope(
             &self.engine,
             self.branch_scope_resolver
                 .as_ref()
@@ -1487,7 +1701,7 @@ where
         )
         .map_err(LocalTaskRuntimeError::Dispatch)?;
         self.engine
-            .handle(
+            .handle_preloaded(
                 &definition,
                 AuthorizedCommand {
                     tenant_id: activation.tenant_id.clone(),
@@ -1504,24 +1718,27 @@ where
                     command: request.command,
                     resolved_branch_scope,
                 },
+                Some(loaded),
             )
             .map_err(|error| LocalTaskRuntimeError::Dispatch(error.to_string()))?;
         Ok(())
     }
 }
 
-struct RemoteTaskCompletionDispatcher<C, S, A> {
+struct RemoteTaskCompletionDispatcher<C, S, A, B> {
     engine: Engine<C, S, A>,
     definitions: Arc<RuntimeRegistry>,
     credentials: DispatchCredentialProvider,
     branch_scope_resolver: Option<Arc<HttpBranchScopeResolver>>,
+    boundary_store: Arc<B>,
 }
 
-impl<C, S, A> RemoteTaskCompletionPort for RemoteTaskCompletionDispatcher<C, S, A>
+impl<C, S, A, B> RemoteTaskCompletionPort for RemoteTaskCompletionDispatcher<C, S, A, B>
 where
     C: ConfigurationProviderPort,
     S: bpmp_engine::WorkflowStorePort,
     A: bpmp_engine::AuthorizationProviderPort,
+    B: BoundaryRuntimeStorePort,
 {
     fn complete(
         &self,
@@ -1566,7 +1783,7 @@ where
             .credentials
             .resolve_scope_proof(&request)
             .map_err(|error| RemoteTaskError::Completion(error.to_string()))?;
-        let resolved_branch_scope = resolve_existing_branch_scope(
+        let (resolved_branch_scope, loaded) = resolve_existing_branch_scope(
             &self.engine,
             self.branch_scope_resolver
                 .as_ref()
@@ -1578,7 +1795,7 @@ where
         )
         .map_err(RemoteTaskError::Completion)?;
         self.engine
-            .handle(
+            .handle_preloaded(
                 &definition,
                 AuthorizedCommand {
                     tenant_id: task.tenant_id.clone(),
@@ -1595,9 +1812,532 @@ where
                     command: request.command,
                     resolved_branch_scope,
                 },
+                Some(loaded),
             )
             .map_err(|error| RemoteTaskError::Completion(error.to_string()))?;
         Ok(())
+    }
+
+    fn fail_with_bpmn_error(
+        &self,
+        claim: &RemoteTaskClaim,
+        error_code: &str,
+        occurred_at_epoch_ms: u64,
+    ) -> Result<(), RemoteTaskError> {
+        let signal = BoundarySignal {
+            signal_id: format!("remote-bpmn-error:{}", claim.assignment_id),
+            tenant_id: claim.task.tenant_id.clone(),
+            instance_id: claim.task.instance_id.clone(),
+            kind: BoundarySignalKind::Error,
+            reference: Some(error_code.to_owned()),
+            occurred_at_epoch_ms,
+            authorization_context_ref: claim.worker_id.clone(),
+        };
+        self.boundary_store
+            .enqueue_signal(&signal)
+            .map(|_| ())
+            .map_err(|error| RemoteTaskError::Completion(error.to_string()))
+    }
+}
+
+struct WorkflowVariableInputProvider<S> {
+    store: Arc<S>,
+}
+
+impl<S: WorkflowStorePort> RemoteTaskInputProviderPort for WorkflowVariableInputProvider<S> {
+    fn load_input_payload(
+        &self,
+        task: &bpmp_engine::RemoteTask,
+        max_input_bytes: usize,
+    ) -> Result<(Vec<u8>, String), RemoteTaskError> {
+        let loaded = self
+            .store
+            .load(&task.tenant_id, &task.instance_id)
+            .map_err(|error| RemoteTaskError::Store(error.to_string()))?;
+        let events: Vec<_> = loaded.events.iter().map(|event| event.event.clone()).collect();
+        let state = rehydrate(loaded.snapshot.map(|snapshot| snapshot.state), &events);
+        let payload = encode_workflow_variables_json(&state.variables, max_input_bytes)?;
+        Ok((payload, "application/json".into()))
+    }
+}
+
+struct EngineCallActivityDispatcher<C, S, A> {
+    engine: Engine<C, S, A>,
+    definitions: Arc<RuntimeRegistry>,
+    credentials: DispatchCredentialProvider,
+    branch_scope_resolver: Option<Arc<HttpBranchScopeResolver>>,
+}
+
+impl<C, S, A> CallActivityDispatcherPort for EngineCallActivityDispatcher<C, S, A>
+where
+    C: ConfigurationProviderPort,
+    S: WorkflowStorePort,
+    A: AuthorizationProviderPort,
+{
+    fn start_child_workflow(
+        &self,
+        request: &ChildWorkflowStartRequest,
+    ) -> Result<(), CallActivityRuntimeError> {
+        let called_version = match &request.called_version {
+            Some(version) => version.clone(),
+            None => self
+                .definitions
+                .active_version(&request.tenant_id, &request.called_workflow)
+                .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?
+                .ok_or_else(|| {
+                    CallActivityRuntimeError::Dispatch(
+                        "no active workflow version installed for called workflow".into(),
+                    )
+                })?,
+        };
+        let definition = WorkflowDefinitionProviderPort::resolve(
+            &*self.definitions,
+            &request.tenant_id,
+            &request.called_workflow,
+            &called_version,
+        )
+        .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?;
+        let dispatch_request = BoundaryDispatchRequest {
+            tenant_id: request.tenant_id.clone(),
+            instance_id: request.child_instance_id.clone(),
+            command_id: request.command_id.clone(),
+            idempotency_key: request.idempotency_key.clone(),
+            correlation_id: request.correlation_id.clone(),
+            command: Command::StartChildWorkflow {
+                tenant_id: request.tenant_id.clone(),
+                parent_instance_id: request.parent_instance_id.clone(),
+                parent_node_id: request.parent_call_activity_node_id.clone(),
+                root_instance_id: request.root_instance_id.clone(),
+                occurred_at_epoch_ms: request.occurred_at_epoch_ms,
+            },
+            source: bpmp_engine::BoundaryDispatchSource::Timer,
+            occurred_at_epoch_ms: request.occurred_at_epoch_ms,
+            workflow_type: request.called_workflow.clone(),
+            workflow_version: called_version,
+            authorization_context_ref: None,
+        };
+        let credentials = self
+            .credentials
+            .resolve(&dispatch_request)
+            .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?;
+        let resolved_branch_scope = if let Some(branch_id) =
+            bpmp_engine::configured_branch_id(&definition)
+                .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?
+        {
+            let resolver = self.branch_scope_resolver.as_ref().ok_or_else(|| {
+                CallActivityRuntimeError::Dispatch("branch scope resolver is unavailable".into())
+            })?;
+            Some(
+                resolver
+                    .resolve(
+                        &request.tenant_id,
+                        &branch_id,
+                        &request.command_id,
+                        &credentials.workload_proof,
+                    )
+                    .map_err(CallActivityRuntimeError::Dispatch)?,
+            )
+        } else {
+            None
+        };
+        self.engine
+            .handle(
+                &definition,
+                AuthorizedCommand {
+                    tenant_id: request.tenant_id.clone(),
+                    instance_id: request.child_instance_id.clone(),
+                    command_id: request.command_id.clone(),
+                    idempotency_key: request.idempotency_key.clone(),
+                    correlation_id: request.correlation_id.clone(),
+                    evaluated_at_epoch_ms: request.occurred_at_epoch_ms,
+                    actor_proof: credentials.actor_proof,
+                    actor_proof_kind: ActorProofKind::SignedInternalContext,
+                    workload_proof: credentials.workload_proof,
+                    encryption_key_scope: credentials.encryption_key_scope,
+                    variables: request.input_variables.clone(),
+                    command: dispatch_request.command,
+                    resolved_branch_scope,
+                },
+            )
+            .map(|_| ())
+            .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))
+    }
+
+    fn complete_call_activity(
+        &self,
+        request: &ParentCallActivityCompletionRequest,
+    ) -> Result<(), CallActivityRuntimeError> {
+        let loaded = self
+            .engine
+            .store()
+            .load(&request.tenant_id, &request.parent_instance_id)?;
+        let (workflow_type, workflow_version) = instance_workflow_identity(&loaded)?;
+        let definition = WorkflowDefinitionProviderPort::resolve(
+            &*self.definitions,
+            &request.tenant_id,
+            &workflow_type,
+            &workflow_version,
+        )
+        .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?;
+        let dispatch_request = BoundaryDispatchRequest {
+            tenant_id: request.tenant_id.clone(),
+            instance_id: request.parent_instance_id.clone(),
+            command_id: request.command_id.clone(),
+            idempotency_key: request.idempotency_key.clone(),
+            correlation_id: request.correlation_id.clone(),
+            command: Command::CompleteCallActivity {
+                node_id: request.parent_call_activity_node_id.clone(),
+                child_instance_id: request.child_instance_id.clone(),
+                outputs: request.outputs.clone(),
+                occurred_at_epoch_ms: request.occurred_at_epoch_ms,
+            },
+            source: bpmp_engine::BoundaryDispatchSource::Timer,
+            occurred_at_epoch_ms: request.occurred_at_epoch_ms,
+            workflow_type,
+            workflow_version,
+            authorization_context_ref: None,
+        };
+        let credentials = self
+            .credentials
+            .resolve(&dispatch_request)
+            .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?;
+        let events: Vec<_> = loaded.events.iter().map(|event| event.event.clone()).collect();
+        let state = rehydrate(
+            loaded.snapshot.as_ref().map(|snapshot| snapshot.state.clone()),
+            &events,
+        );
+        let resolved_branch_scope = if let Some(branch_id) = state.resource_branch_id {
+            let resolver = self.branch_scope_resolver.as_ref().ok_or_else(|| {
+                CallActivityRuntimeError::Dispatch("branch scope resolver is unavailable".into())
+            })?;
+            Some(
+                resolver
+                    .resolve(
+                        &request.tenant_id,
+                        &branch_id,
+                        &request.command_id,
+                        &credentials.workload_proof,
+                    )
+                    .map_err(CallActivityRuntimeError::Dispatch)?,
+            )
+        } else {
+            None
+        };
+        self.engine
+            .handle_preloaded(
+                &definition,
+                AuthorizedCommand {
+                    tenant_id: request.tenant_id.clone(),
+                    instance_id: request.parent_instance_id.clone(),
+                    command_id: request.command_id.clone(),
+                    idempotency_key: request.idempotency_key.clone(),
+                    correlation_id: request.correlation_id.clone(),
+                    evaluated_at_epoch_ms: request.occurred_at_epoch_ms,
+                    actor_proof: credentials.actor_proof,
+                    actor_proof_kind: ActorProofKind::SignedInternalContext,
+                    workload_proof: credentials.workload_proof,
+                    encryption_key_scope: credentials.encryption_key_scope,
+                    variables: BTreeMap::new(),
+                    command: dispatch_request.command,
+                    resolved_branch_scope,
+                },
+                Some(loaded),
+            )
+            .map(|_| ())
+            .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))
+    }
+
+    fn cancel_child_workflow(
+        &self,
+        request: &ChildWorkflowCancelRequest,
+    ) -> Result<(), CallActivityRuntimeError> {
+        let loaded = self
+            .engine
+            .store()
+            .load(&request.tenant_id, &request.child_instance_id)?;
+        let (workflow_type, workflow_version) = instance_workflow_identity(&loaded)?;
+        let definition = WorkflowDefinitionProviderPort::resolve(
+            &*self.definitions,
+            &request.tenant_id,
+            &workflow_type,
+            &workflow_version,
+        )
+        .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?;
+        let dispatch_request = BoundaryDispatchRequest {
+            tenant_id: request.tenant_id.clone(),
+            instance_id: request.child_instance_id.clone(),
+            command_id: request.command_id.clone(),
+            idempotency_key: request.idempotency_key.clone(),
+            correlation_id: request.correlation_id.clone(),
+            command: Command::CancelWorkflow {
+                reason: request.reason.clone(),
+                occurred_at_epoch_ms: request.occurred_at_epoch_ms,
+            },
+            source: bpmp_engine::BoundaryDispatchSource::Timer,
+            occurred_at_epoch_ms: request.occurred_at_epoch_ms,
+            workflow_type,
+            workflow_version,
+            authorization_context_ref: None,
+        };
+        let credentials = self
+            .credentials
+            .resolve(&dispatch_request)
+            .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))?;
+        let events: Vec<_> = loaded.events.iter().map(|event| event.event.clone()).collect();
+        let state = rehydrate(
+            loaded.snapshot.as_ref().map(|snapshot| snapshot.state.clone()),
+            &events,
+        );
+        let resolved_branch_scope = if let Some(branch_id) = state.resource_branch_id {
+            let resolver = self.branch_scope_resolver.as_ref().ok_or_else(|| {
+                CallActivityRuntimeError::Dispatch("branch scope resolver is unavailable".into())
+            })?;
+            Some(
+                resolver
+                    .resolve(
+                        &request.tenant_id,
+                        &branch_id,
+                        &request.command_id,
+                        &credentials.workload_proof,
+                    )
+                    .map_err(CallActivityRuntimeError::Dispatch)?,
+            )
+        } else {
+            None
+        };
+        self.engine
+            .handle_preloaded(
+                &definition,
+                AuthorizedCommand {
+                    tenant_id: request.tenant_id.clone(),
+                    instance_id: request.child_instance_id.clone(),
+                    command_id: request.command_id.clone(),
+                    idempotency_key: request.idempotency_key.clone(),
+                    correlation_id: request.correlation_id.clone(),
+                    evaluated_at_epoch_ms: request.occurred_at_epoch_ms,
+                    actor_proof: credentials.actor_proof,
+                    actor_proof_kind: ActorProofKind::SignedInternalContext,
+                    workload_proof: credentials.workload_proof,
+                    encryption_key_scope: credentials.encryption_key_scope,
+                    variables: BTreeMap::new(),
+                    command: dispatch_request.command,
+                    resolved_branch_scope,
+                },
+                Some(loaded),
+            )
+            .map(|_| ())
+            .map_err(|error| CallActivityRuntimeError::Dispatch(error.to_string()))
+    }
+}
+
+fn instance_workflow_identity(
+    loaded: &LoadedInstance,
+) -> Result<(WorkflowType, WorkflowVersion), CallActivityRuntimeError> {
+    if let Some(snapshot) = &loaded.snapshot {
+        return Ok((
+            snapshot.workflow_type.clone(),
+            snapshot.workflow_version.clone(),
+        ));
+    }
+    if let Some(first) = loaded.events.first() {
+        return Ok((
+            first.metadata.workflow_type.clone(),
+            first.metadata.workflow_version.clone(),
+        ));
+    }
+    Err(CallActivityRuntimeError::Dispatch(
+        "target workflow instance does not exist".into(),
+    ))
+}
+
+struct RaftCompensationStore<C> {
+    raft_store: Arc<RaftWorkflowStore<C>>,
+    registry: Arc<RuntimeRegistry>,
+}
+
+impl<C: bpmp_payload_crypto::PayloadCryptoPort + 'static> CompensationStorePort
+    for RaftCompensationStore<C>
+{
+    fn pending_entries(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        limit: usize,
+    ) -> Result<Vec<bpmp_governance_domain::CompensationLedgerEntry>, CompensationRuntimeError> {
+        let tenant =
+            TenantId::new(tenant_id).map_err(|_| CompensationRuntimeError::InvalidScope)?;
+        let instance =
+            InstanceId::new(instance_id).map_err(|_| CompensationRuntimeError::InvalidScope)?;
+        self.raft_store
+            .local_store()
+            .load_pending_compensation_entries(&tenant, &instance, limit)
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))
+    }
+
+    fn mark_compensated(
+        &self,
+        entry: &bpmp_governance_domain::CompensationLedgerEntry,
+        completed_at_epoch_ms: u64,
+    ) -> Result<(), CompensationRuntimeError> {
+        let tenant = TenantId::new(entry.tenant_id.clone())
+            .map_err(|_| CompensationRuntimeError::InvalidScope)?;
+        let instance = InstanceId::new(entry.instance_id.clone())
+            .map_err(|_| CompensationRuntimeError::InvalidScope)?;
+        let loaded = self
+            .raft_store
+            .load(&tenant, &instance)
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let (workflow_type, workflow_version) = instance_workflow_identity(&loaded)
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let config = ConfigurationProviderPort::resolve(
+            &*self.registry,
+            &ConfigurationLookup {
+                tenant_id: tenant,
+                workflow_type,
+                workflow_version,
+            },
+        )
+        .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let mut updated = entry.clone();
+        updated.ledger_sequence = updated.ledger_sequence.saturating_add(1);
+        updated.status = bpmp_governance_domain::CompensationStatus::Compensated;
+        updated.updated_at_epoch_ms = completed_at_epoch_ms;
+        let command_id = CommandId::new(format!(
+            "compensate:{}:{}",
+            updated.ledger_entry_id, updated.ledger_sequence
+        ))
+        .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let scope = format!(
+            "compensation/{}/{}/{}",
+            updated.tenant_id, updated.ledger_entry_id, updated.ledger_sequence
+        )
+        .into_bytes();
+        let batch = self
+            .raft_store
+            .local_store()
+            .prepare_compensation_ledger_batch(
+                &updated,
+                &config.engine.event_payload_key_scope,
+                &command_id,
+                scope,
+            )
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let response = self
+            .raft_store
+            .propose_prepared(batch)
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            bpmp_raft_state_machine::ApplyOutcome::Applied
+            | bpmp_raft_state_machine::ApplyOutcome::Duplicate => Ok(()),
+            bpmp_raft_state_machine::ApplyOutcome::PreconditionFailed { .. } => Err(
+                CompensationRuntimeError::Store("compensation ledger precondition failed".into()),
+            ),
+            bpmp_raft_state_machine::ApplyOutcome::Rejected { reason } => {
+                Err(CompensationRuntimeError::Store(reason))
+            }
+        }
+    }
+}
+
+struct WasmCompensationExecutor<S> {
+    wasm: Arc<ConfiguredWasmExecutor<S>>,
+    store: Arc<S>,
+}
+
+impl<S: WorkflowStorePort> CompensationExecutorPort for WasmCompensationExecutor<S> {
+    fn compensate(
+        &self,
+        entry: &bpmp_governance_domain::CompensationLedgerEntry,
+    ) -> Result<(), CompensationRuntimeError> {
+        let tenant = TenantId::new(entry.tenant_id.clone())
+            .map_err(|_| CompensationRuntimeError::InvalidScope)?;
+        let instance = InstanceId::new(entry.instance_id.clone())
+            .map_err(|_| CompensationRuntimeError::InvalidScope)?;
+        let loaded = self
+            .store
+            .load(&tenant, &instance)
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let (workflow_type, workflow_version) = instance_workflow_identity(&loaded)
+            .map_err(|error| CompensationRuntimeError::Store(error.to_string()))?;
+        let activation = LocalTaskActivation {
+            cursor: entry.effect_sequence,
+            event_id: entry.ledger_entry_id.clone(),
+            event_sequence: entry.ledger_sequence,
+            tenant_id: tenant,
+            instance_id: entry.instance_id.clone(),
+            workflow_type,
+            workflow_version,
+            node_id: bpmp_domain_core::NodeId::new(entry.handler_ref.clone())
+                .map_err(|error| CompensationRuntimeError::Execution(error.to_string()))?,
+            kind: LocalTaskKind::Service,
+            task_type: entry.handler_ref.clone(),
+            implementation_ref: entry.handler_ref.clone(),
+            implementation_version: String::new(),
+            occurred_at_epoch_ms: entry.updated_at_epoch_ms,
+            correlation_id: CorrelationId::new(entry.idempotency_key.clone())
+                .map_err(|error| CompensationRuntimeError::Execution(error.to_string()))?,
+            config_version: ConfigVersion::new("compensation")
+                .map_err(|error| CompensationRuntimeError::Execution(error.to_string()))?,
+            policy_version: PolicyVersion::new("compensation")
+                .map_err(|error| CompensationRuntimeError::Execution(error.to_string()))?,
+        };
+        match self
+            .wasm
+            .execute(&activation)
+            .map_err(|error| CompensationRuntimeError::Execution(error.to_string()))?
+        {
+            LocalTaskExecutionOutcome::Completed { .. } => Ok(()),
+            LocalTaskExecutionOutcome::NotHandled => Err(CompensationRuntimeError::Execution(
+                format!("no local compensation handler bound for {}", entry.handler_ref),
+            )),
+        }
+    }
+}
+
+struct RemoteTaskDeadLetterReplayExecutor<C> {
+    store: Arc<RaftWorkflowStore<C>>,
+}
+
+impl<C: bpmp_payload_crypto::PayloadCryptoPort + 'static> DeadLetterReplayExecutorPort
+    for RemoteTaskDeadLetterReplayExecutor<C>
+{
+    fn replay_node(
+        &self,
+        replay_id: &str,
+        entry: &DeadLetterEntry,
+    ) -> Result<(), DeadLetterReplayError> {
+        let instance = InstanceId::new(entry.instance_id.clone())
+            .map_err(|error| DeadLetterReplayError::Execution(error.to_string()))?;
+        let loaded = self
+            .store
+            .load(&entry.tenant_id, &instance)
+            .map_err(|error| DeadLetterReplayError::Store(error.to_string()))?;
+        let (workflow_type, workflow_version) = instance_workflow_identity(&loaded)
+            .map_err(|error| DeadLetterReplayError::Execution(error.to_string()))?;
+        let activation = LocalTaskActivation {
+            cursor: u64::from(entry.attempt_count),
+            event_id: format!("replay:{replay_id}:{}", entry.original_event_id),
+            event_sequence: u64::from(entry.attempt_count),
+            tenant_id: entry.tenant_id.clone(),
+            instance_id: entry.instance_id.clone(),
+            workflow_type,
+            workflow_version,
+            node_id: entry.failed_node_id.clone(),
+            kind: LocalTaskKind::Service,
+            task_type: entry.failed_node_id.as_str().to_owned(),
+            implementation_ref: entry.payload_reference.clone(),
+            implementation_version: String::new(),
+            occurred_at_epoch_ms: 1,
+            correlation_id: CorrelationId::new(format!("replay:{replay_id}"))
+                .map_err(|error| DeadLetterReplayError::Execution(error.to_string()))?,
+            config_version: ConfigVersion::new("replay")
+                .map_err(|error| DeadLetterReplayError::Execution(error.to_string()))?,
+            policy_version: PolicyVersion::new("replay")
+                .map_err(|error| DeadLetterReplayError::Execution(error.to_string()))?,
+        };
+        bpmp_engine::RemoteTaskIngressPort::enqueue_remote_task(&*self.store, &activation)
+            .map(|_| ())
+            .map_err(|error| DeadLetterReplayError::Execution(error.to_string()))
     }
 }
 
@@ -2044,6 +2784,16 @@ pub(crate) fn configuration_snapshot_from_proto(
         EnginePolicy {
             snapshot_interval_events: engine.snapshot_interval_events,
             max_events_per_decision: engine.max_events_per_decision,
+            max_loop_iterations: if engine.max_loop_iterations == 0 {
+                DEFAULT_MAX_LOOP_ITERATIONS
+            } else {
+                engine.max_loop_iterations
+            },
+            max_expression_eval_steps: if engine.max_expression_eval_steps == 0 {
+                DEFAULT_MAX_EXPRESSION_EVAL_STEPS
+            } else {
+                engine.max_expression_eval_steps
+            },
             max_multi_instance_cardinality: engine.max_multi_instance_cardinality,
             default_multi_instance_parallelism: engine.default_multi_instance_parallelism,
             command_timeout_ms: engine.command_timeout_ms,
@@ -2669,6 +3419,10 @@ impl ConfigurationScopeDto {
 struct EnginePolicyDto {
     snapshot_interval_events: u32,
     max_events_per_decision: u32,
+    #[serde(default = "default_max_loop_iterations")]
+    max_loop_iterations: u32,
+    #[serde(default = "default_max_expression_eval_steps")]
+    max_expression_eval_steps: u32,
     max_multi_instance_cardinality: u32,
     default_multi_instance_parallelism: u32,
     command_timeout_ms: u64,
@@ -2680,11 +3434,21 @@ struct EnginePolicyDto {
     workers: EngineWorkerPolicyDto,
 }
 
+const fn default_max_loop_iterations() -> u32 {
+    DEFAULT_MAX_LOOP_ITERATIONS
+}
+
+const fn default_max_expression_eval_steps() -> u32 {
+    DEFAULT_MAX_EXPRESSION_EVAL_STEPS
+}
+
 impl EnginePolicyDto {
     fn into_domain(self) -> Result<EnginePolicy> {
         Ok(EnginePolicy {
             snapshot_interval_events: self.snapshot_interval_events,
             max_events_per_decision: self.max_events_per_decision,
+            max_loop_iterations: self.max_loop_iterations,
+            max_expression_eval_steps: self.max_expression_eval_steps,
             max_multi_instance_cardinality: self.max_multi_instance_cardinality,
             default_multi_instance_parallelism: self.default_multi_instance_parallelism,
             boundary_runtime: boundary_policy(&self.boundary_runtime),

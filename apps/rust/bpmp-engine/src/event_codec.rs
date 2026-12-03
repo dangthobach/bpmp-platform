@@ -39,8 +39,8 @@ fn upcast(mut envelope: wire::EventEnvelope) -> Result<wire::EventEnvelope, Even
         .ok_or(EventCodecError::MissingMetadata)?;
     match metadata.schema_version {
         EVENT_SCHEMA_VERSION => Ok(envelope),
-        // v0 carried the same fields before the schema marker became mandatory.
-        0 => {
+        // v0/v1 events are additive-compatible with v2.
+        0 | 1 => {
             metadata.schema_version = EVENT_SCHEMA_VERSION;
             Ok(envelope)
         }
@@ -103,6 +103,9 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             resource_branch_id,
             resource_branch_ancestry,
             organization_version,
+            parent_instance_id,
+            parent_node_id,
+            root_instance_id,
             ..
         } => wire::event_envelope::Event::WorkflowStarted(wire::WorkflowStarted {
             tenant_id: tenant_id.to_string(),
@@ -112,13 +115,19 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             resource_branch_id: resource_branch_id.clone().unwrap_or_default(),
             resource_branch_ancestry: resource_branch_ancestry.clone(),
             organization_version: *organization_version,
-            initial_variables: initial_variables
-                .iter()
-                .map(|(name, value)| wire::WorkflowVariable {
-                    name: name.clone(),
-                    value: Some(workflow_value_to_wire(value)),
-                })
-                .collect(),
+            parent_instance_id: parent_instance_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            parent_node_id: parent_node_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            root_instance_id: root_instance_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            initial_variables: workflow_variables_to_wire(initial_variables),
         }),
         DomainEvent::ServiceTaskActivated {
             node_id, task_type, ..
@@ -162,26 +171,7 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             decision: decision.clone(),
             result_variable: result_variable.clone(),
             form_version_id: form_version_id.clone(),
-            outputs: outputs
-                .iter()
-                .map(|(name, value)| wire::WorkflowVariable {
-                    name: name.clone(),
-                    value: Some(match value {
-                        WorkflowValue::Boolean(value) => {
-                            wire::workflow_variable::Value::BooleanValue(*value)
-                        }
-                        WorkflowValue::Integer(value) => {
-                            wire::workflow_variable::Value::IntegerValue(*value)
-                        }
-                        WorkflowValue::String(value) => {
-                            wire::workflow_variable::Value::StringValue(value.clone())
-                        }
-                        WorkflowValue::List(items) => wire::workflow_variable::Value::ListValue(
-                            workflow_value_list_to_wire(items),
-                        ),
-                    }),
-                })
-                .collect(),
+            outputs: workflow_variables_to_wire(outputs),
         }),
         DomainEvent::UserTaskCancelled {
             node_id, reason, ..
@@ -201,11 +191,12 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             implementation_ref: implementation_ref.clone(),
             implementation_version: implementation_version.clone(),
         }),
-        DomainEvent::ScriptTaskCompleted { node_id, .. } => {
-            wire::event_envelope::Event::ScriptTaskCompleted(wire::ScriptTaskCompleted {
-                node_id: node_id.to_string(),
-            })
-        }
+        DomainEvent::ScriptTaskCompleted {
+            node_id, outputs, ..
+        } => wire::event_envelope::Event::ScriptTaskCompleted(wire::ScriptTaskCompleted {
+            node_id: node_id.to_string(),
+            outputs: workflow_variables_to_wire(outputs),
+        }),
         DomainEvent::DecisionTaskEvaluated {
             node_id,
             decision_table_id,
@@ -214,13 +205,7 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
         } => wire::event_envelope::Event::DecisionTaskEvaluated(wire::DecisionTaskEvaluated {
             node_id: node_id.to_string(),
             decision_table_id: decision_table_id.clone(),
-            outputs: outputs
-                .iter()
-                .map(|(name, value)| wire::WorkflowVariable {
-                    name: name.clone(),
-                    value: Some(workflow_value_to_wire(value)),
-                })
-                .collect(),
+            outputs: workflow_variables_to_wire(outputs),
         }),
         DomainEvent::GatewaySplitActivated {
             gateway_id,
@@ -229,7 +214,10 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             ..
         } => wire::event_envelope::Event::GatewaySplitActivated(wire::GatewaySplitActivated {
             gateway_id: gateway_id.to_string(),
-            join_gateway_id: join_gateway_id.to_string(),
+            join_gateway_id: join_gateway_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             selected_target_node_ids: selected_targets.iter().map(ToString::to_string).collect(),
         }),
         DomainEvent::GatewayTokenArrived { gateway_id, .. } => {
@@ -380,6 +368,96 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
                 reconciliation_count: *reconciliation_count,
             },
         ),
+        DomainEvent::WorkflowSuspended { reason, .. } => {
+            wire::event_envelope::Event::WorkflowSuspended(wire::WorkflowSuspended {
+                reason: reason.clone(),
+            })
+        }
+        DomainEvent::WorkflowResumed { .. } => {
+            wire::event_envelope::Event::WorkflowResumed(wire::WorkflowResumed {})
+        }
+        DomainEvent::WorkflowCancelled { reason, .. } => {
+            wire::event_envelope::Event::WorkflowCancelled(wire::WorkflowCancelled {
+                reason: reason.clone(),
+            })
+        }
+        DomainEvent::VariablesUpdated {
+            scope_instance_id,
+            variables,
+            local,
+            ..
+        } => wire::event_envelope::Event::VariablesUpdated(wire::VariablesUpdated {
+            scope_instance_id: scope_instance_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            variables: workflow_variables_to_wire(variables),
+            local: *local,
+        }),
+        DomainEvent::ScopeCancelled {
+            scope_instance_id,
+            scope_node_id,
+            reason,
+            ..
+        } => wire::event_envelope::Event::ScopeCancelled(wire::ScopeCancelled {
+            scope_instance_id: scope_instance_id.to_string(),
+            scope_node_id: scope_node_id.to_string(),
+            reason: reason.clone(),
+        }),
+        DomainEvent::ChildWorkflowRequested {
+            node_id,
+            called_workflow,
+            called_version,
+            child_instance_id,
+            root_instance_id,
+            input_variables,
+            ..
+        } => wire::event_envelope::Event::ChildWorkflowRequested(wire::ChildWorkflowRequested {
+            node_id: node_id.to_string(),
+            called_workflow: called_workflow.to_string(),
+            called_version: called_version
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            child_instance_id: child_instance_id.to_string(),
+            root_instance_id: root_instance_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            input_variables: workflow_variables_to_wire(input_variables),
+        }),
+        DomainEvent::ChildWorkflowCompleted {
+            node_id,
+            child_instance_id,
+            outputs,
+            ..
+        } => wire::event_envelope::Event::ChildWorkflowCompleted(wire::ChildWorkflowCompleted {
+            node_id: node_id.to_string(),
+            child_instance_id: child_instance_id.to_string(),
+            outputs: workflow_variables_to_wire(outputs),
+        }),
+        DomainEvent::ChildWorkflowCancelRequested {
+            node_id,
+            child_instance_id,
+            reason,
+            ..
+        } => wire::event_envelope::Event::ChildWorkflowCancelRequested(
+            wire::ChildWorkflowCancelRequested {
+                node_id: node_id.to_string(),
+                child_instance_id: child_instance_id.to_string(),
+                reason: reason.clone(),
+            },
+        ),
+        DomainEvent::ErrorPropagated {
+            origin_node_id,
+            error_code,
+            handled_by_boundary_event_id,
+            ..
+        } => wire::event_envelope::Event::ErrorPropagated(wire::ErrorPropagated {
+            origin_node_id: origin_node_id.to_string(),
+            error_code: error_code.clone(),
+            handled_by_boundary_event_id: handled_by_boundary_event_id.to_string(),
+        }),
     };
     wire::EventEnvelope {
         metadata: Some(wire::EventMetadata {
@@ -445,6 +523,15 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
                 resource_branch_id: branch_id,
                 resource_branch_ancestry: started.resource_branch_ancestry,
                 organization_version: started.organization_version,
+                parent_instance_id: optional_non_empty(started.parent_instance_id)
+                    .map(|v| identifier(InstanceId::new, v, "parent_instance_id"))
+                    .transpose()?,
+                parent_node_id: optional_non_empty(started.parent_node_id)
+                    .map(|v| identifier(NodeId::new, v, "parent_node_id"))
+                    .transpose()?,
+                root_instance_id: optional_non_empty(started.root_instance_id)
+                    .map(|v| identifier(InstanceId::new, v, "root_instance_id"))
+                    .transpose()?,
                 occurred_at_epoch_ms,
             }
         }
@@ -503,6 +590,7 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
         wire::event_envelope::Event::ScriptTaskCompleted(completed) => {
             DomainEvent::ScriptTaskCompleted {
                 node_id: identifier(NodeId::new, completed.node_id, "node_id")?,
+                outputs: workflow_variables_from_wire(completed.outputs)?,
                 occurred_at_epoch_ms,
             }
         }
@@ -521,11 +609,9 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
         wire::event_envelope::Event::GatewaySplitActivated(activated) => {
             DomainEvent::GatewaySplitActivated {
                 gateway_id: identifier(NodeId::new, activated.gateway_id, "gateway_id")?,
-                join_gateway_id: identifier(
-                    NodeId::new,
-                    activated.join_gateway_id,
-                    "join_gateway_id",
-                )?,
+                join_gateway_id: optional_non_empty(activated.join_gateway_id)
+                    .map(|v| identifier(NodeId::new, v, "join_gateway_id"))
+                    .transpose()?,
                 selected_targets: activated
                     .selected_target_node_ids
                     .into_iter()
@@ -734,6 +820,92 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
                 occurred_at_epoch_ms,
             }
         }
+        wire::event_envelope::Event::WorkflowSuspended(suspended) => {
+            DomainEvent::WorkflowSuspended {
+                reason: suspended.reason,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::WorkflowResumed(_) => DomainEvent::WorkflowResumed {
+            occurred_at_epoch_ms,
+        },
+        wire::event_envelope::Event::WorkflowCancelled(cancelled) => {
+            DomainEvent::WorkflowCancelled {
+                reason: cancelled.reason,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::VariablesUpdated(updated) => DomainEvent::VariablesUpdated {
+            scope_instance_id: optional_non_empty(updated.scope_instance_id)
+                .map(|v| identifier(ScopeInstanceId::new, v, "scope_instance_id"))
+                .transpose()?,
+            variables: workflow_variables_from_wire(updated.variables)?,
+            local: updated.local,
+            occurred_at_epoch_ms,
+        },
+        wire::event_envelope::Event::ScopeCancelled(cancelled) => DomainEvent::ScopeCancelled {
+            scope_instance_id: identifier(
+                ScopeInstanceId::new,
+                cancelled.scope_instance_id,
+                "scope_instance_id",
+            )?,
+            scope_node_id: identifier(NodeId::new, cancelled.scope_node_id, "scope_node_id")?,
+            reason: cancelled.reason,
+            occurred_at_epoch_ms,
+        },
+        wire::event_envelope::Event::ChildWorkflowRequested(req) => {
+            DomainEvent::ChildWorkflowRequested {
+                node_id: identifier(NodeId::new, req.node_id, "node_id")?,
+                called_workflow: identifier(WorkflowType::new, req.called_workflow, "called_workflow")?,
+                called_version: optional_non_empty(req.called_version)
+                    .map(|v| identifier(WorkflowVersion::new, v, "called_version"))
+                    .transpose()?,
+                child_instance_id: identifier(
+                    InstanceId::new,
+                    req.child_instance_id,
+                    "child_instance_id",
+                )?,
+                root_instance_id: optional_non_empty(req.root_instance_id)
+                    .map(|v| identifier(InstanceId::new, v, "root_instance_id"))
+                    .transpose()?,
+                input_variables: workflow_variables_from_wire(req.input_variables)?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::ChildWorkflowCompleted(completed) => {
+            DomainEvent::ChildWorkflowCompleted {
+                node_id: identifier(NodeId::new, completed.node_id, "node_id")?,
+                child_instance_id: identifier(
+                    InstanceId::new,
+                    completed.child_instance_id,
+                    "child_instance_id",
+                )?,
+                outputs: workflow_variables_from_wire(completed.outputs)?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::ChildWorkflowCancelRequested(req) => {
+            DomainEvent::ChildWorkflowCancelRequested {
+                node_id: identifier(NodeId::new, req.node_id, "node_id")?,
+                child_instance_id: identifier(
+                    InstanceId::new,
+                    req.child_instance_id,
+                    "child_instance_id",
+                )?,
+                reason: req.reason,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::ErrorPropagated(propagated) => DomainEvent::ErrorPropagated {
+            origin_node_id: identifier(NodeId::new, propagated.origin_node_id, "origin_node_id")?,
+            error_code: non_empty(propagated.error_code, "error_code")?,
+            handled_by_boundary_event_id: identifier(
+                NodeId::new,
+                propagated.handled_by_boundary_event_id,
+                "handled_by_boundary_event_id",
+            )?,
+            occurred_at_epoch_ms,
+        },
     };
     if let DomainEvent::WorkflowStarted { tenant_id, .. } = &event
         && tenant_id != &metadata_tenant_id
@@ -789,13 +961,36 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
     })
 }
 
+fn workflow_variables_to_wire(
+    variables: &BTreeMap<String, WorkflowValue>,
+) -> Vec<wire::WorkflowVariable> {
+    variables
+        .iter()
+        .map(|(name, value)| wire::WorkflowVariable {
+            name: name.clone(),
+            value: Some(workflow_value_to_wire(value)),
+        })
+        .collect()
+}
+
 fn workflow_value_to_wire(value: &WorkflowValue) -> wire::workflow_variable::Value {
     match value {
+        WorkflowValue::Null => wire::workflow_variable::Value::NullValue(true),
         WorkflowValue::Boolean(value) => wire::workflow_variable::Value::BooleanValue(*value),
         WorkflowValue::Integer(value) => wire::workflow_variable::Value::IntegerValue(*value),
+        WorkflowValue::Float(value) => wire::workflow_variable::Value::FloatValue(value.value()),
+        WorkflowValue::Decimal(value) => wire::workflow_variable::Value::DecimalValue(value.clone()),
         WorkflowValue::String(value) => wire::workflow_variable::Value::StringValue(value.clone()),
+        WorkflowValue::Timestamp(value) => {
+            wire::workflow_variable::Value::TimestampEpochMs(*value)
+        }
         WorkflowValue::List(items) => {
             wire::workflow_variable::Value::ListValue(workflow_value_list_to_wire(items))
+        }
+        WorkflowValue::Map(entries) => {
+            wire::workflow_variable::Value::MapValue(wire::WorkflowValueMap {
+                entries: workflow_variables_to_wire(entries),
+            })
         }
     }
 }
@@ -808,10 +1003,19 @@ fn workflow_variable_from_wire(
         .value
         .ok_or(EventCodecError::MissingWorkflowVariableValue)?
     {
+        wire::workflow_variable::Value::NullValue(_) => WorkflowValue::Null,
         wire::workflow_variable::Value::BooleanValue(value) => WorkflowValue::Boolean(value),
         wire::workflow_variable::Value::IntegerValue(value) => WorkflowValue::Integer(value),
+        wire::workflow_variable::Value::FloatValue(value) => WorkflowValue::float(value)
+            .map_err(|_| EventCodecError::MissingWorkflowVariableValue)?,
+        wire::workflow_variable::Value::DecimalValue(value) => WorkflowValue::decimal(value)
+            .map_err(|_| EventCodecError::MissingWorkflowVariableValue)?,
         wire::workflow_variable::Value::StringValue(value) => WorkflowValue::String(value),
+        wire::workflow_variable::Value::TimestampEpochMs(value) => WorkflowValue::Timestamp(value),
         wire::workflow_variable::Value::ListValue(value) => workflow_value_list_from_wire(value)?,
+        wire::workflow_variable::Value::MapValue(map) => {
+            WorkflowValue::Map(workflow_variables_from_wire(map.entries)?)
+        }
     };
     Ok((name, value))
 }
@@ -838,10 +1042,17 @@ fn workflow_value_list_to_wire(items: &[WorkflowValue]) -> wire::WorkflowValueLi
 fn workflow_value_item_to_wire(value: &WorkflowValue) -> wire::WorkflowValueItem {
     use wire::workflow_value_item::Value;
     let value = match value {
+        WorkflowValue::Null => Value::NullValue(true),
         WorkflowValue::Boolean(value) => Value::BooleanValue(*value),
         WorkflowValue::Integer(value) => Value::IntegerValue(*value),
+        WorkflowValue::Float(value) => Value::FloatValue(value.value()),
+        WorkflowValue::Decimal(value) => Value::DecimalValue(value.clone()),
         WorkflowValue::String(value) => Value::StringValue(value.clone()),
+        WorkflowValue::Timestamp(value) => Value::TimestampEpochMs(*value),
         WorkflowValue::List(items) => Value::ListValue(workflow_value_list_to_wire(items)),
+        WorkflowValue::Map(entries) => Value::MapValue(wire::WorkflowValueMap {
+            entries: workflow_variables_to_wire(entries),
+        }),
     };
     wire::WorkflowValueItem { value: Some(value) }
 }
@@ -865,10 +1076,21 @@ fn workflow_value_item_from_wire(
         .value
         .ok_or(EventCodecError::MissingWorkflowVariableValue)?
     {
+        Value::NullValue(_) => Ok(WorkflowValue::Null),
         Value::BooleanValue(value) => Ok(WorkflowValue::Boolean(value)),
         Value::IntegerValue(value) => Ok(WorkflowValue::Integer(value)),
+        Value::FloatValue(value) => {
+            WorkflowValue::float(value).map_err(|_| EventCodecError::MissingWorkflowVariableValue)
+        }
+        Value::DecimalValue(value) => {
+            WorkflowValue::decimal(value).map_err(|_| EventCodecError::MissingWorkflowVariableValue)
+        }
         Value::StringValue(value) => Ok(WorkflowValue::String(value)),
+        Value::TimestampEpochMs(value) => Ok(WorkflowValue::Timestamp(value)),
         Value::ListValue(value) => workflow_value_list_from_wire(value),
+        Value::MapValue(map) => Ok(WorkflowValue::Map(workflow_variables_from_wire(
+            map.entries,
+        )?)),
     }
 }
 
@@ -1142,6 +1364,7 @@ mod tests {
                 },
                 2 => DomainEvent::ScriptTaskCompleted {
                     node_id,
+                    outputs: BTreeMap::new(),
                     occurred_at_epoch_ms: occurred_at,
                 },
                 _ => DomainEvent::WorkflowCompleted {
@@ -1221,6 +1444,9 @@ mod tests {
                 resource_branch_id: None,
                 resource_branch_ancestry: Vec::new(),
                 organization_version: 0,
+                parent_instance_id: None,
+                parent_node_id: None,
+                root_instance_id: None,
                 occurred_at_epoch_ms: 123,
             },
         };
@@ -1346,6 +1572,7 @@ mod tests {
             },
             DomainEvent::ScriptTaskCompleted {
                 node_id: NodeId::new("calculate").unwrap(),
+                outputs: BTreeMap::new(),
                 occurred_at_epoch_ms: 123,
             },
         ];
@@ -1414,7 +1641,7 @@ mod tests {
             },
             event: DomainEvent::GatewaySplitActivated {
                 gateway_id: NodeId::new("fork").unwrap(),
-                join_gateway_id: NodeId::new("join").unwrap(),
+                join_gateway_id: Some(NodeId::new("join").unwrap()),
                 selected_targets: vec![
                     NodeId::new("charge").unwrap(),
                     NodeId::new("reserve").unwrap(),
@@ -1430,6 +1657,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn durable_multi_instance_and_boundary_events_round_trip() {
         let metadata = EventMetadata {
             event_id: "event-runtime".into(),
@@ -1520,6 +1748,71 @@ mod tests {
                 end_node_id: NodeId::new("review-end").unwrap(),
                 occurred_at_epoch_ms: 123,
             },
+            DomainEvent::WorkflowSuspended {
+                reason: "maintenance".into(),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::WorkflowResumed {
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::WorkflowCancelled {
+                reason: "operator-cancel".into(),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::VariablesUpdated {
+                scope_instance_id: Some(ScopeInstanceId::new("review#1").unwrap()),
+                local: true,
+                variables: [
+                    ("null_val".into(), WorkflowValue::Null),
+                    ("float_val".into(), WorkflowValue::float(3.5).unwrap()),
+                    (
+                        "dec_val".into(),
+                        WorkflowValue::decimal("19.99".into()).unwrap(),
+                    ),
+                    ("ts_val".into(), WorkflowValue::Timestamp(1_700_000_000_000)),
+                    (
+                        "map_val".into(),
+                        WorkflowValue::Map(
+                            [("nested".into(), WorkflowValue::Integer(42))].into(),
+                        ),
+                    ),
+                ]
+                .into(),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::ScopeCancelled {
+                scope_instance_id: ScopeInstanceId::new("review#1").unwrap(),
+                scope_node_id: NodeId::new("review").unwrap(),
+                reason: "boundary:timeout".into(),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::ChildWorkflowRequested {
+                node_id: NodeId::new("call_sub").unwrap(),
+                child_instance_id: InstanceId::new("instance-1-call_sub-1").unwrap(),
+                called_workflow: WorkflowType::new("child").unwrap(),
+                called_version: Some(WorkflowVersion::new("2").unwrap()),
+                input_variables: [("amount".into(), WorkflowValue::Integer(100))].into(),
+                root_instance_id: Some(InstanceId::new("instance-1").unwrap()),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::ChildWorkflowCompleted {
+                node_id: NodeId::new("call_sub").unwrap(),
+                child_instance_id: InstanceId::new("instance-1-call_sub-1").unwrap(),
+                outputs: [("approved".into(), WorkflowValue::Boolean(true))].into(),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::ChildWorkflowCancelRequested {
+                node_id: NodeId::new("call_sub").unwrap(),
+                child_instance_id: InstanceId::new("instance-1-call_sub-1").unwrap(),
+                reason: "parent-cancelled".into(),
+                occurred_at_epoch_ms: 123,
+            },
+            DomainEvent::ErrorPropagated {
+                origin_node_id: NodeId::new("charge").unwrap(),
+                error_code: "ERR_DECLINED".into(),
+                handled_by_boundary_event_id: NodeId::new("err_catch").unwrap(),
+                occurred_at_epoch_ms: 123,
+            },
         ];
 
         for event in events {
@@ -1532,5 +1825,38 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn v1_event_envelope_upcasts_to_current_schema_version() {
+        let expected = EventEnvelope {
+            metadata: EventMetadata {
+                event_id: "event-v1".into(),
+                tenant_id: TenantId::new("tenant-a").unwrap(),
+                instance_id: InstanceId::new("instance-1").unwrap(),
+                sequence: 1,
+                schema_version: EVENT_SCHEMA_VERSION,
+                correlation_id: CorrelationId::new("correlation-1").unwrap(),
+                causation_command_id: CommandId::new("command-1").unwrap(),
+                occurred_at_epoch_ms: 123,
+                config_version: ConfigVersion::new("config-7").unwrap(),
+                policy_version: PolicyVersion::new("policy-3").unwrap(),
+                actor_id: ActorId::new("actor-1").unwrap(),
+                encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
+                workflow_type: WorkflowType::new("order").unwrap(),
+                workflow_version: WorkflowVersion::new("1").unwrap(),
+            },
+            event: DomainEvent::ScriptTaskCompleted {
+                node_id: NodeId::new("calc").unwrap(),
+                outputs: BTreeMap::new(),
+                occurred_at_epoch_ms: 123,
+            },
+        };
+        let mut legacy = to_wire(&expected);
+        legacy.metadata.as_mut().unwrap().schema_version = 1;
+        assert_eq!(
+            EventCodec::decode(&legacy.encode_to_vec()).unwrap(),
+            expected
+        );
     }
 }

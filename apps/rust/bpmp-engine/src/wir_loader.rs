@@ -1,18 +1,20 @@
 use bpmp_contracts::wir::v1::{
-    ComparisonOperator as WireComparisonOperator, GatewayDirection as WireGatewayDirection,
-    HitPolicy as WireHitPolicy, TimerKind as WireTimerKind, ValueType as WireValueType,
-    WorkflowIntermediateRepresentation, event_trigger, guard_expression, node, unary_test,
-    workflow_literal,
+    ComparisonOperator as WireComparisonOperator, CompilationProfile as WireCompilationProfile,
+    FeelBinaryOperator as WireFeelBinaryOp, FeelUnaryOperator as WireFeelUnaryOp,
+    GatewayDirection as WireGatewayDirection, HitPolicy as WireHitPolicy,
+    TimerKind as WireTimerKind, ValueType as WireValueType, WorkflowIntermediateRepresentation,
+    event_trigger, feel_expr, feel_literal, guard_expression, node, unary_test, workflow_literal,
 };
 use bpmp_contracts::{ArtifactError, WirArtifactVerifier, WirCodec};
 use bpmp_domain_core::{
     BooleanExpression, BoundaryEventDefinition, BoundaryTimerKind, BoundaryTrigger, CaseDefinition,
     CaseMilestoneDefinition, CaseModelId, CaseSentryDefinition, CaseStageDefinition,
-    ComparisonOperator, DecisionInput, DecisionOutput, DecisionRule, DecisionTable, DomainError,
-    ExtensionProperty, ExtensionPropertyValue, GatewayCoverage, GatewayCoverageDomain,
-    GuardExpression, GuardedTransition, HitPolicy, IdentifierError, IntegerInterval,
-    MultiInstanceDefinition, MultiInstanceMode, Node, NodeExecutionMetadata, NodeId, PlanItemId,
-    SentryId, TaskType, TenantId, UnaryTest, WorkflowDefinition, WorkflowExecutionContracts,
+    ComparisonOperator, CompilationProfile, DecisionInput, DecisionOutput, DecisionRule,
+    DecisionTable, DomainError, ExtensionProperty, ExtensionPropertyValue, FeelBinaryOperator,
+    FeelExpr, FeelUnaryOperator, GatewayCoverage, GatewayCoverageDomain, GuardExpression,
+    GuardedTransition, HitPolicy, IdentifierError, IntegerInterval, MultiInstanceDefinition,
+    MultiInstanceMode, Node, NodeExecutionMetadata, NodeId, PlanItemId, SentryId, TaskType,
+    TenantId, UnaryTest, VariableMapping, WorkflowDefinition, WorkflowExecutionContracts,
     WorkflowType, WorkflowValue, WorkflowValueType, WorkflowVersion,
 };
 use thiserror::Error;
@@ -179,6 +181,16 @@ fn map_definition(
                         }
                     })?)
                 },
+                input_mappings: call
+                    .input_mappings
+                    .into_iter()
+                    .map(map_variable_mapping)
+                    .collect::<Result<_, _>>()?,
+                output_mappings: call
+                    .output_mappings
+                    .into_iter()
+                    .map(map_variable_mapping)
+                    .collect::<Result<_, _>>()?,
                 next: node_id_value(call.next_node_id, "call_activity.next_node_id")?,
             },
             node::Kind::SubProcess(scope) => Node::SubProcess {
@@ -229,10 +241,14 @@ fn map_definition(
                 }
             }
             node::Kind::InclusiveGateway(gateway) => {
-                let paired = node_id_value(
-                    gateway.paired_gateway_id,
-                    "inclusive_gateway.paired_gateway_id",
-                )?;
+                let paired = if gateway.unstructured_join && gateway.paired_gateway_id.is_empty() {
+                    None
+                } else {
+                    Some(node_id_value(
+                        gateway.paired_gateway_id,
+                        "inclusive_gateway.paired_gateway_id",
+                    )?)
+                };
                 match WireGatewayDirection::try_from(gateway.direction) {
                     Ok(WireGatewayDirection::Split) => Node::InclusiveSplit {
                         transitions: gateway
@@ -269,6 +285,10 @@ fn map_definition(
         };
         nodes.push((node_id, kind));
     }
+    let compilation_profile = match WireCompilationProfile::try_from(wir.compilation_profile) {
+        Ok(WireCompilationProfile::Standard) => CompilationProfile::Standard,
+        _ => CompilationProfile::Strict,
+    };
     let decision_tables = wir
         .decision_tables
         .into_iter()
@@ -286,6 +306,7 @@ fn map_definition(
             node_metadata,
             properties: workflow_properties,
             case_models,
+            compilation_profile,
         },
     )
     .map_err(WirLoadError::Domain)
@@ -364,6 +385,10 @@ fn map_multi_instance(
         completion_condition: spec
             .completion_condition
             .map(map_boolean_expression)
+            .transpose()?,
+        completion_feel_expression: spec
+            .completion_feel_expression
+            .map(map_feel_expr)
             .transpose()?,
     })
 }
@@ -591,17 +616,27 @@ fn map_transition(
     transition: bpmp_contracts::wir::v1::ConditionalTransition,
 ) -> Result<GuardedTransition, WirLoadError> {
     let target = node_id_value(transition.target_node_id, "gateway.target_node_id")?;
-    let (guard, expression) = if transition.is_default {
-        if transition.guard.is_some() || transition.expression.is_some() {
+    let (guard, expression, feel_expression) = if transition.is_default {
+        if transition.guard.is_some()
+            || transition.expression.is_some()
+            || transition.feel_expression.is_some()
+        {
             return Err(WirLoadError::DefaultTransitionHasGuard(target));
         }
-        (None, None)
+        (None, None, None)
     } else {
-        match (transition.guard, transition.expression) {
-            (Some(guard), None) => (Some(map_guard(guard)?), None),
-            (None, Some(expression)) => (None, Some(map_boolean_expression(expression)?)),
-            (None, None) => return Err(WirLoadError::MissingTransitionGuard(target)),
-            (Some(_), Some(_)) => {
+        match (
+            transition.guard,
+            transition.expression,
+            transition.feel_expression,
+        ) {
+            (Some(guard), None, None) => (Some(map_guard(guard)?), None, None),
+            (None, Some(expression), None) => {
+                (None, Some(map_boolean_expression(expression)?), None)
+            }
+            (None, None, Some(feel)) => (None, None, Some(map_feel_expr(feel)?)),
+            (None, None, None) => return Err(WirLoadError::MissingTransitionGuard(target)),
+            _ => {
                 return Err(WirLoadError::ConflictingGuardRepresentations(target));
             }
         }
@@ -610,7 +645,151 @@ fn map_transition(
         target,
         guard,
         expression,
+        feel_expression,
     })
+}
+
+fn map_variable_mapping(
+    mapping: bpmp_contracts::wir::v1::VariableMapping,
+) -> Result<VariableMapping, WirLoadError> {
+    Ok(VariableMapping {
+        target_variable: non_empty(mapping.target_variable, "variable_mapping.target_variable")?,
+        source_expr: map_feel_expr(
+            mapping
+                .source_expr
+                .ok_or(WirLoadError::MissingBooleanExpression)?,
+        )?,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn map_feel_expr(expr: bpmp_contracts::wir::v1::FeelExpr) -> Result<FeelExpr, WirLoadError> {
+    match expr.expr.ok_or(WirLoadError::MissingBooleanExpression)? {
+        feel_expr::Expr::Literal(lit) => {
+            let value = match lit.value.ok_or(WirLoadError::MissingWorkflowLiteral)? {
+                feel_literal::Value::NullValue(_) => WorkflowValue::Null,
+                feel_literal::Value::BooleanValue(v) => WorkflowValue::Boolean(v),
+                feel_literal::Value::IntegerValue(v) => WorkflowValue::Integer(v),
+                feel_literal::Value::FloatValue(v) => {
+                    WorkflowValue::float(v).map_err(WirLoadError::Domain)?
+                }
+                feel_literal::Value::DecimalValue(v) => {
+                    WorkflowValue::decimal(v).map_err(WirLoadError::Domain)?
+                }
+                feel_literal::Value::StringValue(v) => WorkflowValue::String(v),
+                feel_literal::Value::TimestampEpochMs(v) => WorkflowValue::Timestamp(v),
+            };
+            Ok(FeelExpr::Literal(value))
+        }
+        feel_expr::Expr::PathRef(path) => {
+            if path.segments.is_empty() {
+                return Err(WirLoadError::EmptyField("feel_path_ref.segments"));
+            }
+            Ok(FeelExpr::PathRef(path.segments))
+        }
+        feel_expr::Expr::Unary(unary) => {
+            let operator = match WireFeelUnaryOp::try_from(unary.operator) {
+                Ok(WireFeelUnaryOp::Not) => FeelUnaryOperator::Not,
+                Ok(WireFeelUnaryOp::Negate) => FeelUnaryOperator::Negate,
+                _ => return Err(WirLoadError::MissingBooleanExpression),
+            };
+            let operand = map_feel_expr(
+                *unary
+                    .operand
+                    .ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?;
+            Ok(FeelExpr::Unary {
+                operator,
+                operand: Box::new(operand),
+            })
+        }
+        feel_expr::Expr::Binary(binary) => {
+            let operator = match WireFeelBinaryOp::try_from(binary.operator) {
+                Ok(WireFeelBinaryOp::Add) => FeelBinaryOperator::Add,
+                Ok(WireFeelBinaryOp::Sub) => FeelBinaryOperator::Sub,
+                Ok(WireFeelBinaryOp::Mul) => FeelBinaryOperator::Mul,
+                Ok(WireFeelBinaryOp::Div) => FeelBinaryOperator::Div,
+                Ok(WireFeelBinaryOp::Mod) => FeelBinaryOperator::Mod,
+                Ok(WireFeelBinaryOp::Eq) => FeelBinaryOperator::Eq,
+                Ok(WireFeelBinaryOp::Neq) => FeelBinaryOperator::Neq,
+                Ok(WireFeelBinaryOp::Lt) => FeelBinaryOperator::Lt,
+                Ok(WireFeelBinaryOp::Lte) => FeelBinaryOperator::Lte,
+                Ok(WireFeelBinaryOp::Gt) => FeelBinaryOperator::Gt,
+                Ok(WireFeelBinaryOp::Gte) => FeelBinaryOperator::Gte,
+                Ok(WireFeelBinaryOp::And) => FeelBinaryOperator::And,
+                Ok(WireFeelBinaryOp::Or) => FeelBinaryOperator::Or,
+                Ok(WireFeelBinaryOp::In) => FeelBinaryOperator::In,
+                _ => return Err(WirLoadError::MissingBooleanExpression),
+            };
+            let left = map_feel_expr(*binary.left.ok_or(WirLoadError::MissingBooleanExpression)?)?;
+            let right =
+                map_feel_expr(*binary.right.ok_or(WirLoadError::MissingBooleanExpression)?)?;
+            Ok(FeelExpr::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+            })
+        }
+        feel_expr::Expr::Conditional(cond) => Ok(FeelExpr::Conditional {
+            condition: Box::new(map_feel_expr(
+                *cond
+                    .condition
+                    .ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?),
+            then_branch: Box::new(map_feel_expr(
+                *cond
+                    .then_branch
+                    .ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?),
+            else_branch: Box::new(map_feel_expr(
+                *cond
+                    .else_branch
+                    .ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?),
+        }),
+        feel_expr::Expr::FunctionCall(call) => Ok(FeelExpr::FunctionCall {
+            name: non_empty(call.name, "feel_function_call.name")?,
+            arguments: call
+                .arguments
+                .into_iter()
+                .map(map_feel_expr)
+                .collect::<Result<_, _>>()?,
+        }),
+        feel_expr::Expr::List(list) => Ok(FeelExpr::List(
+            list.items
+                .into_iter()
+                .map(map_feel_expr)
+                .collect::<Result<_, _>>()?,
+        )),
+        feel_expr::Expr::Map(map) => Ok(FeelExpr::Map(
+            map.entries
+                .into_iter()
+                .map(|entry| {
+                    Ok((
+                        non_empty(entry.key, "feel_map_entry.key")?,
+                        map_feel_expr(
+                            entry
+                                .value
+                                .ok_or(WirLoadError::MissingBooleanExpression)?,
+                        )?,
+                    ))
+                })
+                .collect::<Result<_, WirLoadError>>()?,
+        )),
+        feel_expr::Expr::InRange(range) => Ok(FeelExpr::InRange {
+            target: Box::new(map_feel_expr(
+                *range.target.ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?),
+            lower: Box::new(map_feel_expr(
+                *range.lower.ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?),
+            upper: Box::new(map_feel_expr(
+                *range.upper.ok_or(WirLoadError::MissingBooleanExpression)?,
+            )?),
+            lower_inclusive: range.lower_inclusive,
+            upper_inclusive: range.upper_inclusive,
+        }),
+    }
 }
 
 fn map_boolean_expression(

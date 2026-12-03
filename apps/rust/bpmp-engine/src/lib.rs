@@ -7,6 +7,7 @@
 mod application;
 mod authorization;
 mod boundary_runtime;
+mod call_activity_runtime;
 mod compensation_runtime;
 mod data_governance;
 mod dead_letter_replay;
@@ -16,6 +17,7 @@ mod governance;
 mod governance_transport;
 mod history_transport;
 mod local_task_runtime;
+mod management_transport;
 pub mod memory;
 mod outbox;
 mod ports;
@@ -44,6 +46,11 @@ pub use boundary_runtime::{
     SignalEnqueueOutcome, SystemClock, TimerDispatchCompletion, TimerSchedule,
     WorkflowDefinitionProviderPort,
 };
+pub use call_activity_runtime::{
+    CallActivityCoordinator, CallActivityDispatcherPort, CallActivityRunOutcome,
+    CallActivityRuntimeError, CallActivityRuntimeStorePort, ChildWorkflowCancelRequest,
+    ChildWorkflowStartRequest, ParentCallActivityCompletionRequest,
+};
 pub use compensation_runtime::{
     CompensationExecutorPort, CompensationRunOutcome, CompensationRuntime,
     CompensationRuntimeError, CompensationStorePort,
@@ -71,6 +78,7 @@ pub use local_task_runtime::{
     LocalTaskRunOutcome, LocalTaskRuntime, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
     RetryingLocalTaskExecutor,
 };
+pub use management_transport::{GrpcEngineManagementService, ManagementTransportError};
 pub use outbox::{
     IntegrationEventPublisherPort, OutboxError, OutboxPublisher, OutboxPublisherConfig,
     OutboxRecord, OutboxStorePort, PublishAcknowledgement, PublishBatchOutcome, RetryDelayPort,
@@ -87,9 +95,10 @@ pub use remote_task::{
     RemoteTaskStorePort,
 };
 pub use remote_worker_coordinator::{
-    RemoteAssignmentTokenPort, RemoteAssignmentTokenRequest, RemoteWorkerCoordinator,
-    RemoteWorkerPolicyActivationPort, RemoteWorkerPolicyHandle, RemoteWorkerVerifierPort,
-    VerifiedRemoteWorker,
+    RemoteAssignmentTokenPort, RemoteAssignmentTokenRequest, RemoteTaskInputProviderPort,
+    RemoteWorkerCoordinator, RemoteWorkerPolicyActivationPort, RemoteWorkerPolicyHandle,
+    RemoteWorkerVerifierPort, VerifiedRemoteWorker, decode_workflow_variables_json,
+    encode_workflow_variables_json,
 };
 pub use remote_worker_dispatch::{
     RemoteDispatchError, RemoteDispatchRegistry, RemoteTaskAcknowledgement, RemoteWorkerLimits,
