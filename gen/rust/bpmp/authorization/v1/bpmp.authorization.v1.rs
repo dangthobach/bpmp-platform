@@ -13,6 +13,13 @@ pub struct WorkloadProof {
     pub signed_proof: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActorAttribute {
+    #[prost(string, tag="1")]
+    pub key: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag="2")]
+    pub values: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SignedActorContext {
     #[prost(uint32, tag="1")]
     pub schema_version: u32,
@@ -40,6 +47,10 @@ pub struct SignedActorContext {
     pub content_hash: ::prost::alloc::vec::Vec<u8>,
     #[prost(bytes="vec", tag="13")]
     pub signature: ::prost::alloc::vec::Vec<u8>,
+    /// Canonical sorted (by key, with sorted unique values) dynamic actor attributes
+    /// used by local evaluators for multi-workflow data-scope filtering.
+    #[prost(message, repeated, tag="14")]
+    pub attributes: ::prost::alloc::vec::Vec<ActorAttribute>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SignedWorkloadContext {
@@ -234,6 +245,28 @@ pub struct AuthorizationPolicyBundle {
     pub resource_catalog: ::prost::alloc::vec::Vec<AuthorizationResourceDefinition>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResourceAttributeScope {
+    #[prost(string, tag="1")]
+    pub attribute_key: ::prost::alloc::string::String,
+    #[prost(enumeration="AttributeValueType", tag="2")]
+    pub value_type: i32,
+    #[prost(enumeration="AttributeScopeOperator", repeated, tag="3")]
+    pub supported_operators: ::prost::alloc::vec::Vec<i32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AttributeScopePredicate {
+    #[prost(string, tag="1")]
+    pub resource_attribute: ::prost::alloc::string::String,
+    #[prost(enumeration="AttributeScopeOperator", tag="2")]
+    pub operator: i32,
+    #[prost(enumeration="AttributeValueSource", tag="3")]
+    pub value_source: i32,
+    #[prost(string, repeated, tag="4")]
+    pub literal_values: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag="5")]
+    pub actor_attribute_key: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AuthorizationResourceDefinition {
     #[prost(string, tag="1")]
     pub owner_id: ::prost::alloc::string::String,
@@ -253,6 +286,10 @@ pub struct AuthorizationResourceDefinition {
     pub readable_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(string, repeated, tag="9")]
     pub writable_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Attribute keys and operators that this resource owner knows how to enforce
+    /// and compile into indexed row predicates.
+    #[prost(message, repeated, tag="10")]
+    pub supported_attribute_scopes: ::prost::alloc::vec::Vec<ResourceAttributeScope>,
 }
 /// Kafka envelope around the already signed canonical policy bundle. Consumers
 /// treat bundle_bytes as untrusted and verify it before installing it locally.
@@ -294,7 +331,7 @@ pub struct AuthorizationPolicyBundleAcknowledgement {
     #[prost(uint64, tag="9")]
     pub acknowledged_at_epoch_ms: u64,
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AuthorizationResourceGrant {
     #[prost(string, tag="1")]
     pub grant_id: ::prost::alloc::string::String,
@@ -338,6 +375,10 @@ pub struct AuthorizationResourceGrant {
     /// Fields hidden from query responses for this grant.
     #[prost(string, repeated, tag="18")]
     pub masked_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Dynamic attribute predicates intersected (AND) with other narrow scopes.
+    /// Mutually exclusive with tenant_scope = true.
+    #[prost(message, repeated, tag="19")]
+    pub attribute_predicates: ::prost::alloc::vec::Vec<AttributeScopePredicate>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AuthorizationRevokeEpochUpdate {
@@ -491,6 +532,108 @@ impl AuthorizationPolicyEffect {
             "AUTHORIZATION_POLICY_EFFECT_UNSPECIFIED" => Some(Self::Unspecified),
             "AUTHORIZATION_POLICY_EFFECT_ALLOW" => Some(Self::Allow),
             "AUTHORIZATION_POLICY_EFFECT_DENY" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AttributeValueType {
+    Unspecified = 0,
+    String = 1,
+    StringList = 2,
+    Int64 = 3,
+    Bool = 4,
+}
+impl AttributeValueType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ATTRIBUTE_VALUE_TYPE_UNSPECIFIED",
+            Self::String => "ATTRIBUTE_VALUE_TYPE_STRING",
+            Self::StringList => "ATTRIBUTE_VALUE_TYPE_STRING_LIST",
+            Self::Int64 => "ATTRIBUTE_VALUE_TYPE_INT64",
+            Self::Bool => "ATTRIBUTE_VALUE_TYPE_BOOL",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ATTRIBUTE_VALUE_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ATTRIBUTE_VALUE_TYPE_STRING" => Some(Self::String),
+            "ATTRIBUTE_VALUE_TYPE_STRING_LIST" => Some(Self::StringList),
+            "ATTRIBUTE_VALUE_TYPE_INT64" => Some(Self::Int64),
+            "ATTRIBUTE_VALUE_TYPE_BOOL" => Some(Self::Bool),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AttributeScopeOperator {
+    Unspecified = 0,
+    Eq = 1,
+    In = 2,
+    ContainsAny = 3,
+    Gte = 4,
+    Lte = 5,
+}
+impl AttributeScopeOperator {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED",
+            Self::Eq => "ATTRIBUTE_SCOPE_OPERATOR_EQ",
+            Self::In => "ATTRIBUTE_SCOPE_OPERATOR_IN",
+            Self::ContainsAny => "ATTRIBUTE_SCOPE_OPERATOR_CONTAINS_ANY",
+            Self::Gte => "ATTRIBUTE_SCOPE_OPERATOR_GTE",
+            Self::Lte => "ATTRIBUTE_SCOPE_OPERATOR_LTE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED" => Some(Self::Unspecified),
+            "ATTRIBUTE_SCOPE_OPERATOR_EQ" => Some(Self::Eq),
+            "ATTRIBUTE_SCOPE_OPERATOR_IN" => Some(Self::In),
+            "ATTRIBUTE_SCOPE_OPERATOR_CONTAINS_ANY" => Some(Self::ContainsAny),
+            "ATTRIBUTE_SCOPE_OPERATOR_GTE" => Some(Self::Gte),
+            "ATTRIBUTE_SCOPE_OPERATOR_LTE" => Some(Self::Lte),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AttributeValueSource {
+    Unspecified = 0,
+    Literal = 1,
+    ActorAttribute = 2,
+}
+impl AttributeValueSource {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED",
+            Self::Literal => "ATTRIBUTE_VALUE_SOURCE_LITERAL",
+            Self::ActorAttribute => "ATTRIBUTE_VALUE_SOURCE_ACTOR_ATTRIBUTE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ATTRIBUTE_VALUE_SOURCE_LITERAL" => Some(Self::Literal),
+            "ATTRIBUTE_VALUE_SOURCE_ACTOR_ATTRIBUTE" => Some(Self::ActorAttribute),
             _ => None,
         }
     }

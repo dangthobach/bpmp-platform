@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
@@ -139,6 +140,240 @@ func (s *Store) ListWorkItems(ctx context.Context, tenantID, actorID string, gro
 	}
 	items, next := application.BuildWorkItemPage(items, limit)
 	return items, next, nil
+}
+
+func (s *Store) ListWorkItemsFiltered(
+	ctx context.Context,
+	tenantID, actorID string,
+	groups []string,
+	scope application.WorkItemListScope,
+	filter application.WorkItemFilter,
+	limit int,
+	cursor *application.PageCursor,
+) ([]domain.WorkItem, *application.PageCursor, uint64, error) {
+	if limit <= 0 {
+		return nil, nil, 0, errors.New("work-item query limit must be normalized")
+	}
+	args := []any{tenantID}
+	nextArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	clauses := []string{"tenant_id = $1", "NOT is_deleted"}
+	if filter.IncludeCompleted {
+		clauses = append(clauses, "status IN ('ACTIVE','COMPLETION_REQUESTED','COMPLETED')")
+	} else {
+		clauses = append(clauses, "status IN ('ACTIVE','COMPLETION_REQUESTED')")
+	}
+	switch scope {
+	case application.WorkItemListScopeAll:
+		a := nextArg(actorID)
+		g := nextArg(groups)
+		clauses = append(clauses, fmt.Sprintf("(assignee_id = %s OR candidate_group = ANY(%s::text[]))", a, g))
+	case application.WorkItemListScopeAssignedToMe:
+		a := nextArg(actorID)
+		clauses = append(clauses, fmt.Sprintf("assignee_id = %s", a))
+	case application.WorkItemListScopeGroupQueue:
+		g := nextArg(groups)
+		clauses = append(clauses, fmt.Sprintf("candidate_group = ANY(%s::text[])", g))
+	default:
+		return nil, nil, 0, errors.New("work-item list scope is invalid")
+	}
+
+	if v := strings.TrimSpace(filter.ProductCode); v != "" {
+		clauses = append(clauses, fmt.Sprintf("product_code = %s", nextArg(v)))
+	}
+	if v := strings.TrimSpace(filter.ApplicationCode); v != "" {
+		clauses = append(clauses, fmt.Sprintf("application_code = %s", nextArg(v)))
+	}
+	if v := strings.TrimSpace(filter.WorkflowType); v != "" {
+		clauses = append(clauses, fmt.Sprintf("workflow_type = %s", nextArg(v)))
+	}
+	if v := strings.TrimSpace(filter.NodeID); v != "" {
+		clauses = append(clauses, fmt.Sprintf("node_id = %s", nextArg(v)))
+	}
+
+	timeCol := "created_at"
+	switch strings.ToLower(strings.TrimSpace(filter.TimeType)) {
+	case "updated", "updated_at":
+		timeCol = "updated_at"
+	case "sla", "sla_deadline":
+		timeCol = "sla_deadline"
+	}
+	if filter.FromTime != nil {
+		clauses = append(clauses, fmt.Sprintf("%s >= %s::timestamptz", timeCol, nextArg(*filter.FromTime)))
+	}
+	if filter.ToTime != nil {
+		clauses = append(clauses, fmt.Sprintf("%s <= %s::timestamptz", timeCol, nextArg(*filter.ToTime)))
+	}
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		pattern := "%" + kw + "%"
+		p := nextArg(pattern)
+		clauses = append(clauses, fmt.Sprintf(
+			"(record_code ILIKE %s OR work_item_id ILIKE %s OR instance_id ILIKE %s OR customer_code ILIKE %s OR customer_name ILIKE %s OR branch_code ILIKE %s OR branch_name ILIKE %s OR node_id ILIKE %s)",
+			p, p, p, p, p, p, p, p,
+		))
+	}
+
+	baseWhere := strings.Join(clauses, " AND ")
+	var totalCount int64
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM work_items WHERE "+baseWhere, args...).Scan(&totalCount); err != nil {
+		return nil, nil, 0, err
+	}
+
+	sortCol := "updated_at"
+	switch strings.ToLower(strings.TrimSpace(filter.SortBy)) {
+	case "created_at", "started_at", "startedat":
+		sortCol = "created_at"
+	case "record_code", "recordcode":
+		sortCol = "record_code"
+	case "customer_code", "customercode":
+		sortCol = "customer_code"
+	case "customer_name", "customername":
+		sortCol = "customer_name"
+	case "branch_code", "branchcode":
+		sortCol = "branch_code"
+	case "branch_name", "branchname":
+		sortCol = "branch_name"
+	case "node_id", "taskname", "task_name":
+		sortCol = "node_id"
+	case "created_by", "createdby":
+		sortCol = "created_by"
+	}
+	sortDir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(filter.SortDir), "asc") {
+		sortDir = "ASC"
+	}
+
+	pageClauses := append([]string(nil), clauses...)
+	if cursor != nil && sortCol == "updated_at" {
+		ct := nextArg(cursor.UpdatedAt)
+		cid := nextArg(cursor.WorkItemID)
+		op := "<"
+		if sortDir == "ASC" {
+			op = ">"
+		}
+		pageClauses = append(pageClauses, fmt.Sprintf("(updated_at, work_item_id) %s (%s::timestamptz, %s::text)", op, ct, cid))
+	}
+	limitParam := nextArg(limit + 1)
+	query := fmt.Sprintf("%s WHERE %s ORDER BY %s %s, work_item_id %s LIMIT %s",
+		workItemSelect, strings.Join(pageClauses, " AND "), sortCol, sortDir, sortDir, limitParam)
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	items := make([]domain.WorkItem, 0, limit+1)
+	for rows.Next() {
+		item, scanErr := scanWorkItem(rows)
+		if scanErr != nil {
+			return nil, nil, 0, scanErr
+		}
+		items = append(items, item)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	items, next := application.BuildWorkItemPage(items, limit)
+	if totalCount < 0 {
+		totalCount = 0
+	}
+	return items, next, uint64(totalCount), nil
+}
+
+func (s *Store) GetWorkItemFacets(
+	ctx context.Context,
+	tenantID, actorID string,
+	groups []string,
+	includeCompleted bool,
+) (application.WorkItemFacets, error) {
+	statusClause := "status IN ('ACTIVE','COMPLETION_REQUESTED')"
+	if includeCompleted {
+		statusClause = "status IN ('ACTIVE','COMPLETION_REQUESTED','COMPLETED')"
+	}
+	var facets application.WorkItemFacets
+	var myCount, totalCount int64
+	err := s.pool.QueryRow(ctx, fmt.Sprintf(`
+		SELECT
+			COALESCE(SUM(CASE WHEN assignee_id = $2 THEN 1 ELSE 0 END), 0),
+			COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))`, statusClause),
+		tenantID, actorID, groups,
+	).Scan(&myCount, &totalCount)
+	if err != nil {
+		return facets, err
+	}
+	if myCount > 0 {
+		facets.MyCount = uint64(myCount)
+	}
+	if totalCount > 0 {
+		facets.TotalCount = uint64(totalCount)
+	}
+
+	prodRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT product_code, COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+		  AND product_code <> ''
+		GROUP BY product_code
+		ORDER BY product_code`, statusClause),
+		tenantID, actorID, groups,
+	)
+	if err != nil {
+		return facets, err
+	}
+	defer prodRows.Close()
+	for prodRows.Next() {
+		var pc string
+		var cnt int64
+		if scanErr := prodRows.Scan(&pc, &cnt); scanErr != nil {
+			return facets, scanErr
+		}
+		if cnt > 0 {
+			facets.ByProduct = append(facets.ByProduct, application.ProductFacetCount{
+				ProductCode: pc, Count: uint64(cnt),
+			})
+		}
+	}
+	if err = prodRows.Err(); err != nil {
+		return facets, err
+	}
+
+	appRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT product_code, application_code, COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+		  AND application_code <> ''
+		GROUP BY product_code, application_code
+		ORDER BY product_code, application_code`, statusClause),
+		tenantID, actorID, groups,
+	)
+	if err != nil {
+		return facets, err
+	}
+	defer appRows.Close()
+	for appRows.Next() {
+		var pc, ac string
+		var cnt int64
+		if scanErr := appRows.Scan(&pc, &ac, &cnt); scanErr != nil {
+			return facets, scanErr
+		}
+		if cnt > 0 {
+			facets.ByApplication = append(facets.ByApplication, application.ApplicationFacetCount{
+				ProductCode: pc, ApplicationCode: ac, Count: uint64(cnt),
+			})
+		}
+	}
+	if err = appRows.Err(); err != nil {
+		return facets, err
+	}
+	return facets, nil
 }
 
 func (s *Store) GetCase(ctx context.Context, tenantID, caseID string) (application.CaseView, error) {

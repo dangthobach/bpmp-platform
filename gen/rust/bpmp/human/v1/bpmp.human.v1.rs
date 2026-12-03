@@ -153,6 +153,28 @@ pub struct ListWorkItemsRequest {
     pub actor_proof: ::core::option::Option<super::super::authorization::v1::ActorProof>,
     #[prost(enumeration="WorkItemListScope", tag="5")]
     pub scope: i32,
+    #[prost(string, tag="6")]
+    pub product_code: ::prost::alloc::string::String,
+    #[prost(string, tag="7")]
+    pub application_code: ::prost::alloc::string::String,
+    #[prost(string, tag="8")]
+    pub workflow_type: ::prost::alloc::string::String,
+    #[prost(string, tag="9")]
+    pub node_id: ::prost::alloc::string::String,
+    #[prost(string, tag="10")]
+    pub time_type: ::prost::alloc::string::String,
+    #[prost(uint64, tag="11")]
+    pub from_epoch_ms: u64,
+    #[prost(uint64, tag="12")]
+    pub to_epoch_ms: u64,
+    #[prost(string, tag="13")]
+    pub keyword: ::prost::alloc::string::String,
+    #[prost(bool, tag="14")]
+    pub include_completed: bool,
+    #[prost(string, tag="15")]
+    pub sort_by: ::prost::alloc::string::String,
+    #[prost(string, tag="16")]
+    pub sort_dir: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ListWorkItemsResponse {
@@ -160,6 +182,44 @@ pub struct ListWorkItemsResponse {
     pub work_items: ::prost::alloc::vec::Vec<WorkItem>,
     #[prost(string, tag="2")]
     pub next_page_token: ::prost::alloc::string::String,
+    #[prost(uint64, tag="3")]
+    pub total_count: u64,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetWorkItemFacetsRequest {
+    #[prost(string, tag="1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub actor_proof: ::core::option::Option<super::super::authorization::v1::ActorProof>,
+    #[prost(bool, tag="3")]
+    pub include_completed: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProductFacetCount {
+    #[prost(string, tag="1")]
+    pub product_code: ::prost::alloc::string::String,
+    #[prost(uint64, tag="2")]
+    pub count: u64,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ApplicationFacetCount {
+    #[prost(string, tag="1")]
+    pub product_code: ::prost::alloc::string::String,
+    #[prost(string, tag="2")]
+    pub application_code: ::prost::alloc::string::String,
+    #[prost(uint64, tag="3")]
+    pub count: u64,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetWorkItemFacetsResponse {
+    #[prost(uint64, tag="1")]
+    pub my_count: u64,
+    #[prost(uint64, tag="2")]
+    pub total_count: u64,
+    #[prost(message, repeated, tag="3")]
+    pub by_product: ::prost::alloc::vec::Vec<ProductFacetCount>,
+    #[prost(message, repeated, tag="4")]
+    pub by_application: ::prost::alloc::vec::Vec<ApplicationFacetCount>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CompleteWorkItemRequest {
@@ -253,6 +313,26 @@ pub struct WorkItem {
     pub version: i64,
     #[prost(uint32, tag="15")]
     pub delegation_depth: u32,
+    #[prost(string, tag="16")]
+    pub record_code: ::prost::alloc::string::String,
+    #[prost(string, tag="17")]
+    pub product_code: ::prost::alloc::string::String,
+    #[prost(string, tag="18")]
+    pub application_code: ::prost::alloc::string::String,
+    #[prost(string, tag="19")]
+    pub customer_code: ::prost::alloc::string::String,
+    #[prost(string, tag="20")]
+    pub customer_name: ::prost::alloc::string::String,
+    #[prost(string, tag="21")]
+    pub branch_code: ::prost::alloc::string::String,
+    #[prost(string, tag="22")]
+    pub branch_name: ::prost::alloc::string::String,
+    #[prost(string, tag="23")]
+    pub created_by: ::prost::alloc::string::String,
+    #[prost(uint64, tag="24")]
+    pub created_at_epoch_ms: u64,
+    #[prost(uint64, tag="25")]
+    pub updated_at_epoch_ms: u64,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetCaseRequest {

@@ -996,14 +996,25 @@ func (x *GetWorkItemResponse) GetWorkItem() *WorkItem {
 }
 
 type ListWorkItemsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	PageSize      uint32                 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	PageToken     string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	ActorProof    *v1.ActorProof         `protobuf:"bytes,4,opt,name=actor_proof,json=actorProof,proto3" json:"actor_proof,omitempty"`
-	Scope         WorkItemListScope      `protobuf:"varint,5,opt,name=scope,proto3,enum=bpmp.human.v1.WorkItemListScope" json:"scope,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	TenantId         string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	PageSize         uint32                 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	PageToken        string                 `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	ActorProof       *v1.ActorProof         `protobuf:"bytes,4,opt,name=actor_proof,json=actorProof,proto3" json:"actor_proof,omitempty"`
+	Scope            WorkItemListScope      `protobuf:"varint,5,opt,name=scope,proto3,enum=bpmp.human.v1.WorkItemListScope" json:"scope,omitempty"`
+	ProductCode      string                 `protobuf:"bytes,6,opt,name=product_code,json=productCode,proto3" json:"product_code,omitempty"`
+	ApplicationCode  string                 `protobuf:"bytes,7,opt,name=application_code,json=applicationCode,proto3" json:"application_code,omitempty"`
+	WorkflowType     string                 `protobuf:"bytes,8,opt,name=workflow_type,json=workflowType,proto3" json:"workflow_type,omitempty"`
+	NodeId           string                 `protobuf:"bytes,9,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	TimeType         string                 `protobuf:"bytes,10,opt,name=time_type,json=timeType,proto3" json:"time_type,omitempty"`
+	FromEpochMs      uint64                 `protobuf:"varint,11,opt,name=from_epoch_ms,json=fromEpochMs,proto3" json:"from_epoch_ms,omitempty"`
+	ToEpochMs        uint64                 `protobuf:"varint,12,opt,name=to_epoch_ms,json=toEpochMs,proto3" json:"to_epoch_ms,omitempty"`
+	Keyword          string                 `protobuf:"bytes,13,opt,name=keyword,proto3" json:"keyword,omitempty"`
+	IncludeCompleted bool                   `protobuf:"varint,14,opt,name=include_completed,json=includeCompleted,proto3" json:"include_completed,omitempty"`
+	SortBy           string                 `protobuf:"bytes,15,opt,name=sort_by,json=sortBy,proto3" json:"sort_by,omitempty"`
+	SortDir          string                 `protobuf:"bytes,16,opt,name=sort_dir,json=sortDir,proto3" json:"sort_dir,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ListWorkItemsRequest) Reset() {
@@ -1071,10 +1082,88 @@ func (x *ListWorkItemsRequest) GetScope() WorkItemListScope {
 	return WorkItemListScope_WORK_ITEM_LIST_SCOPE_UNSPECIFIED
 }
 
+func (x *ListWorkItemsRequest) GetProductCode() string {
+	if x != nil {
+		return x.ProductCode
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetApplicationCode() string {
+	if x != nil {
+		return x.ApplicationCode
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetWorkflowType() string {
+	if x != nil {
+		return x.WorkflowType
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetTimeType() string {
+	if x != nil {
+		return x.TimeType
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetFromEpochMs() uint64 {
+	if x != nil {
+		return x.FromEpochMs
+	}
+	return 0
+}
+
+func (x *ListWorkItemsRequest) GetToEpochMs() uint64 {
+	if x != nil {
+		return x.ToEpochMs
+	}
+	return 0
+}
+
+func (x *ListWorkItemsRequest) GetKeyword() string {
+	if x != nil {
+		return x.Keyword
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetIncludeCompleted() bool {
+	if x != nil {
+		return x.IncludeCompleted
+	}
+	return false
+}
+
+func (x *ListWorkItemsRequest) GetSortBy() string {
+	if x != nil {
+		return x.SortBy
+	}
+	return ""
+}
+
+func (x *ListWorkItemsRequest) GetSortDir() string {
+	if x != nil {
+		return x.SortDir
+	}
+	return ""
+}
+
 type ListWorkItemsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkItems     []*WorkItem            `protobuf:"bytes,1,rep,name=work_items,json=workItems,proto3" json:"work_items,omitempty"`
 	NextPageToken string                 `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	TotalCount    uint64                 `protobuf:"varint,3,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1123,6 +1212,253 @@ func (x *ListWorkItemsResponse) GetNextPageToken() string {
 	return ""
 }
 
+func (x *ListWorkItemsResponse) GetTotalCount() uint64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+type GetWorkItemFacetsRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	TenantId         string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	ActorProof       *v1.ActorProof         `protobuf:"bytes,2,opt,name=actor_proof,json=actorProof,proto3" json:"actor_proof,omitempty"`
+	IncludeCompleted bool                   `protobuf:"varint,3,opt,name=include_completed,json=includeCompleted,proto3" json:"include_completed,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *GetWorkItemFacetsRequest) Reset() {
+	*x = GetWorkItemFacetsRequest{}
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWorkItemFacetsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWorkItemFacetsRequest) ProtoMessage() {}
+
+func (x *GetWorkItemFacetsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWorkItemFacetsRequest.ProtoReflect.Descriptor instead.
+func (*GetWorkItemFacetsRequest) Descriptor() ([]byte, []int) {
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *GetWorkItemFacetsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *GetWorkItemFacetsRequest) GetActorProof() *v1.ActorProof {
+	if x != nil {
+		return x.ActorProof
+	}
+	return nil
+}
+
+func (x *GetWorkItemFacetsRequest) GetIncludeCompleted() bool {
+	if x != nil {
+		return x.IncludeCompleted
+	}
+	return false
+}
+
+type ProductFacetCount struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProductCode   string                 `protobuf:"bytes,1,opt,name=product_code,json=productCode,proto3" json:"product_code,omitempty"`
+	Count         uint64                 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProductFacetCount) Reset() {
+	*x = ProductFacetCount{}
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProductFacetCount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProductFacetCount) ProtoMessage() {}
+
+func (x *ProductFacetCount) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProductFacetCount.ProtoReflect.Descriptor instead.
+func (*ProductFacetCount) Descriptor() ([]byte, []int) {
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ProductFacetCount) GetProductCode() string {
+	if x != nil {
+		return x.ProductCode
+	}
+	return ""
+}
+
+func (x *ProductFacetCount) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+type ApplicationFacetCount struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProductCode     string                 `protobuf:"bytes,1,opt,name=product_code,json=productCode,proto3" json:"product_code,omitempty"`
+	ApplicationCode string                 `protobuf:"bytes,2,opt,name=application_code,json=applicationCode,proto3" json:"application_code,omitempty"`
+	Count           uint64                 `protobuf:"varint,3,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ApplicationFacetCount) Reset() {
+	*x = ApplicationFacetCount{}
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplicationFacetCount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplicationFacetCount) ProtoMessage() {}
+
+func (x *ApplicationFacetCount) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplicationFacetCount.ProtoReflect.Descriptor instead.
+func (*ApplicationFacetCount) Descriptor() ([]byte, []int) {
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ApplicationFacetCount) GetProductCode() string {
+	if x != nil {
+		return x.ProductCode
+	}
+	return ""
+}
+
+func (x *ApplicationFacetCount) GetApplicationCode() string {
+	if x != nil {
+		return x.ApplicationCode
+	}
+	return ""
+}
+
+func (x *ApplicationFacetCount) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+type GetWorkItemFacetsResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	MyCount       uint64                   `protobuf:"varint,1,opt,name=my_count,json=myCount,proto3" json:"my_count,omitempty"`
+	TotalCount    uint64                   `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	ByProduct     []*ProductFacetCount     `protobuf:"bytes,3,rep,name=by_product,json=byProduct,proto3" json:"by_product,omitempty"`
+	ByApplication []*ApplicationFacetCount `protobuf:"bytes,4,rep,name=by_application,json=byApplication,proto3" json:"by_application,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetWorkItemFacetsResponse) Reset() {
+	*x = GetWorkItemFacetsResponse{}
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWorkItemFacetsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWorkItemFacetsResponse) ProtoMessage() {}
+
+func (x *GetWorkItemFacetsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWorkItemFacetsResponse.ProtoReflect.Descriptor instead.
+func (*GetWorkItemFacetsResponse) Descriptor() ([]byte, []int) {
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetWorkItemFacetsResponse) GetMyCount() uint64 {
+	if x != nil {
+		return x.MyCount
+	}
+	return 0
+}
+
+func (x *GetWorkItemFacetsResponse) GetTotalCount() uint64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+func (x *GetWorkItemFacetsResponse) GetByProduct() []*ProductFacetCount {
+	if x != nil {
+		return x.ByProduct
+	}
+	return nil
+}
+
+func (x *GetWorkItemFacetsResponse) GetByApplication() []*ApplicationFacetCount {
+	if x != nil {
+		return x.ByApplication
+	}
+	return nil
+}
+
 type CompleteWorkItemRequest struct {
 	state           protoimpl.MessageState  `protogen:"open.v1"`
 	TenantId        string                  `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -1141,7 +1477,7 @@ type CompleteWorkItemRequest struct {
 
 func (x *CompleteWorkItemRequest) Reset() {
 	*x = CompleteWorkItemRequest{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[13]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1153,7 +1489,7 @@ func (x *CompleteWorkItemRequest) String() string {
 func (*CompleteWorkItemRequest) ProtoMessage() {}
 
 func (x *CompleteWorkItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[13]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1166,7 +1502,7 @@ func (x *CompleteWorkItemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteWorkItemRequest.ProtoReflect.Descriptor instead.
 func (*CompleteWorkItemRequest) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{13}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CompleteWorkItemRequest) GetTenantId() string {
@@ -1257,7 +1593,7 @@ type DelegateWorkItemRequest struct {
 
 func (x *DelegateWorkItemRequest) Reset() {
 	*x = DelegateWorkItemRequest{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[14]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1269,7 +1605,7 @@ func (x *DelegateWorkItemRequest) String() string {
 func (*DelegateWorkItemRequest) ProtoMessage() {}
 
 func (x *DelegateWorkItemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[14]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1282,7 +1618,7 @@ func (x *DelegateWorkItemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DelegateWorkItemRequest.ProtoReflect.Descriptor instead.
 func (*DelegateWorkItemRequest) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{14}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DelegateWorkItemRequest) GetTenantId() string {
@@ -1365,7 +1701,7 @@ type CompleteWorkItemResponse struct {
 
 func (x *CompleteWorkItemResponse) Reset() {
 	*x = CompleteWorkItemResponse{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[15]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1377,7 +1713,7 @@ func (x *CompleteWorkItemResponse) String() string {
 func (*CompleteWorkItemResponse) ProtoMessage() {}
 
 func (x *CompleteWorkItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[15]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1390,7 +1726,7 @@ func (x *CompleteWorkItemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteWorkItemResponse.ProtoReflect.Descriptor instead.
 func (*CompleteWorkItemResponse) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{15}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *CompleteWorkItemResponse) GetCommandId() string {
@@ -1417,7 +1753,7 @@ type DelegateWorkItemResponse struct {
 
 func (x *DelegateWorkItemResponse) Reset() {
 	*x = DelegateWorkItemResponse{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[16]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1429,7 +1765,7 @@ func (x *DelegateWorkItemResponse) String() string {
 func (*DelegateWorkItemResponse) ProtoMessage() {}
 
 func (x *DelegateWorkItemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[16]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1442,7 +1778,7 @@ func (x *DelegateWorkItemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DelegateWorkItemResponse.ProtoReflect.Descriptor instead.
 func (*DelegateWorkItemResponse) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{16}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DelegateWorkItemResponse) GetCommandId() string {
@@ -1476,13 +1812,23 @@ type WorkItem struct {
 	SlaDeadlineEpochMs uint64                 `protobuf:"varint,13,opt,name=sla_deadline_epoch_ms,json=slaDeadlineEpochMs,proto3" json:"sla_deadline_epoch_ms,omitempty"`
 	Version            int64                  `protobuf:"varint,14,opt,name=version,proto3" json:"version,omitempty"`
 	DelegationDepth    uint32                 `protobuf:"varint,15,opt,name=delegation_depth,json=delegationDepth,proto3" json:"delegation_depth,omitempty"`
+	RecordCode         string                 `protobuf:"bytes,16,opt,name=record_code,json=recordCode,proto3" json:"record_code,omitempty"`
+	ProductCode        string                 `protobuf:"bytes,17,opt,name=product_code,json=productCode,proto3" json:"product_code,omitempty"`
+	ApplicationCode    string                 `protobuf:"bytes,18,opt,name=application_code,json=applicationCode,proto3" json:"application_code,omitempty"`
+	CustomerCode       string                 `protobuf:"bytes,19,opt,name=customer_code,json=customerCode,proto3" json:"customer_code,omitempty"`
+	CustomerName       string                 `protobuf:"bytes,20,opt,name=customer_name,json=customerName,proto3" json:"customer_name,omitempty"`
+	BranchCode         string                 `protobuf:"bytes,21,opt,name=branch_code,json=branchCode,proto3" json:"branch_code,omitempty"`
+	BranchName         string                 `protobuf:"bytes,22,opt,name=branch_name,json=branchName,proto3" json:"branch_name,omitempty"`
+	CreatedBy          string                 `protobuf:"bytes,23,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	CreatedAtEpochMs   uint64                 `protobuf:"varint,24,opt,name=created_at_epoch_ms,json=createdAtEpochMs,proto3" json:"created_at_epoch_ms,omitempty"`
+	UpdatedAtEpochMs   uint64                 `protobuf:"varint,25,opt,name=updated_at_epoch_ms,json=updatedAtEpochMs,proto3" json:"updated_at_epoch_ms,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *WorkItem) Reset() {
 	*x = WorkItem{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[17]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1494,7 +1840,7 @@ func (x *WorkItem) String() string {
 func (*WorkItem) ProtoMessage() {}
 
 func (x *WorkItem) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[17]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1507,7 +1853,7 @@ func (x *WorkItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkItem.ProtoReflect.Descriptor instead.
 func (*WorkItem) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{17}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *WorkItem) GetTenantId() string {
@@ -1615,6 +1961,76 @@ func (x *WorkItem) GetDelegationDepth() uint32 {
 	return 0
 }
 
+func (x *WorkItem) GetRecordCode() string {
+	if x != nil {
+		return x.RecordCode
+	}
+	return ""
+}
+
+func (x *WorkItem) GetProductCode() string {
+	if x != nil {
+		return x.ProductCode
+	}
+	return ""
+}
+
+func (x *WorkItem) GetApplicationCode() string {
+	if x != nil {
+		return x.ApplicationCode
+	}
+	return ""
+}
+
+func (x *WorkItem) GetCustomerCode() string {
+	if x != nil {
+		return x.CustomerCode
+	}
+	return ""
+}
+
+func (x *WorkItem) GetCustomerName() string {
+	if x != nil {
+		return x.CustomerName
+	}
+	return ""
+}
+
+func (x *WorkItem) GetBranchCode() string {
+	if x != nil {
+		return x.BranchCode
+	}
+	return ""
+}
+
+func (x *WorkItem) GetBranchName() string {
+	if x != nil {
+		return x.BranchName
+	}
+	return ""
+}
+
+func (x *WorkItem) GetCreatedBy() string {
+	if x != nil {
+		return x.CreatedBy
+	}
+	return ""
+}
+
+func (x *WorkItem) GetCreatedAtEpochMs() uint64 {
+	if x != nil {
+		return x.CreatedAtEpochMs
+	}
+	return 0
+}
+
+func (x *WorkItem) GetUpdatedAtEpochMs() uint64 {
+	if x != nil {
+		return x.UpdatedAtEpochMs
+	}
+	return 0
+}
+
 type GetCaseRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -1626,7 +2042,7 @@ type GetCaseRequest struct {
 
 func (x *GetCaseRequest) Reset() {
 	*x = GetCaseRequest{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[18]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1638,7 +2054,7 @@ func (x *GetCaseRequest) String() string {
 func (*GetCaseRequest) ProtoMessage() {}
 
 func (x *GetCaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[18]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1651,7 +2067,7 @@ func (x *GetCaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCaseRequest.ProtoReflect.Descriptor instead.
 func (*GetCaseRequest) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{18}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetCaseRequest) GetTenantId() string {
@@ -1684,7 +2100,7 @@ type GetCaseResponse struct {
 
 func (x *GetCaseResponse) Reset() {
 	*x = GetCaseResponse{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[19]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1696,7 +2112,7 @@ func (x *GetCaseResponse) String() string {
 func (*GetCaseResponse) ProtoMessage() {}
 
 func (x *GetCaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[19]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1709,7 +2125,7 @@ func (x *GetCaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCaseResponse.ProtoReflect.Descriptor instead.
 func (*GetCaseResponse) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{19}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetCaseResponse) GetCase() *CaseView {
@@ -1731,7 +2147,7 @@ type CasePlanItem struct {
 
 func (x *CasePlanItem) Reset() {
 	*x = CasePlanItem{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[20]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1743,7 +2159,7 @@ func (x *CasePlanItem) String() string {
 func (*CasePlanItem) ProtoMessage() {}
 
 func (x *CasePlanItem) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[20]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1756,7 +2172,7 @@ func (x *CasePlanItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CasePlanItem.ProtoReflect.Descriptor instead.
 func (*CasePlanItem) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{20}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *CasePlanItem) GetPlanItemId() string {
@@ -1801,7 +2217,7 @@ type CaseView struct {
 
 func (x *CaseView) Reset() {
 	*x = CaseView{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[21]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1813,7 +2229,7 @@ func (x *CaseView) String() string {
 func (*CaseView) ProtoMessage() {}
 
 func (x *CaseView) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[21]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1826,7 +2242,7 @@ func (x *CaseView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaseView.ProtoReflect.Descriptor instead.
 func (*CaseView) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{21}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CaseView) GetTenantId() string {
@@ -1885,7 +2301,7 @@ type ListAuditRecordsRequest struct {
 
 func (x *ListAuditRecordsRequest) Reset() {
 	*x = ListAuditRecordsRequest{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[22]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1897,7 +2313,7 @@ func (x *ListAuditRecordsRequest) String() string {
 func (*ListAuditRecordsRequest) ProtoMessage() {}
 
 func (x *ListAuditRecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[22]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1910,7 +2326,7 @@ func (x *ListAuditRecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditRecordsRequest.ProtoReflect.Descriptor instead.
 func (*ListAuditRecordsRequest) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{22}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ListAuditRecordsRequest) GetTenantId() string {
@@ -1965,7 +2381,7 @@ type ListAuditRecordsResponse struct {
 
 func (x *ListAuditRecordsResponse) Reset() {
 	*x = ListAuditRecordsResponse{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[23]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1977,7 +2393,7 @@ func (x *ListAuditRecordsResponse) String() string {
 func (*ListAuditRecordsResponse) ProtoMessage() {}
 
 func (x *ListAuditRecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[23]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1990,7 +2406,7 @@ func (x *ListAuditRecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditRecordsResponse.ProtoReflect.Descriptor instead.
 func (*ListAuditRecordsResponse) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{23}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListAuditRecordsResponse) GetRecords() []*AuditRecord {
@@ -2026,7 +2442,7 @@ type AuditRecord struct {
 
 func (x *AuditRecord) Reset() {
 	*x = AuditRecord{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[24]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2038,7 +2454,7 @@ func (x *AuditRecord) String() string {
 func (*AuditRecord) ProtoMessage() {}
 
 func (x *AuditRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[24]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2051,7 +2467,7 @@ func (x *AuditRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditRecord.ProtoReflect.Descriptor instead.
 func (*AuditRecord) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{24}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *AuditRecord) GetAuditId() string {
@@ -2144,7 +2560,7 @@ type GetWorkItemHistoryRequest struct {
 
 func (x *GetWorkItemHistoryRequest) Reset() {
 	*x = GetWorkItemHistoryRequest{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[25]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2156,7 +2572,7 @@ func (x *GetWorkItemHistoryRequest) String() string {
 func (*GetWorkItemHistoryRequest) ProtoMessage() {}
 
 func (x *GetWorkItemHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[25]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2169,7 +2585,7 @@ func (x *GetWorkItemHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkItemHistoryRequest.ProtoReflect.Descriptor instead.
 func (*GetWorkItemHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{25}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetWorkItemHistoryRequest) GetTenantId() string {
@@ -2218,7 +2634,7 @@ type GetWorkItemHistoryResponse struct {
 
 func (x *GetWorkItemHistoryResponse) Reset() {
 	*x = GetWorkItemHistoryResponse{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[26]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2230,7 +2646,7 @@ func (x *GetWorkItemHistoryResponse) String() string {
 func (*GetWorkItemHistoryResponse) ProtoMessage() {}
 
 func (x *GetWorkItemHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[26]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2243,7 +2659,7 @@ func (x *GetWorkItemHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkItemHistoryResponse.ProtoReflect.Descriptor instead.
 func (*GetWorkItemHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{26}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetWorkItemHistoryResponse) GetEntries() []*WorkItemHistoryEntry {
@@ -2285,7 +2701,7 @@ type WorkItemHistoryEntry struct {
 
 func (x *WorkItemHistoryEntry) Reset() {
 	*x = WorkItemHistoryEntry{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[27]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2297,7 +2713,7 @@ func (x *WorkItemHistoryEntry) String() string {
 func (*WorkItemHistoryEntry) ProtoMessage() {}
 
 func (x *WorkItemHistoryEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[27]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2310,7 +2726,7 @@ func (x *WorkItemHistoryEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkItemHistoryEntry.ProtoReflect.Descriptor instead.
 func (*WorkItemHistoryEntry) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{27}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *WorkItemHistoryEntry) GetSource() string {
@@ -2399,7 +2815,7 @@ type BulkWorkItemMutation struct {
 
 func (x *BulkWorkItemMutation) Reset() {
 	*x = BulkWorkItemMutation{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[28]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2411,7 +2827,7 @@ func (x *BulkWorkItemMutation) String() string {
 func (*BulkWorkItemMutation) ProtoMessage() {}
 
 func (x *BulkWorkItemMutation) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[28]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2424,7 +2840,7 @@ func (x *BulkWorkItemMutation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BulkWorkItemMutation.ProtoReflect.Descriptor instead.
 func (*BulkWorkItemMutation) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{28}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *BulkWorkItemMutation) GetWorkItemId() string {
@@ -2499,7 +2915,7 @@ type BulkMutateWorkItemsRequest struct {
 
 func (x *BulkMutateWorkItemsRequest) Reset() {
 	*x = BulkMutateWorkItemsRequest{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[29]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2511,7 +2927,7 @@ func (x *BulkMutateWorkItemsRequest) String() string {
 func (*BulkMutateWorkItemsRequest) ProtoMessage() {}
 
 func (x *BulkMutateWorkItemsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[29]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2524,7 +2940,7 @@ func (x *BulkMutateWorkItemsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BulkMutateWorkItemsRequest.ProtoReflect.Descriptor instead.
 func (*BulkMutateWorkItemsRequest) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{29}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *BulkMutateWorkItemsRequest) GetTenantId() string {
@@ -2597,7 +3013,7 @@ type BulkWorkItemReceipt struct {
 
 func (x *BulkWorkItemReceipt) Reset() {
 	*x = BulkWorkItemReceipt{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[30]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2609,7 +3025,7 @@ func (x *BulkWorkItemReceipt) String() string {
 func (*BulkWorkItemReceipt) ProtoMessage() {}
 
 func (x *BulkWorkItemReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[30]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2622,7 +3038,7 @@ func (x *BulkWorkItemReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BulkWorkItemReceipt.ProtoReflect.Descriptor instead.
 func (*BulkWorkItemReceipt) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{30}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *BulkWorkItemReceipt) GetWorkItemId() string {
@@ -2679,7 +3095,7 @@ type BulkMutateWorkItemsResponse struct {
 
 func (x *BulkMutateWorkItemsResponse) Reset() {
 	*x = BulkMutateWorkItemsResponse{}
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[31]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2691,7 +3107,7 @@ func (x *BulkMutateWorkItemsResponse) String() string {
 func (*BulkMutateWorkItemsResponse) ProtoMessage() {}
 
 func (x *BulkMutateWorkItemsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_human_v1_human_proto_msgTypes[31]
+	mi := &file_bpmp_human_v1_human_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2704,7 +3120,7 @@ func (x *BulkMutateWorkItemsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BulkMutateWorkItemsResponse.ProtoReflect.Descriptor instead.
 func (*BulkMutateWorkItemsResponse) Descriptor() ([]byte, []int) {
-	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{31}
+	return file_bpmp_human_v1_human_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *BulkMutateWorkItemsResponse) GetOperationId() string {
@@ -2817,7 +3233,7 @@ const file_bpmp_human_v1_human_proto_rawDesc = "" +
 	"\vactor_proof\x18\x03 \x01(\v2!.bpmp.authorization.v1.ActorProofR\n" +
 	"actorProof\"K\n" +
 	"\x13GetWorkItemResponse\x124\n" +
-	"\twork_item\x18\x01 \x01(\v2\x17.bpmp.human.v1.WorkItemR\bworkItem\"\xeb\x01\n" +
+	"\twork_item\x18\x01 \x01(\v2\x17.bpmp.human.v1.WorkItemR\bworkItem\"\xd3\x04\n" +
 	"\x14ListWorkItemsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\rR\bpageSize\x12\x1d\n" +
@@ -2825,11 +3241,44 @@ const file_bpmp_human_v1_human_proto_rawDesc = "" +
 	"page_token\x18\x03 \x01(\tR\tpageToken\x12B\n" +
 	"\vactor_proof\x18\x04 \x01(\v2!.bpmp.authorization.v1.ActorProofR\n" +
 	"actorProof\x126\n" +
-	"\x05scope\x18\x05 \x01(\x0e2 .bpmp.human.v1.WorkItemListScopeR\x05scope\"w\n" +
+	"\x05scope\x18\x05 \x01(\x0e2 .bpmp.human.v1.WorkItemListScopeR\x05scope\x12!\n" +
+	"\fproduct_code\x18\x06 \x01(\tR\vproductCode\x12)\n" +
+	"\x10application_code\x18\a \x01(\tR\x0fapplicationCode\x12#\n" +
+	"\rworkflow_type\x18\b \x01(\tR\fworkflowType\x12\x17\n" +
+	"\anode_id\x18\t \x01(\tR\x06nodeId\x12\x1b\n" +
+	"\ttime_type\x18\n" +
+	" \x01(\tR\btimeType\x12\"\n" +
+	"\rfrom_epoch_ms\x18\v \x01(\x04R\vfromEpochMs\x12\x1e\n" +
+	"\vto_epoch_ms\x18\f \x01(\x04R\ttoEpochMs\x12\x18\n" +
+	"\akeyword\x18\r \x01(\tR\akeyword\x12+\n" +
+	"\x11include_completed\x18\x0e \x01(\bR\x10includeCompleted\x12\x17\n" +
+	"\asort_by\x18\x0f \x01(\tR\x06sortBy\x12\x19\n" +
+	"\bsort_dir\x18\x10 \x01(\tR\asortDir\"\x98\x01\n" +
 	"\x15ListWorkItemsResponse\x126\n" +
 	"\n" +
 	"work_items\x18\x01 \x03(\v2\x17.bpmp.human.v1.WorkItemR\tworkItems\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xb6\x03\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12\x1f\n" +
+	"\vtotal_count\x18\x03 \x01(\x04R\n" +
+	"totalCount\"\xa8\x01\n" +
+	"\x18GetWorkItemFacetsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12B\n" +
+	"\vactor_proof\x18\x02 \x01(\v2!.bpmp.authorization.v1.ActorProofR\n" +
+	"actorProof\x12+\n" +
+	"\x11include_completed\x18\x03 \x01(\bR\x10includeCompleted\"L\n" +
+	"\x11ProductFacetCount\x12!\n" +
+	"\fproduct_code\x18\x01 \x01(\tR\vproductCode\x12\x14\n" +
+	"\x05count\x18\x02 \x01(\x04R\x05count\"{\n" +
+	"\x15ApplicationFacetCount\x12!\n" +
+	"\fproduct_code\x18\x01 \x01(\tR\vproductCode\x12)\n" +
+	"\x10application_code\x18\x02 \x01(\tR\x0fapplicationCode\x12\x14\n" +
+	"\x05count\x18\x03 \x01(\x04R\x05count\"\xe5\x01\n" +
+	"\x19GetWorkItemFacetsResponse\x12\x19\n" +
+	"\bmy_count\x18\x01 \x01(\x04R\amyCount\x12\x1f\n" +
+	"\vtotal_count\x18\x02 \x01(\x04R\n" +
+	"totalCount\x12?\n" +
+	"\n" +
+	"by_product\x18\x03 \x03(\v2 .bpmp.human.v1.ProductFacetCountR\tbyProduct\x12K\n" +
+	"\x0eby_application\x18\x04 \x03(\v2$.bpmp.human.v1.ApplicationFacetCountR\rbyApplication\"\xb6\x03\n" +
 	"\x17CompleteWorkItemRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12 \n" +
 	"\fwork_item_id\x18\x02 \x01(\tR\n" +
@@ -2868,7 +3317,7 @@ const file_bpmp_human_v1_human_proto_rawDesc = "" +
 	"\x18DelegateWorkItemResponse\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12*\n" +
-	"\x11work_item_version\x18\x02 \x01(\x03R\x0fworkItemVersion\"\x81\x04\n" +
+	"\x11work_item_version\x18\x02 \x01(\x03R\x0fworkItemVersion\"\xf9\x06\n" +
 	"\bWorkItem\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12 \n" +
 	"\fwork_item_id\x18\x02 \x01(\tR\n" +
@@ -2888,7 +3337,21 @@ const file_bpmp_human_v1_human_proto_rawDesc = "" +
 	"\bdecision\x18\f \x01(\tR\bdecision\x121\n" +
 	"\x15sla_deadline_epoch_ms\x18\r \x01(\x04R\x12slaDeadlineEpochMs\x12\x18\n" +
 	"\aversion\x18\x0e \x01(\x03R\aversion\x12)\n" +
-	"\x10delegation_depth\x18\x0f \x01(\rR\x0fdelegationDepth\"\x8a\x01\n" +
+	"\x10delegation_depth\x18\x0f \x01(\rR\x0fdelegationDepth\x12\x1f\n" +
+	"\vrecord_code\x18\x10 \x01(\tR\n" +
+	"recordCode\x12!\n" +
+	"\fproduct_code\x18\x11 \x01(\tR\vproductCode\x12)\n" +
+	"\x10application_code\x18\x12 \x01(\tR\x0fapplicationCode\x12#\n" +
+	"\rcustomer_code\x18\x13 \x01(\tR\fcustomerCode\x12#\n" +
+	"\rcustomer_name\x18\x14 \x01(\tR\fcustomerName\x12\x1f\n" +
+	"\vbranch_code\x18\x15 \x01(\tR\n" +
+	"branchCode\x12\x1f\n" +
+	"\vbranch_name\x18\x16 \x01(\tR\n" +
+	"branchName\x12\x1d\n" +
+	"\n" +
+	"created_by\x18\x17 \x01(\tR\tcreatedBy\x12-\n" +
+	"\x13created_at_epoch_ms\x18\x18 \x01(\x04R\x10createdAtEpochMs\x12-\n" +
+	"\x13updated_at_epoch_ms\x18\x19 \x01(\x04R\x10updatedAtEpochMs\"\x8a\x01\n" +
 	"\x0eGetCaseRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\acase_id\x18\x02 \x01(\tR\x06caseId\x12B\n" +
@@ -3015,10 +3478,11 @@ const file_bpmp_human_v1_human_proto_rawDesc = "" +
 	"\x1bWORK_ITEM_BULK_ACTION_CLAIM\x10\x01\x12!\n" +
 	"\x1dWORK_ITEM_BULK_ACTION_UNCLAIM\x10\x02\x12\"\n" +
 	"\x1eWORK_ITEM_BULK_ACTION_COMPLETE\x10\x03\x12\"\n" +
-	"\x1eWORK_ITEM_BULK_ACTION_DELEGATE\x10\x042\xf8\b\n" +
+	"\x1eWORK_ITEM_BULK_ACTION_DELEGATE\x10\x042\xe0\t\n" +
 	"\x13HumanRuntimeService\x12T\n" +
 	"\vGetWorkItem\x12!.bpmp.human.v1.GetWorkItemRequest\x1a\".bpmp.human.v1.GetWorkItemResponse\x12Z\n" +
-	"\rListWorkItems\x12#.bpmp.human.v1.ListWorkItemsRequest\x1a$.bpmp.human.v1.ListWorkItemsResponse\x12c\n" +
+	"\rListWorkItems\x12#.bpmp.human.v1.ListWorkItemsRequest\x1a$.bpmp.human.v1.ListWorkItemsResponse\x12f\n" +
+	"\x11GetWorkItemFacets\x12'.bpmp.human.v1.GetWorkItemFacetsRequest\x1a(.bpmp.human.v1.GetWorkItemFacetsResponse\x12c\n" +
 	"\x10CompleteWorkItem\x12&.bpmp.human.v1.CompleteWorkItemRequest\x1a'.bpmp.human.v1.CompleteWorkItemResponse\x12c\n" +
 	"\x10DelegateWorkItem\x12&.bpmp.human.v1.DelegateWorkItemRequest\x1a'.bpmp.human.v1.DelegateWorkItemResponse\x12H\n" +
 	"\aGetCase\x12\x1d.bpmp.human.v1.GetCaseRequest\x1a\x1e.bpmp.human.v1.GetCaseResponse\x12c\n" +
@@ -3044,7 +3508,7 @@ func file_bpmp_human_v1_human_proto_rawDescGZIP() []byte {
 }
 
 var file_bpmp_human_v1_human_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_bpmp_human_v1_human_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
+var file_bpmp_human_v1_human_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_bpmp_human_v1_human_proto_goTypes = []any{
 	(WorkItemListScope)(0),                 // 0: bpmp.human.v1.WorkItemListScope
 	(WorkItemBulkMode)(0),                  // 1: bpmp.human.v1.WorkItemBulkMode
@@ -3062,83 +3526,92 @@ var file_bpmp_human_v1_human_proto_goTypes = []any{
 	(*GetWorkItemResponse)(nil),            // 13: bpmp.human.v1.GetWorkItemResponse
 	(*ListWorkItemsRequest)(nil),           // 14: bpmp.human.v1.ListWorkItemsRequest
 	(*ListWorkItemsResponse)(nil),          // 15: bpmp.human.v1.ListWorkItemsResponse
-	(*CompleteWorkItemRequest)(nil),        // 16: bpmp.human.v1.CompleteWorkItemRequest
-	(*DelegateWorkItemRequest)(nil),        // 17: bpmp.human.v1.DelegateWorkItemRequest
-	(*CompleteWorkItemResponse)(nil),       // 18: bpmp.human.v1.CompleteWorkItemResponse
-	(*DelegateWorkItemResponse)(nil),       // 19: bpmp.human.v1.DelegateWorkItemResponse
-	(*WorkItem)(nil),                       // 20: bpmp.human.v1.WorkItem
-	(*GetCaseRequest)(nil),                 // 21: bpmp.human.v1.GetCaseRequest
-	(*GetCaseResponse)(nil),                // 22: bpmp.human.v1.GetCaseResponse
-	(*CasePlanItem)(nil),                   // 23: bpmp.human.v1.CasePlanItem
-	(*CaseView)(nil),                       // 24: bpmp.human.v1.CaseView
-	(*ListAuditRecordsRequest)(nil),        // 25: bpmp.human.v1.ListAuditRecordsRequest
-	(*ListAuditRecordsResponse)(nil),       // 26: bpmp.human.v1.ListAuditRecordsResponse
-	(*AuditRecord)(nil),                    // 27: bpmp.human.v1.AuditRecord
-	(*GetWorkItemHistoryRequest)(nil),      // 28: bpmp.human.v1.GetWorkItemHistoryRequest
-	(*GetWorkItemHistoryResponse)(nil),     // 29: bpmp.human.v1.GetWorkItemHistoryResponse
-	(*WorkItemHistoryEntry)(nil),           // 30: bpmp.human.v1.WorkItemHistoryEntry
-	(*BulkWorkItemMutation)(nil),           // 31: bpmp.human.v1.BulkWorkItemMutation
-	(*BulkMutateWorkItemsRequest)(nil),     // 32: bpmp.human.v1.BulkMutateWorkItemsRequest
-	(*BulkWorkItemReceipt)(nil),            // 33: bpmp.human.v1.BulkWorkItemReceipt
-	(*BulkMutateWorkItemsResponse)(nil),    // 34: bpmp.human.v1.BulkMutateWorkItemsResponse
-	(*v1.ActorProof)(nil),                  // 35: bpmp.authorization.v1.ActorProof
-	(*v11.WorkflowVariable)(nil),           // 36: bpmp.engine.v1.WorkflowVariable
+	(*GetWorkItemFacetsRequest)(nil),       // 16: bpmp.human.v1.GetWorkItemFacetsRequest
+	(*ProductFacetCount)(nil),              // 17: bpmp.human.v1.ProductFacetCount
+	(*ApplicationFacetCount)(nil),          // 18: bpmp.human.v1.ApplicationFacetCount
+	(*GetWorkItemFacetsResponse)(nil),      // 19: bpmp.human.v1.GetWorkItemFacetsResponse
+	(*CompleteWorkItemRequest)(nil),        // 20: bpmp.human.v1.CompleteWorkItemRequest
+	(*DelegateWorkItemRequest)(nil),        // 21: bpmp.human.v1.DelegateWorkItemRequest
+	(*CompleteWorkItemResponse)(nil),       // 22: bpmp.human.v1.CompleteWorkItemResponse
+	(*DelegateWorkItemResponse)(nil),       // 23: bpmp.human.v1.DelegateWorkItemResponse
+	(*WorkItem)(nil),                       // 24: bpmp.human.v1.WorkItem
+	(*GetCaseRequest)(nil),                 // 25: bpmp.human.v1.GetCaseRequest
+	(*GetCaseResponse)(nil),                // 26: bpmp.human.v1.GetCaseResponse
+	(*CasePlanItem)(nil),                   // 27: bpmp.human.v1.CasePlanItem
+	(*CaseView)(nil),                       // 28: bpmp.human.v1.CaseView
+	(*ListAuditRecordsRequest)(nil),        // 29: bpmp.human.v1.ListAuditRecordsRequest
+	(*ListAuditRecordsResponse)(nil),       // 30: bpmp.human.v1.ListAuditRecordsResponse
+	(*AuditRecord)(nil),                    // 31: bpmp.human.v1.AuditRecord
+	(*GetWorkItemHistoryRequest)(nil),      // 32: bpmp.human.v1.GetWorkItemHistoryRequest
+	(*GetWorkItemHistoryResponse)(nil),     // 33: bpmp.human.v1.GetWorkItemHistoryResponse
+	(*WorkItemHistoryEntry)(nil),           // 34: bpmp.human.v1.WorkItemHistoryEntry
+	(*BulkWorkItemMutation)(nil),           // 35: bpmp.human.v1.BulkWorkItemMutation
+	(*BulkMutateWorkItemsRequest)(nil),     // 36: bpmp.human.v1.BulkMutateWorkItemsRequest
+	(*BulkWorkItemReceipt)(nil),            // 37: bpmp.human.v1.BulkWorkItemReceipt
+	(*BulkMutateWorkItemsResponse)(nil),    // 38: bpmp.human.v1.BulkMutateWorkItemsResponse
+	(*v1.ActorProof)(nil),                  // 39: bpmp.authorization.v1.ActorProof
+	(*v11.WorkflowVariable)(nil),           // 40: bpmp.engine.v1.WorkflowVariable
 }
 var file_bpmp_human_v1_human_proto_depIdxs = []int32{
-	35, // 0: bpmp.human.v1.ListAssignmentGroupsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	39, // 0: bpmp.human.v1.ListAssignmentGroupsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
 	5,  // 1: bpmp.human.v1.ListAssignmentGroupsResponse.groups:type_name -> bpmp.human.v1.AssignmentGroup
-	35, // 2: bpmp.human.v1.ListAssignmentPoliciesRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	39, // 2: bpmp.human.v1.ListAssignmentPoliciesRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
 	7,  // 3: bpmp.human.v1.ListAssignmentPoliciesResponse.policies:type_name -> bpmp.human.v1.AssignmentPolicy
-	35, // 4: bpmp.human.v1.UpsertAssignmentPolicyRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	39, // 4: bpmp.human.v1.UpsertAssignmentPolicyRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
 	7,  // 5: bpmp.human.v1.UpsertAssignmentPolicyResponse.policy:type_name -> bpmp.human.v1.AssignmentPolicy
-	35, // 6: bpmp.human.v1.GetWorkItemRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	20, // 7: bpmp.human.v1.GetWorkItemResponse.work_item:type_name -> bpmp.human.v1.WorkItem
-	35, // 8: bpmp.human.v1.ListWorkItemsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	39, // 6: bpmp.human.v1.GetWorkItemRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	24, // 7: bpmp.human.v1.GetWorkItemResponse.work_item:type_name -> bpmp.human.v1.WorkItem
+	39, // 8: bpmp.human.v1.ListWorkItemsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
 	0,  // 9: bpmp.human.v1.ListWorkItemsRequest.scope:type_name -> bpmp.human.v1.WorkItemListScope
-	20, // 10: bpmp.human.v1.ListWorkItemsResponse.work_items:type_name -> bpmp.human.v1.WorkItem
-	35, // 11: bpmp.human.v1.CompleteWorkItemRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	36, // 12: bpmp.human.v1.CompleteWorkItemRequest.outputs:type_name -> bpmp.engine.v1.WorkflowVariable
-	35, // 13: bpmp.human.v1.DelegateWorkItemRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	35, // 14: bpmp.human.v1.GetCaseRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	24, // 15: bpmp.human.v1.GetCaseResponse.case:type_name -> bpmp.human.v1.CaseView
-	23, // 16: bpmp.human.v1.CaseView.plan_items:type_name -> bpmp.human.v1.CasePlanItem
-	35, // 17: bpmp.human.v1.ListAuditRecordsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	27, // 18: bpmp.human.v1.ListAuditRecordsResponse.records:type_name -> bpmp.human.v1.AuditRecord
-	35, // 19: bpmp.human.v1.GetWorkItemHistoryRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	30, // 20: bpmp.human.v1.GetWorkItemHistoryResponse.entries:type_name -> bpmp.human.v1.WorkItemHistoryEntry
-	36, // 21: bpmp.human.v1.BulkWorkItemMutation.outputs:type_name -> bpmp.engine.v1.WorkflowVariable
-	1,  // 22: bpmp.human.v1.BulkMutateWorkItemsRequest.mode:type_name -> bpmp.human.v1.WorkItemBulkMode
-	2,  // 23: bpmp.human.v1.BulkMutateWorkItemsRequest.action:type_name -> bpmp.human.v1.WorkItemBulkAction
-	31, // 24: bpmp.human.v1.BulkMutateWorkItemsRequest.items:type_name -> bpmp.human.v1.BulkWorkItemMutation
-	35, // 25: bpmp.human.v1.BulkMutateWorkItemsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	33, // 26: bpmp.human.v1.BulkMutateWorkItemsResponse.receipts:type_name -> bpmp.human.v1.BulkWorkItemReceipt
-	12, // 27: bpmp.human.v1.HumanRuntimeService.GetWorkItem:input_type -> bpmp.human.v1.GetWorkItemRequest
-	14, // 28: bpmp.human.v1.HumanRuntimeService.ListWorkItems:input_type -> bpmp.human.v1.ListWorkItemsRequest
-	16, // 29: bpmp.human.v1.HumanRuntimeService.CompleteWorkItem:input_type -> bpmp.human.v1.CompleteWorkItemRequest
-	17, // 30: bpmp.human.v1.HumanRuntimeService.DelegateWorkItem:input_type -> bpmp.human.v1.DelegateWorkItemRequest
-	21, // 31: bpmp.human.v1.HumanRuntimeService.GetCase:input_type -> bpmp.human.v1.GetCaseRequest
-	25, // 32: bpmp.human.v1.HumanRuntimeService.ListAuditRecords:input_type -> bpmp.human.v1.ListAuditRecordsRequest
-	28, // 33: bpmp.human.v1.HumanRuntimeService.GetWorkItemHistory:input_type -> bpmp.human.v1.GetWorkItemHistoryRequest
-	32, // 34: bpmp.human.v1.HumanRuntimeService.BulkMutateWorkItems:input_type -> bpmp.human.v1.BulkMutateWorkItemsRequest
-	4,  // 35: bpmp.human.v1.HumanRuntimeService.ListAssignmentGroups:input_type -> bpmp.human.v1.ListAssignmentGroupsRequest
-	8,  // 36: bpmp.human.v1.HumanRuntimeService.ListAssignmentPolicies:input_type -> bpmp.human.v1.ListAssignmentPoliciesRequest
-	10, // 37: bpmp.human.v1.HumanRuntimeService.UpsertAssignmentPolicy:input_type -> bpmp.human.v1.UpsertAssignmentPolicyRequest
-	13, // 38: bpmp.human.v1.HumanRuntimeService.GetWorkItem:output_type -> bpmp.human.v1.GetWorkItemResponse
-	15, // 39: bpmp.human.v1.HumanRuntimeService.ListWorkItems:output_type -> bpmp.human.v1.ListWorkItemsResponse
-	18, // 40: bpmp.human.v1.HumanRuntimeService.CompleteWorkItem:output_type -> bpmp.human.v1.CompleteWorkItemResponse
-	19, // 41: bpmp.human.v1.HumanRuntimeService.DelegateWorkItem:output_type -> bpmp.human.v1.DelegateWorkItemResponse
-	22, // 42: bpmp.human.v1.HumanRuntimeService.GetCase:output_type -> bpmp.human.v1.GetCaseResponse
-	26, // 43: bpmp.human.v1.HumanRuntimeService.ListAuditRecords:output_type -> bpmp.human.v1.ListAuditRecordsResponse
-	29, // 44: bpmp.human.v1.HumanRuntimeService.GetWorkItemHistory:output_type -> bpmp.human.v1.GetWorkItemHistoryResponse
-	34, // 45: bpmp.human.v1.HumanRuntimeService.BulkMutateWorkItems:output_type -> bpmp.human.v1.BulkMutateWorkItemsResponse
-	6,  // 46: bpmp.human.v1.HumanRuntimeService.ListAssignmentGroups:output_type -> bpmp.human.v1.ListAssignmentGroupsResponse
-	9,  // 47: bpmp.human.v1.HumanRuntimeService.ListAssignmentPolicies:output_type -> bpmp.human.v1.ListAssignmentPoliciesResponse
-	11, // 48: bpmp.human.v1.HumanRuntimeService.UpsertAssignmentPolicy:output_type -> bpmp.human.v1.UpsertAssignmentPolicyResponse
-	38, // [38:49] is the sub-list for method output_type
-	27, // [27:38] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	24, // 10: bpmp.human.v1.ListWorkItemsResponse.work_items:type_name -> bpmp.human.v1.WorkItem
+	39, // 11: bpmp.human.v1.GetWorkItemFacetsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	17, // 12: bpmp.human.v1.GetWorkItemFacetsResponse.by_product:type_name -> bpmp.human.v1.ProductFacetCount
+	18, // 13: bpmp.human.v1.GetWorkItemFacetsResponse.by_application:type_name -> bpmp.human.v1.ApplicationFacetCount
+	39, // 14: bpmp.human.v1.CompleteWorkItemRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	40, // 15: bpmp.human.v1.CompleteWorkItemRequest.outputs:type_name -> bpmp.engine.v1.WorkflowVariable
+	39, // 16: bpmp.human.v1.DelegateWorkItemRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	39, // 17: bpmp.human.v1.GetCaseRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	28, // 18: bpmp.human.v1.GetCaseResponse.case:type_name -> bpmp.human.v1.CaseView
+	27, // 19: bpmp.human.v1.CaseView.plan_items:type_name -> bpmp.human.v1.CasePlanItem
+	39, // 20: bpmp.human.v1.ListAuditRecordsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	31, // 21: bpmp.human.v1.ListAuditRecordsResponse.records:type_name -> bpmp.human.v1.AuditRecord
+	39, // 22: bpmp.human.v1.GetWorkItemHistoryRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	34, // 23: bpmp.human.v1.GetWorkItemHistoryResponse.entries:type_name -> bpmp.human.v1.WorkItemHistoryEntry
+	40, // 24: bpmp.human.v1.BulkWorkItemMutation.outputs:type_name -> bpmp.engine.v1.WorkflowVariable
+	1,  // 25: bpmp.human.v1.BulkMutateWorkItemsRequest.mode:type_name -> bpmp.human.v1.WorkItemBulkMode
+	2,  // 26: bpmp.human.v1.BulkMutateWorkItemsRequest.action:type_name -> bpmp.human.v1.WorkItemBulkAction
+	35, // 27: bpmp.human.v1.BulkMutateWorkItemsRequest.items:type_name -> bpmp.human.v1.BulkWorkItemMutation
+	39, // 28: bpmp.human.v1.BulkMutateWorkItemsRequest.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	37, // 29: bpmp.human.v1.BulkMutateWorkItemsResponse.receipts:type_name -> bpmp.human.v1.BulkWorkItemReceipt
+	12, // 30: bpmp.human.v1.HumanRuntimeService.GetWorkItem:input_type -> bpmp.human.v1.GetWorkItemRequest
+	14, // 31: bpmp.human.v1.HumanRuntimeService.ListWorkItems:input_type -> bpmp.human.v1.ListWorkItemsRequest
+	16, // 32: bpmp.human.v1.HumanRuntimeService.GetWorkItemFacets:input_type -> bpmp.human.v1.GetWorkItemFacetsRequest
+	20, // 33: bpmp.human.v1.HumanRuntimeService.CompleteWorkItem:input_type -> bpmp.human.v1.CompleteWorkItemRequest
+	21, // 34: bpmp.human.v1.HumanRuntimeService.DelegateWorkItem:input_type -> bpmp.human.v1.DelegateWorkItemRequest
+	25, // 35: bpmp.human.v1.HumanRuntimeService.GetCase:input_type -> bpmp.human.v1.GetCaseRequest
+	29, // 36: bpmp.human.v1.HumanRuntimeService.ListAuditRecords:input_type -> bpmp.human.v1.ListAuditRecordsRequest
+	32, // 37: bpmp.human.v1.HumanRuntimeService.GetWorkItemHistory:input_type -> bpmp.human.v1.GetWorkItemHistoryRequest
+	36, // 38: bpmp.human.v1.HumanRuntimeService.BulkMutateWorkItems:input_type -> bpmp.human.v1.BulkMutateWorkItemsRequest
+	4,  // 39: bpmp.human.v1.HumanRuntimeService.ListAssignmentGroups:input_type -> bpmp.human.v1.ListAssignmentGroupsRequest
+	8,  // 40: bpmp.human.v1.HumanRuntimeService.ListAssignmentPolicies:input_type -> bpmp.human.v1.ListAssignmentPoliciesRequest
+	10, // 41: bpmp.human.v1.HumanRuntimeService.UpsertAssignmentPolicy:input_type -> bpmp.human.v1.UpsertAssignmentPolicyRequest
+	13, // 42: bpmp.human.v1.HumanRuntimeService.GetWorkItem:output_type -> bpmp.human.v1.GetWorkItemResponse
+	15, // 43: bpmp.human.v1.HumanRuntimeService.ListWorkItems:output_type -> bpmp.human.v1.ListWorkItemsResponse
+	19, // 44: bpmp.human.v1.HumanRuntimeService.GetWorkItemFacets:output_type -> bpmp.human.v1.GetWorkItemFacetsResponse
+	22, // 45: bpmp.human.v1.HumanRuntimeService.CompleteWorkItem:output_type -> bpmp.human.v1.CompleteWorkItemResponse
+	23, // 46: bpmp.human.v1.HumanRuntimeService.DelegateWorkItem:output_type -> bpmp.human.v1.DelegateWorkItemResponse
+	26, // 47: bpmp.human.v1.HumanRuntimeService.GetCase:output_type -> bpmp.human.v1.GetCaseResponse
+	30, // 48: bpmp.human.v1.HumanRuntimeService.ListAuditRecords:output_type -> bpmp.human.v1.ListAuditRecordsResponse
+	33, // 49: bpmp.human.v1.HumanRuntimeService.GetWorkItemHistory:output_type -> bpmp.human.v1.GetWorkItemHistoryResponse
+	38, // 50: bpmp.human.v1.HumanRuntimeService.BulkMutateWorkItems:output_type -> bpmp.human.v1.BulkMutateWorkItemsResponse
+	6,  // 51: bpmp.human.v1.HumanRuntimeService.ListAssignmentGroups:output_type -> bpmp.human.v1.ListAssignmentGroupsResponse
+	9,  // 52: bpmp.human.v1.HumanRuntimeService.ListAssignmentPolicies:output_type -> bpmp.human.v1.ListAssignmentPoliciesResponse
+	11, // 53: bpmp.human.v1.HumanRuntimeService.UpsertAssignmentPolicy:output_type -> bpmp.human.v1.UpsertAssignmentPolicyResponse
+	42, // [42:54] is the sub-list for method output_type
+	30, // [30:42] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_bpmp_human_v1_human_proto_init() }
@@ -3152,7 +3625,7 @@ func file_bpmp_human_v1_human_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bpmp_human_v1_human_proto_rawDesc), len(file_bpmp_human_v1_human_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   32,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

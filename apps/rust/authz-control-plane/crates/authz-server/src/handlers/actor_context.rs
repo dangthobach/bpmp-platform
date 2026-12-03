@@ -80,7 +80,24 @@ pub async fn issue(
     };
 
     let row = sqlx::query(
-        r#"SELECT u.query_revoked, u.query_revoke_epoch,
+        r#"WITH RECURSIVE role_tree AS (
+               SELECT r.id, r.code, r.parent_role_id, 0 AS depth
+               FROM user_role ur
+               JOIN role r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
+                   AND NOT r.is_deleted
+               WHERE ur.user_id = $1 AND ur.tenant_id = $2
+                   AND NOT ur.is_deleted
+                   AND ur.resource_scope_id IS NULL
+                   AND (ur.expires_at IS NULL OR ur.expires_at > now())
+               UNION ALL
+               SELECT parent.id, parent.code, parent.parent_role_id, rt.depth + 1
+               FROM role_tree rt
+               JOIN role parent ON parent.id = rt.parent_role_id
+                   AND parent.tenant_id = $2
+                   AND NOT parent.is_deleted
+               WHERE rt.depth < 16
+           )
+           SELECT u.query_revoked, u.query_revoke_epoch,
                   COALESCE(role_codes.codes, ARRAY[]::text[]) AS roles,
                   COALESCE(capability_codes.codes, ARRAY[]::text[]) AS capabilities
            FROM user_account u
@@ -88,14 +105,9 @@ pub async fn issue(
            LEFT JOIN LATERAL (
                SELECT array_agg(selected.code ORDER BY selected.code) AS codes
                FROM (
-                   SELECT DISTINCT r.code
-                   FROM user_role ur
-                   JOIN role r ON r.id=ur.role_id AND r.tenant_id=u.tenant_id
-                       AND NOT r.is_deleted
-                   WHERE ur.user_id=u.id AND ur.tenant_id=u.tenant_id
-                       AND ur.resource_scope_id IS NULL
-                       AND (ur.expires_at IS NULL OR ur.expires_at > now())
-                   ORDER BY r.code
+                   SELECT DISTINCT rt.code
+                   FROM role_tree rt
+                   ORDER BY rt.code
                    LIMIT $3
                ) selected
            ) role_codes ON TRUE
@@ -103,15 +115,10 @@ pub async fn issue(
                SELECT array_agg(selected.code ORDER BY selected.code) AS codes
                FROM (
                    SELECT DISTINCT p.code
-                   FROM user_role ur
-                   JOIN role r ON r.id=ur.role_id AND r.tenant_id=u.tenant_id
-                       AND NOT r.is_deleted
-                   JOIN role_permission rp ON rp.role_id=r.id
+                   FROM role_tree rt
+                   JOIN role_permission rp ON rp.role_id=rt.id AND NOT rp.is_deleted
                    JOIN permission p ON p.id=rp.permission_id
                        AND p.tenant_id=u.tenant_id AND NOT p.is_deleted
-                   WHERE ur.user_id=u.id AND ur.tenant_id=u.tenant_id
-                       AND ur.resource_scope_id IS NULL
-                       AND (ur.expires_at IS NULL OR ur.expires_at > now())
                    ORDER BY p.code
                    LIMIT $4
                ) selected

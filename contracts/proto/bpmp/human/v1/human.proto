@@ -22,6 +22,7 @@ message WorkItemChangedEvent {
 service HumanRuntimeService {
   rpc GetWorkItem(GetWorkItemRequest) returns (GetWorkItemResponse);
   rpc ListWorkItems(ListWorkItemsRequest) returns (ListWorkItemsResponse);
+  rpc GetWorkItemFacets(GetWorkItemFacetsRequest) returns (GetWorkItemFacetsResponse);
   rpc CompleteWorkItem(CompleteWorkItemRequest) returns (CompleteWorkItemResponse);
   rpc DelegateWorkItem(DelegateWorkItemRequest) returns (DelegateWorkItemResponse);
   rpc GetCase(GetCaseRequest) returns (GetCaseResponse);
@@ -121,11 +122,47 @@ message ListWorkItemsRequest {
   string page_token = 3;
   bpmp.authorization.v1.ActorProof actor_proof = 4;
   WorkItemListScope scope = 5;
+  string product_code = 6;
+  string application_code = 7;
+  string workflow_type = 8;
+  string node_id = 9;
+  string time_type = 10;
+  uint64 from_epoch_ms = 11;
+  uint64 to_epoch_ms = 12;
+  string keyword = 13;
+  bool include_completed = 14;
+  string sort_by = 15;
+  string sort_dir = 16;
 }
 
 message ListWorkItemsResponse {
   repeated WorkItem work_items = 1;
   string next_page_token = 2;
+  uint64 total_count = 3;
+}
+
+message GetWorkItemFacetsRequest {
+  string tenant_id = 1;
+  bpmp.authorization.v1.ActorProof actor_proof = 2;
+  bool include_completed = 3;
+}
+
+message ProductFacetCount {
+  string product_code = 1;
+  uint64 count = 2;
+}
+
+message ApplicationFacetCount {
+  string product_code = 1;
+  string application_code = 2;
+  uint64 count = 3;
+}
+
+message GetWorkItemFacetsResponse {
+  uint64 my_count = 1;
+  uint64 total_count = 2;
+  repeated ProductFacetCount by_product = 3;
+  repeated ApplicationFacetCount by_application = 4;
 }
 
 message CompleteWorkItemRequest {
@@ -180,6 +217,16 @@ message WorkItem {
   uint64 sla_deadline_epoch_ms = 13;
   int64 version = 14;
   uint32 delegation_depth = 15;
+  string record_code = 16;
+  string product_code = 17;
+  string application_code = 18;
+  string customer_code = 19;
+  string customer_name = 20;
+  string branch_code = 21;
+  string branch_name = 22;
+  string created_by = 23;
+  uint64 created_at_epoch_ms = 24;
+  uint64 updated_at_epoch_ms = 25;
 }
 
 message GetCaseRequest {

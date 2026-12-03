@@ -102,7 +102,39 @@ func (s *Server) ListWorkItems(ctx context.Context, r *humanv1.ListWorkItemsRequ
 	for group := range identity.Groups {
 		groups = append(groups, group)
 	}
-	items, next, err := s.query.ListWorkItems(ctx, r.GetTenantId(), identity.ActorID, groups, listScope, pageSize, cursor)
+	filter := application.WorkItemFilter{
+		ProductCode:      strings.TrimSpace(r.GetProductCode()),
+		ApplicationCode:  strings.TrimSpace(r.GetApplicationCode()),
+		WorkflowType:     strings.TrimSpace(r.GetWorkflowType()),
+		NodeID:           strings.TrimSpace(r.GetNodeId()),
+		TimeType:         strings.TrimSpace(r.GetTimeType()),
+		Keyword:          strings.TrimSpace(r.GetKeyword()),
+		IncludeCompleted: r.GetIncludeCompleted(),
+		SortBy:           strings.TrimSpace(r.GetSortBy()),
+		SortDir:          strings.TrimSpace(r.GetSortDir()),
+	}
+	if r.GetFromEpochMs() > 0 {
+		t := time.UnixMilli(int64(r.GetFromEpochMs())).UTC()
+		filter.FromTime = &t
+	}
+	if r.GetToEpochMs() > 0 {
+		t := time.UnixMilli(int64(r.GetToEpochMs())).UTC()
+		filter.ToTime = &t
+	}
+
+	var (
+		items      []domain.WorkItem
+		next       *application.PageCursor
+		totalCount uint64
+	)
+	if filteredQuery, ok := s.query.(application.FilteredWorkItemQueryPort); ok {
+		items, next, totalCount, err = filteredQuery.ListWorkItemsFiltered(
+			ctx, r.GetTenantId(), identity.ActorID, groups, listScope, filter, pageSize, cursor,
+		)
+	} else {
+		items, next, err = s.query.ListWorkItems(ctx, r.GetTenantId(), identity.ActorID, groups, listScope, pageSize, cursor)
+		totalCount = uint64(len(items))
+	}
 	if err != nil {
 		slog.Error("query work items failed", "tenant_id", r.GetTenantId(), "scope", listScope, "error", err)
 		return nil, status.Error(codes.Internal, "query work items")
@@ -114,7 +146,81 @@ func (s *Server) ListWorkItems(ctx context.Context, r *humanv1.ListWorkItemsRequ
 	for _, item := range items {
 		out = append(out, toProtoWorkItem(item))
 	}
-	return &humanv1.ListWorkItemsResponse{WorkItems: out, NextPageToken: encodeCursor(next)}, nil
+	return &humanv1.ListWorkItemsResponse{WorkItems: out, NextPageToken: encodeCursor(next), TotalCount: totalCount}, nil
+}
+
+func (s *Server) GetWorkItemFacets(ctx context.Context, r *humanv1.GetWorkItemFacetsRequest) (*humanv1.GetWorkItemFacetsResponse, error) {
+	_, identity, err := s.verify(ctx, r.GetTenantId(), "", r.GetActorProof(), s.now())
+	if err != nil {
+		return nil, err
+	}
+	policy, err := s.policy.Policy(r.GetTenantId())
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "runtime policy unavailable")
+	}
+	if uint32(len(identity.Groups)) > policy.MaxAssignmentCandidates {
+		return nil, status.Error(codes.ResourceExhausted, "assignment candidate limit exceeded")
+	}
+	groups := make([]string, 0, len(identity.Groups))
+	for group := range identity.Groups {
+		groups = append(groups, group)
+	}
+	if filteredQuery, ok := s.query.(application.FilteredWorkItemQueryPort); ok {
+		facets, facetErr := filteredQuery.GetWorkItemFacets(ctx, r.GetTenantId(), identity.ActorID, groups, r.GetIncludeCompleted())
+		if facetErr != nil {
+			slog.Error("query work item facets failed", "tenant_id", r.GetTenantId(), "error", facetErr)
+			return nil, status.Error(codes.Internal, "query work item facets")
+		}
+		byProduct := make([]*humanv1.ProductFacetCount, 0, len(facets.ByProduct))
+		for _, p := range facets.ByProduct {
+			byProduct = append(byProduct, &humanv1.ProductFacetCount{ProductCode: p.ProductCode, Count: p.Count})
+		}
+		byApp := make([]*humanv1.ApplicationFacetCount, 0, len(facets.ByApplication))
+		for _, a := range facets.ByApplication {
+			byApp = append(byApp, &humanv1.ApplicationFacetCount{ProductCode: a.ProductCode, ApplicationCode: a.ApplicationCode, Count: a.Count})
+		}
+		return &humanv1.GetWorkItemFacetsResponse{
+			MyCount:       facets.MyCount,
+			TotalCount:    facets.TotalCount,
+			ByProduct:     byProduct,
+			ByApplication: byApp,
+		}, nil
+	}
+	// Fallback aggregation for lightweight in-memory query ports
+	items, _, err := s.query.ListWorkItems(ctx, r.GetTenantId(), identity.ActorID, groups, application.WorkItemListScopeAll, 1000, nil)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "query work item facets")
+	}
+	prodCounts := map[string]uint64{}
+	appCounts := map[string]uint64{}
+	appProduct := map[string]string{}
+	var myCount uint64
+	for _, it := range items {
+		if it.Assignment.AssigneeID == identity.ActorID {
+			myCount++
+		}
+		if it.ProductCode != "" {
+			prodCounts[it.ProductCode]++
+		}
+		if it.ApplicationCode != "" {
+			appCounts[it.ApplicationCode]++
+			appProduct[it.ApplicationCode] = it.ProductCode
+		}
+	}
+	byProduct := make([]*humanv1.ProductFacetCount, 0, len(prodCounts))
+	for k, v := range prodCounts {
+		byProduct = append(byProduct, &humanv1.ProductFacetCount{ProductCode: k, Count: v})
+	}
+	byApp := make([]*humanv1.ApplicationFacetCount, 0, len(appCounts))
+	for k, v := range appCounts {
+		byApp = append(byApp, &humanv1.ApplicationFacetCount{ProductCode: appProduct[k], ApplicationCode: k, Count: v})
+	}
+	return &humanv1.GetWorkItemFacetsResponse{
+		MyCount:       myCount,
+		TotalCount:    uint64(len(items)),
+		ByProduct:     byProduct,
+		ByApplication: byApp,
+	}, nil
 }
 func (s *Server) CompleteWorkItem(ctx context.Context, r *humanv1.CompleteWorkItemRequest) (*humanv1.CompleteWorkItemResponse, error) {
 	now := s.now()
@@ -576,7 +682,25 @@ func toProtoWorkItem(w domain.WorkItem) *humanv1.WorkItem {
 	if w.SLADeadline != nil {
 		deadline = uint64(w.SLADeadline.UnixMilli())
 	}
-	return &humanv1.WorkItem{TenantId: w.TenantID, WorkItemId: w.ID, InstanceId: w.InstanceID, WorkflowType: w.WorkflowType, WorkflowVersion: w.WorkflowVersion, NodeId: w.NodeID, TaskType: w.TaskType, AssigneeId: w.Assignment.AssigneeID, CandidateGroup: w.Assignment.CandidateGroup, FormKey: w.FormKey, Status: string(w.Status), Decision: w.Decision, SlaDeadlineEpochMs: deadline, Version: w.Version, DelegationDepth: w.DelegationDepth}
+	createdAt := uint64(0)
+	if !w.CreatedAt.IsZero() {
+		createdAt = uint64(w.CreatedAt.UnixMilli())
+	}
+	updatedAt := uint64(0)
+	if !w.UpdatedAt.IsZero() {
+		updatedAt = uint64(w.UpdatedAt.UnixMilli())
+	}
+	return &humanv1.WorkItem{
+		TenantId: w.TenantID, WorkItemId: w.ID, InstanceId: w.InstanceID,
+		WorkflowType: w.WorkflowType, WorkflowVersion: w.WorkflowVersion, NodeId: w.NodeID,
+		TaskType: w.TaskType, AssigneeId: w.Assignment.AssigneeID, CandidateGroup: w.Assignment.CandidateGroup,
+		FormKey: w.FormKey, Status: string(w.Status), Decision: w.Decision,
+		SlaDeadlineEpochMs: deadline, Version: w.Version, DelegationDepth: w.DelegationDepth,
+		RecordCode: w.RecordCode, ProductCode: w.ProductCode, ApplicationCode: w.ApplicationCode,
+		CustomerCode: w.CustomerCode, CustomerName: w.CustomerName,
+		BranchCode: w.BranchCode, BranchName: w.BranchName, CreatedBy: w.CreatedBy,
+		CreatedAtEpochMs: createdAt, UpdatedAtEpochMs: updatedAt,
+	}
 }
 func mapError(err error) error {
 	switch {

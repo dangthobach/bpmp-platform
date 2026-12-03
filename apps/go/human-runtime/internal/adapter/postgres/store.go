@@ -444,13 +444,14 @@ func (s *Store) transitionPlanItem(ctx context.Context, tenantID, caseID, itemID
 
 const workItemSelect = `SELECT tenant_id,work_item_id,activation_event_id,instance_id,workflow_type,workflow_version,node_id,task_type,
  assignment_policy_ref,COALESCE(assignee_id,''),COALESCE(candidate_group,''),COALESCE(form_key,''),status,COALESCE(decision,''),
- COALESCE(completion_command_id,''),COALESCE(completion_payload_digest,''),delegation_depth,sla_deadline,COALESCE(escalation_policy_ref,''),version,created_at,updated_at FROM work_items`
+ COALESCE(completion_command_id,''),COALESCE(completion_payload_digest,''),delegation_depth,sla_deadline,COALESCE(escalation_policy_ref,''),version,created_at,updated_at,
+ COALESCE(record_code,''),COALESCE(product_code,''),COALESCE(application_code,''),COALESCE(customer_code,''),COALESCE(customer_name,''),COALESCE(branch_code,''),COALESCE(branch_name,''),COALESCE(created_by,'') FROM work_items`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanWorkItem(row rowScanner) (domain.WorkItem, error) {
 	var w domain.WorkItem
-	err := row.Scan(&w.TenantID, &w.ID, &w.ActivationEventID, &w.InstanceID, &w.WorkflowType, &w.WorkflowVersion, &w.NodeID, &w.TaskType, &w.AssignmentPolicyRef, &w.Assignment.AssigneeID, &w.Assignment.CandidateGroup, &w.FormKey, &w.Status, &w.Decision, &w.CompletionCommandID, &w.CompletionPayloadDigest, &w.DelegationDepth, &w.SLADeadline, &w.EscalationPolicyRef, &w.Version, &w.CreatedAt, &w.UpdatedAt)
+	err := row.Scan(&w.TenantID, &w.ID, &w.ActivationEventID, &w.InstanceID, &w.WorkflowType, &w.WorkflowVersion, &w.NodeID, &w.TaskType, &w.AssignmentPolicyRef, &w.Assignment.AssigneeID, &w.Assignment.CandidateGroup, &w.FormKey, &w.Status, &w.Decision, &w.CompletionCommandID, &w.CompletionPayloadDigest, &w.DelegationDepth, &w.SLADeadline, &w.EscalationPolicyRef, &w.Version, &w.CreatedAt, &w.UpdatedAt, &w.RecordCode, &w.ProductCode, &w.ApplicationCode, &w.CustomerCode, &w.CustomerName, &w.BranchCode, &w.BranchName, &w.CreatedBy)
 	return w, err
 }
 

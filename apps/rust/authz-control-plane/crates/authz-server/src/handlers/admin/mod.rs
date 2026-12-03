@@ -7,6 +7,7 @@ pub mod policy;
 pub mod rbac;
 pub mod revoke;
 pub mod tenant;
+pub mod user_security;
 
 use crate::state::AppState;
 use axum::{
@@ -34,14 +35,38 @@ pub fn admin_routes() -> Router<AppState> {
         // Emergency Revoke endpoints
         .route("/revoke", post(revoke::revoke_user))
         .route("/revoke/:user_id", delete(revoke::clear_revoke))
-        // RBAC endpoints (roles, permissions, user_roles)
-        .route("/roles", post(rbac::create_role))
-        .route("/permissions", post(rbac::create_permission))
+        // RBAC endpoints (roles, permissions, resources, user_roles)
+        .route("/roles", post(rbac::create_role).get(catalog::list_roles))
+        .route(
+            "/permissions",
+            post(rbac::create_permission).get(user_security::list_permissions),
+        )
+        .route("/resources", get(user_security::list_resources))
         .route(
             "/users/:user_id/roles/:role_id",
             post(rbac::assign_role).delete(rbac::revoke_role),
         )
         .route("/users", get(identity::list_users))
+        .route(
+            "/users/:user_id/effective-permissions",
+            get(user_security::get_user_effective_permissions),
+        )
+        .route(
+            "/users/:user_id/reset-password",
+            post(user_security::reset_user_password),
+        )
+        .route(
+            "/users/:user_id/sessions",
+            get(user_security::list_user_sessions),
+        )
+        .route(
+            "/users/:user_id/sessions/:session_id",
+            delete(user_security::revoke_user_session),
+        )
+        .route(
+            "/me/preferences",
+            get(user_security::get_my_preferences).put(user_security::put_my_preferences),
+        )
         .route(
             "/users/by-attribute",
             get(attributes::find_users_by_attribute),

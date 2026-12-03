@@ -50,6 +50,14 @@ type WorkItem struct {
 	Version                 int64
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
+	RecordCode              string
+	ProductCode             string
+	ApplicationCode         string
+	CustomerCode            string
+	CustomerName            string
+	BranchCode              string
+	BranchName              string
+	CreatedBy               string
 }
 
 type Activation struct {

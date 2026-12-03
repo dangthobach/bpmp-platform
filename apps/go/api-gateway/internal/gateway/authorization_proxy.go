@@ -333,6 +333,7 @@ func actorContextAudience(path, gatewayWorkloadID string) (string, bool) {
 		return "audit-projection", true
 	case strings.HasPrefix(path, "/v1/workflows/"),
 		strings.HasPrefix(path, "/v1/access/"),
+		strings.HasPrefix(path, "/v1/me/"),
 		strings.HasPrefix(path, "/v1/admin/tenants"),
 		strings.HasPrefix(path, "/v1/organizations"),
 		strings.HasPrefix(path, "/v1/branch-scopes/"),
@@ -359,10 +360,32 @@ func (h *Handler) authorizationCatalog(w http.ResponseWriter, r *http.Request) {
 			requiredCapability = "authz.catalog.publish"
 		}
 	}
-	if r.URL.Path == "/v1/access/users" {
+	if r.URL.Path == "/v1/me/preferences" {
+		if r.Method == http.MethodGet {
+			requiredCapability = "user.preferences.read"
+		} else {
+			requiredCapability = "user.preferences.write"
+		}
+	} else if r.URL.Path == "/v1/access/users" {
 		requiredCapability = "identity.user.read"
+	} else if r.URL.Path == "/v1/access/roles" && r.Method == http.MethodGet {
+		requiredCapability = "authz.catalog.read"
+	} else if r.URL.Path == "/v1/access/permissions" && r.Method == http.MethodGet {
+		requiredCapability = "authz.catalog.read"
+	} else if r.URL.Path == "/v1/access/resources" && r.Method == http.MethodGet {
+		requiredCapability = "authz.catalog.read"
 	} else if r.URL.Path == "/v1/access/users/by-attribute" {
 		requiredCapability = "identity.attributes.read"
+	} else if strings.HasPrefix(r.URL.Path, "/v1/access/users/") && strings.HasSuffix(r.URL.Path, "/effective-permissions") {
+		requiredCapability = "identity.permissions.read"
+	} else if strings.HasPrefix(r.URL.Path, "/v1/access/users/") && strings.HasSuffix(r.URL.Path, "/reset-password") {
+		requiredCapability = "identity.password.reset"
+	} else if strings.HasPrefix(r.URL.Path, "/v1/access/users/") && strings.Contains(r.URL.Path, "/sessions") {
+		if r.Method == http.MethodGet {
+			requiredCapability = "identity.session.read"
+		} else {
+			requiredCapability = "identity.session.revoke"
+		}
 	} else if strings.HasPrefix(r.URL.Path, "/v1/access/users/") && strings.HasSuffix(r.URL.Path, "/attributes") {
 		if r.Method == http.MethodGet {
 			requiredCapability = "identity.attributes.read"
@@ -403,6 +426,9 @@ func (h *Handler) authorizationCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	target := *h.authorizationProxy.baseURL
 	internalPath := strings.TrimPrefix(r.URL.Path, "/v1/access")
+	if strings.HasPrefix(r.URL.Path, "/v1/me/") {
+		internalPath = strings.TrimPrefix(r.URL.Path, "/v1")
+	}
 	target.Path += "/admin/v1" + internalPath
 	target.RawPath = ""
 	target.RawQuery = r.URL.Query().Encode()

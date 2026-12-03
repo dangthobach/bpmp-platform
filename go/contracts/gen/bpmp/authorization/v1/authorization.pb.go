@@ -168,6 +168,168 @@ func (AuthorizationPolicyEffect) EnumDescriptor() ([]byte, []int) {
 	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{2}
 }
 
+type AttributeValueType int32
+
+const (
+	AttributeValueType_ATTRIBUTE_VALUE_TYPE_UNSPECIFIED AttributeValueType = 0
+	AttributeValueType_ATTRIBUTE_VALUE_TYPE_STRING      AttributeValueType = 1
+	AttributeValueType_ATTRIBUTE_VALUE_TYPE_STRING_LIST AttributeValueType = 2
+	AttributeValueType_ATTRIBUTE_VALUE_TYPE_INT64       AttributeValueType = 3
+	AttributeValueType_ATTRIBUTE_VALUE_TYPE_BOOL        AttributeValueType = 4
+)
+
+// Enum value maps for AttributeValueType.
+var (
+	AttributeValueType_name = map[int32]string{
+		0: "ATTRIBUTE_VALUE_TYPE_UNSPECIFIED",
+		1: "ATTRIBUTE_VALUE_TYPE_STRING",
+		2: "ATTRIBUTE_VALUE_TYPE_STRING_LIST",
+		3: "ATTRIBUTE_VALUE_TYPE_INT64",
+		4: "ATTRIBUTE_VALUE_TYPE_BOOL",
+	}
+	AttributeValueType_value = map[string]int32{
+		"ATTRIBUTE_VALUE_TYPE_UNSPECIFIED": 0,
+		"ATTRIBUTE_VALUE_TYPE_STRING":      1,
+		"ATTRIBUTE_VALUE_TYPE_STRING_LIST": 2,
+		"ATTRIBUTE_VALUE_TYPE_INT64":       3,
+		"ATTRIBUTE_VALUE_TYPE_BOOL":        4,
+	}
+)
+
+func (x AttributeValueType) Enum() *AttributeValueType {
+	p := new(AttributeValueType)
+	*p = x
+	return p
+}
+
+func (x AttributeValueType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AttributeValueType) Descriptor() protoreflect.EnumDescriptor {
+	return file_bpmp_authorization_v1_authorization_proto_enumTypes[3].Descriptor()
+}
+
+func (AttributeValueType) Type() protoreflect.EnumType {
+	return &file_bpmp_authorization_v1_authorization_proto_enumTypes[3]
+}
+
+func (x AttributeValueType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AttributeValueType.Descriptor instead.
+func (AttributeValueType) EnumDescriptor() ([]byte, []int) {
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{3}
+}
+
+type AttributeScopeOperator int32
+
+const (
+	AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED  AttributeScopeOperator = 0
+	AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_EQ           AttributeScopeOperator = 1
+	AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_IN           AttributeScopeOperator = 2
+	AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_CONTAINS_ANY AttributeScopeOperator = 3
+	AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_GTE          AttributeScopeOperator = 4
+	AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_LTE          AttributeScopeOperator = 5
+)
+
+// Enum value maps for AttributeScopeOperator.
+var (
+	AttributeScopeOperator_name = map[int32]string{
+		0: "ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED",
+		1: "ATTRIBUTE_SCOPE_OPERATOR_EQ",
+		2: "ATTRIBUTE_SCOPE_OPERATOR_IN",
+		3: "ATTRIBUTE_SCOPE_OPERATOR_CONTAINS_ANY",
+		4: "ATTRIBUTE_SCOPE_OPERATOR_GTE",
+		5: "ATTRIBUTE_SCOPE_OPERATOR_LTE",
+	}
+	AttributeScopeOperator_value = map[string]int32{
+		"ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED":  0,
+		"ATTRIBUTE_SCOPE_OPERATOR_EQ":           1,
+		"ATTRIBUTE_SCOPE_OPERATOR_IN":           2,
+		"ATTRIBUTE_SCOPE_OPERATOR_CONTAINS_ANY": 3,
+		"ATTRIBUTE_SCOPE_OPERATOR_GTE":          4,
+		"ATTRIBUTE_SCOPE_OPERATOR_LTE":          5,
+	}
+)
+
+func (x AttributeScopeOperator) Enum() *AttributeScopeOperator {
+	p := new(AttributeScopeOperator)
+	*p = x
+	return p
+}
+
+func (x AttributeScopeOperator) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AttributeScopeOperator) Descriptor() protoreflect.EnumDescriptor {
+	return file_bpmp_authorization_v1_authorization_proto_enumTypes[4].Descriptor()
+}
+
+func (AttributeScopeOperator) Type() protoreflect.EnumType {
+	return &file_bpmp_authorization_v1_authorization_proto_enumTypes[4]
+}
+
+func (x AttributeScopeOperator) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AttributeScopeOperator.Descriptor instead.
+func (AttributeScopeOperator) EnumDescriptor() ([]byte, []int) {
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{4}
+}
+
+type AttributeValueSource int32
+
+const (
+	AttributeValueSource_ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED     AttributeValueSource = 0
+	AttributeValueSource_ATTRIBUTE_VALUE_SOURCE_LITERAL         AttributeValueSource = 1
+	AttributeValueSource_ATTRIBUTE_VALUE_SOURCE_ACTOR_ATTRIBUTE AttributeValueSource = 2
+)
+
+// Enum value maps for AttributeValueSource.
+var (
+	AttributeValueSource_name = map[int32]string{
+		0: "ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED",
+		1: "ATTRIBUTE_VALUE_SOURCE_LITERAL",
+		2: "ATTRIBUTE_VALUE_SOURCE_ACTOR_ATTRIBUTE",
+	}
+	AttributeValueSource_value = map[string]int32{
+		"ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED":     0,
+		"ATTRIBUTE_VALUE_SOURCE_LITERAL":         1,
+		"ATTRIBUTE_VALUE_SOURCE_ACTOR_ATTRIBUTE": 2,
+	}
+)
+
+func (x AttributeValueSource) Enum() *AttributeValueSource {
+	p := new(AttributeValueSource)
+	*p = x
+	return p
+}
+
+func (x AttributeValueSource) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AttributeValueSource) Descriptor() protoreflect.EnumDescriptor {
+	return file_bpmp_authorization_v1_authorization_proto_enumTypes[5].Descriptor()
+}
+
+func (AttributeValueSource) Type() protoreflect.EnumType {
+	return &file_bpmp_authorization_v1_authorization_proto_enumTypes[5]
+}
+
+func (x AttributeValueSource) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AttributeValueSource.Descriptor instead.
+func (AttributeValueSource) EnumDescriptor() ([]byte, []int) {
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{5}
+}
+
 type ActorProof struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Type          ActorProofType         `protobuf:"varint,1,opt,name=type,proto3,enum=bpmp.authorization.v1.ActorProofType" json:"type,omitempty"`
@@ -264,6 +426,58 @@ func (x *WorkloadProof) GetSignedProof() []byte {
 	return nil
 }
 
+type ActorAttribute struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	Values        []string               `protobuf:"bytes,2,rep,name=values,proto3" json:"values,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ActorAttribute) Reset() {
+	*x = ActorAttribute{}
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ActorAttribute) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ActorAttribute) ProtoMessage() {}
+
+func (x *ActorAttribute) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ActorAttribute.ProtoReflect.Descriptor instead.
+func (*ActorAttribute) Descriptor() ([]byte, []int) {
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ActorAttribute) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *ActorAttribute) GetValues() []string {
+	if x != nil {
+		return x.Values
+	}
+	return nil
+}
+
 type SignedActorContext struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	SchemaVersion      uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
@@ -279,13 +493,16 @@ type SignedActorContext struct {
 	SigningKeyId       string                 `protobuf:"bytes,11,opt,name=signing_key_id,json=signingKeyId,proto3" json:"signing_key_id,omitempty"`
 	ContentHash        []byte                 `protobuf:"bytes,12,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
 	Signature          []byte                 `protobuf:"bytes,13,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Canonical sorted (by key, with sorted unique values) dynamic actor attributes
+	// used by local evaluators for multi-workflow data-scope filtering.
+	Attributes    []*ActorAttribute `protobuf:"bytes,14,rep,name=attributes,proto3" json:"attributes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SignedActorContext) Reset() {
 	*x = SignedActorContext{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[2]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -297,7 +514,7 @@ func (x *SignedActorContext) String() string {
 func (*SignedActorContext) ProtoMessage() {}
 
 func (x *SignedActorContext) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[2]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -310,7 +527,7 @@ func (x *SignedActorContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedActorContext.ProtoReflect.Descriptor instead.
 func (*SignedActorContext) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{2}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SignedActorContext) GetSchemaVersion() uint32 {
@@ -404,6 +621,13 @@ func (x *SignedActorContext) GetSignature() []byte {
 	return nil
 }
 
+func (x *SignedActorContext) GetAttributes() []*ActorAttribute {
+	if x != nil {
+		return x.Attributes
+	}
+	return nil
+}
+
 type SignedWorkloadContext struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	SchemaVersion    uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
@@ -421,7 +645,7 @@ type SignedWorkloadContext struct {
 
 func (x *SignedWorkloadContext) Reset() {
 	*x = SignedWorkloadContext{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[3]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -433,7 +657,7 @@ func (x *SignedWorkloadContext) String() string {
 func (*SignedWorkloadContext) ProtoMessage() {}
 
 func (x *SignedWorkloadContext) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[3]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -446,7 +670,7 @@ func (x *SignedWorkloadContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedWorkloadContext.ProtoReflect.Descriptor instead.
 func (*SignedWorkloadContext) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{3}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SignedWorkloadContext) GetSchemaVersion() uint32 {
@@ -526,7 +750,7 @@ type TransitionResource struct {
 
 func (x *TransitionResource) Reset() {
 	*x = TransitionResource{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[4]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -538,7 +762,7 @@ func (x *TransitionResource) String() string {
 func (*TransitionResource) ProtoMessage() {}
 
 func (x *TransitionResource) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[4]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -551,7 +775,7 @@ func (x *TransitionResource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransitionResource.ProtoReflect.Descriptor instead.
 func (*TransitionResource) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{4}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TransitionResource) GetWorkflowType() string {
@@ -611,7 +835,7 @@ type AuthorizationContext struct {
 
 func (x *AuthorizationContext) Reset() {
 	*x = AuthorizationContext{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[5]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -623,7 +847,7 @@ func (x *AuthorizationContext) String() string {
 func (*AuthorizationContext) ProtoMessage() {}
 
 func (x *AuthorizationContext) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[5]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +860,7 @@ func (x *AuthorizationContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationContext.ProtoReflect.Descriptor instead.
 func (*AuthorizationContext) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{5}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AuthorizationContext) GetTenantId() string {
@@ -706,7 +930,7 @@ type AuthorizationDecision struct {
 
 func (x *AuthorizationDecision) Reset() {
 	*x = AuthorizationDecision{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[6]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -718,7 +942,7 @@ func (x *AuthorizationDecision) String() string {
 func (*AuthorizationDecision) ProtoMessage() {}
 
 func (x *AuthorizationDecision) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[6]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -731,7 +955,7 @@ func (x *AuthorizationDecision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationDecision.ProtoReflect.Descriptor instead.
 func (*AuthorizationDecision) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{6}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *AuthorizationDecision) GetDecisionId() string {
@@ -836,7 +1060,7 @@ type AuthorizationAuditRecord struct {
 
 func (x *AuthorizationAuditRecord) Reset() {
 	*x = AuthorizationAuditRecord{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[7]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -848,7 +1072,7 @@ func (x *AuthorizationAuditRecord) String() string {
 func (*AuthorizationAuditRecord) ProtoMessage() {}
 
 func (x *AuthorizationAuditRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[7]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -861,7 +1085,7 @@ func (x *AuthorizationAuditRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationAuditRecord.ProtoReflect.Descriptor instead.
 func (*AuthorizationAuditRecord) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{7}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AuthorizationAuditRecord) GetDecisionId() string {
@@ -1050,7 +1274,7 @@ type AuthorizationPolicyGrant struct {
 
 func (x *AuthorizationPolicyGrant) Reset() {
 	*x = AuthorizationPolicyGrant{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[8]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1062,7 +1286,7 @@ func (x *AuthorizationPolicyGrant) String() string {
 func (*AuthorizationPolicyGrant) ProtoMessage() {}
 
 func (x *AuthorizationPolicyGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[8]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1075,7 +1299,7 @@ func (x *AuthorizationPolicyGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationPolicyGrant.ProtoReflect.Descriptor instead.
 func (*AuthorizationPolicyGrant) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{8}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AuthorizationPolicyGrant) GetGrantId() string {
@@ -1158,7 +1382,7 @@ type ActorRevokeEpoch struct {
 
 func (x *ActorRevokeEpoch) Reset() {
 	*x = ActorRevokeEpoch{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[9]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1170,7 +1394,7 @@ func (x *ActorRevokeEpoch) String() string {
 func (*ActorRevokeEpoch) ProtoMessage() {}
 
 func (x *ActorRevokeEpoch) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[9]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1183,7 +1407,7 @@ func (x *ActorRevokeEpoch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorRevokeEpoch.ProtoReflect.Descriptor instead.
 func (*ActorRevokeEpoch) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{9}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ActorRevokeEpoch) GetActorId() string {
@@ -1225,7 +1449,7 @@ type AuthorizationPolicyBundle struct {
 
 func (x *AuthorizationPolicyBundle) Reset() {
 	*x = AuthorizationPolicyBundle{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[10]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1237,7 +1461,7 @@ func (x *AuthorizationPolicyBundle) String() string {
 func (*AuthorizationPolicyBundle) ProtoMessage() {}
 
 func (x *AuthorizationPolicyBundle) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[10]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1250,7 +1474,7 @@ func (x *AuthorizationPolicyBundle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationPolicyBundle.ProtoReflect.Descriptor instead.
 func (*AuthorizationPolicyBundle) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{10}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AuthorizationPolicyBundle) GetSchemaVersion() uint32 {
@@ -1358,6 +1582,142 @@ func (x *AuthorizationPolicyBundle) GetResourceCatalog() []*AuthorizationResourc
 	return nil
 }
 
+type ResourceAttributeScope struct {
+	state              protoimpl.MessageState   `protogen:"open.v1"`
+	AttributeKey       string                   `protobuf:"bytes,1,opt,name=attribute_key,json=attributeKey,proto3" json:"attribute_key,omitempty"`
+	ValueType          AttributeValueType       `protobuf:"varint,2,opt,name=value_type,json=valueType,proto3,enum=bpmp.authorization.v1.AttributeValueType" json:"value_type,omitempty"`
+	SupportedOperators []AttributeScopeOperator `protobuf:"varint,3,rep,packed,name=supported_operators,json=supportedOperators,proto3,enum=bpmp.authorization.v1.AttributeScopeOperator" json:"supported_operators,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ResourceAttributeScope) Reset() {
+	*x = ResourceAttributeScope{}
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourceAttributeScope) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourceAttributeScope) ProtoMessage() {}
+
+func (x *ResourceAttributeScope) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourceAttributeScope.ProtoReflect.Descriptor instead.
+func (*ResourceAttributeScope) Descriptor() ([]byte, []int) {
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ResourceAttributeScope) GetAttributeKey() string {
+	if x != nil {
+		return x.AttributeKey
+	}
+	return ""
+}
+
+func (x *ResourceAttributeScope) GetValueType() AttributeValueType {
+	if x != nil {
+		return x.ValueType
+	}
+	return AttributeValueType_ATTRIBUTE_VALUE_TYPE_UNSPECIFIED
+}
+
+func (x *ResourceAttributeScope) GetSupportedOperators() []AttributeScopeOperator {
+	if x != nil {
+		return x.SupportedOperators
+	}
+	return nil
+}
+
+type AttributeScopePredicate struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ResourceAttribute string                 `protobuf:"bytes,1,opt,name=resource_attribute,json=resourceAttribute,proto3" json:"resource_attribute,omitempty"`
+	Operator          AttributeScopeOperator `protobuf:"varint,2,opt,name=operator,proto3,enum=bpmp.authorization.v1.AttributeScopeOperator" json:"operator,omitempty"`
+	ValueSource       AttributeValueSource   `protobuf:"varint,3,opt,name=value_source,json=valueSource,proto3,enum=bpmp.authorization.v1.AttributeValueSource" json:"value_source,omitempty"`
+	LiteralValues     []string               `protobuf:"bytes,4,rep,name=literal_values,json=literalValues,proto3" json:"literal_values,omitempty"`
+	ActorAttributeKey string                 `protobuf:"bytes,5,opt,name=actor_attribute_key,json=actorAttributeKey,proto3" json:"actor_attribute_key,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *AttributeScopePredicate) Reset() {
+	*x = AttributeScopePredicate{}
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttributeScopePredicate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttributeScopePredicate) ProtoMessage() {}
+
+func (x *AttributeScopePredicate) ProtoReflect() protoreflect.Message {
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttributeScopePredicate.ProtoReflect.Descriptor instead.
+func (*AttributeScopePredicate) Descriptor() ([]byte, []int) {
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *AttributeScopePredicate) GetResourceAttribute() string {
+	if x != nil {
+		return x.ResourceAttribute
+	}
+	return ""
+}
+
+func (x *AttributeScopePredicate) GetOperator() AttributeScopeOperator {
+	if x != nil {
+		return x.Operator
+	}
+	return AttributeScopeOperator_ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED
+}
+
+func (x *AttributeScopePredicate) GetValueSource() AttributeValueSource {
+	if x != nil {
+		return x.ValueSource
+	}
+	return AttributeValueSource_ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED
+}
+
+func (x *AttributeScopePredicate) GetLiteralValues() []string {
+	if x != nil {
+		return x.LiteralValues
+	}
+	return nil
+}
+
+func (x *AttributeScopePredicate) GetActorAttributeKey() string {
+	if x != nil {
+		return x.ActorAttributeKey
+	}
+	return ""
+}
+
 type AuthorizationResourceDefinition struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	OwnerId             string                 `protobuf:"bytes,1,opt,name=owner_id,json=ownerId,proto3" json:"owner_id,omitempty"`
@@ -1369,13 +1729,16 @@ type AuthorizationResourceDefinition struct {
 	SupportedScopeTypes []string               `protobuf:"bytes,7,rep,name=supported_scope_types,json=supportedScopeTypes,proto3" json:"supported_scope_types,omitempty"`
 	ReadableFields      []string               `protobuf:"bytes,8,rep,name=readable_fields,json=readableFields,proto3" json:"readable_fields,omitempty"`
 	WritableFields      []string               `protobuf:"bytes,9,rep,name=writable_fields,json=writableFields,proto3" json:"writable_fields,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Attribute keys and operators that this resource owner knows how to enforce
+	// and compile into indexed row predicates.
+	SupportedAttributeScopes []*ResourceAttributeScope `protobuf:"bytes,10,rep,name=supported_attribute_scopes,json=supportedAttributeScopes,proto3" json:"supported_attribute_scopes,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *AuthorizationResourceDefinition) Reset() {
 	*x = AuthorizationResourceDefinition{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[11]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1387,7 +1750,7 @@ func (x *AuthorizationResourceDefinition) String() string {
 func (*AuthorizationResourceDefinition) ProtoMessage() {}
 
 func (x *AuthorizationResourceDefinition) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[11]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1400,7 +1763,7 @@ func (x *AuthorizationResourceDefinition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationResourceDefinition.ProtoReflect.Descriptor instead.
 func (*AuthorizationResourceDefinition) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{11}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *AuthorizationResourceDefinition) GetOwnerId() string {
@@ -1466,6 +1829,13 @@ func (x *AuthorizationResourceDefinition) GetWritableFields() []string {
 	return nil
 }
 
+func (x *AuthorizationResourceDefinition) GetSupportedAttributeScopes() []*ResourceAttributeScope {
+	if x != nil {
+		return x.SupportedAttributeScopes
+	}
+	return nil
+}
+
 // Kafka envelope around the already signed canonical policy bundle. Consumers
 // treat bundle_bytes as untrusted and verify it before installing it locally.
 type AuthorizationPolicyBundlePublication struct {
@@ -1482,7 +1852,7 @@ type AuthorizationPolicyBundlePublication struct {
 
 func (x *AuthorizationPolicyBundlePublication) Reset() {
 	*x = AuthorizationPolicyBundlePublication{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[12]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1494,7 +1864,7 @@ func (x *AuthorizationPolicyBundlePublication) String() string {
 func (*AuthorizationPolicyBundlePublication) ProtoMessage() {}
 
 func (x *AuthorizationPolicyBundlePublication) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[12]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1507,7 +1877,7 @@ func (x *AuthorizationPolicyBundlePublication) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use AuthorizationPolicyBundlePublication.ProtoReflect.Descriptor instead.
 func (*AuthorizationPolicyBundlePublication) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{12}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *AuthorizationPolicyBundlePublication) GetEventId() string {
@@ -1571,7 +1941,7 @@ type AuthorizationPolicyBundleAcknowledgement struct {
 
 func (x *AuthorizationPolicyBundleAcknowledgement) Reset() {
 	*x = AuthorizationPolicyBundleAcknowledgement{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[13]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1583,7 +1953,7 @@ func (x *AuthorizationPolicyBundleAcknowledgement) String() string {
 func (*AuthorizationPolicyBundleAcknowledgement) ProtoMessage() {}
 
 func (x *AuthorizationPolicyBundleAcknowledgement) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[13]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1596,7 +1966,7 @@ func (x *AuthorizationPolicyBundleAcknowledgement) ProtoReflect() protoreflect.M
 
 // Deprecated: Use AuthorizationPolicyBundleAcknowledgement.ProtoReflect.Descriptor instead.
 func (*AuthorizationPolicyBundleAcknowledgement) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{13}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AuthorizationPolicyBundleAcknowledgement) GetSchemaVersion() uint32 {
@@ -1687,14 +2057,17 @@ type AuthorizationResourceGrant struct {
 	// with narrower branch, queue, owner, or resource scopes.
 	TenantScope bool `protobuf:"varint,17,opt,name=tenant_scope,json=tenantScope,proto3" json:"tenant_scope,omitempty"`
 	// Fields hidden from query responses for this grant.
-	MaskedFields  []string `protobuf:"bytes,18,rep,name=masked_fields,json=maskedFields,proto3" json:"masked_fields,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	MaskedFields []string `protobuf:"bytes,18,rep,name=masked_fields,json=maskedFields,proto3" json:"masked_fields,omitempty"`
+	// Dynamic attribute predicates intersected (AND) with other narrow scopes.
+	// Mutually exclusive with tenant_scope = true.
+	AttributePredicates []*AttributeScopePredicate `protobuf:"bytes,19,rep,name=attribute_predicates,json=attributePredicates,proto3" json:"attribute_predicates,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *AuthorizationResourceGrant) Reset() {
 	*x = AuthorizationResourceGrant{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[14]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1706,7 +2079,7 @@ func (x *AuthorizationResourceGrant) String() string {
 func (*AuthorizationResourceGrant) ProtoMessage() {}
 
 func (x *AuthorizationResourceGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[14]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1719,7 +2092,7 @@ func (x *AuthorizationResourceGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationResourceGrant.ProtoReflect.Descriptor instead.
 func (*AuthorizationResourceGrant) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{14}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AuthorizationResourceGrant) GetGrantId() string {
@@ -1848,6 +2221,13 @@ func (x *AuthorizationResourceGrant) GetMaskedFields() []string {
 	return nil
 }
 
+func (x *AuthorizationResourceGrant) GetAttributePredicates() []*AttributeScopePredicate {
+	if x != nil {
+		return x.AttributePredicates
+	}
+	return nil
+}
+
 type AuthorizationRevokeEpochUpdate struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	SchemaVersion   uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
@@ -1865,7 +2245,7 @@ type AuthorizationRevokeEpochUpdate struct {
 
 func (x *AuthorizationRevokeEpochUpdate) Reset() {
 	*x = AuthorizationRevokeEpochUpdate{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[15]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1877,7 +2257,7 @@ func (x *AuthorizationRevokeEpochUpdate) String() string {
 func (*AuthorizationRevokeEpochUpdate) ProtoMessage() {}
 
 func (x *AuthorizationRevokeEpochUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[15]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1890,7 +2270,7 @@ func (x *AuthorizationRevokeEpochUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationRevokeEpochUpdate.ProtoReflect.Descriptor instead.
 func (*AuthorizationRevokeEpochUpdate) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{15}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *AuthorizationRevokeEpochUpdate) GetSchemaVersion() uint32 {
@@ -1976,7 +2356,7 @@ type AuthorizationQueryRevokeEvent struct {
 
 func (x *AuthorizationQueryRevokeEvent) Reset() {
 	*x = AuthorizationQueryRevokeEvent{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[16]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1988,7 +2368,7 @@ func (x *AuthorizationQueryRevokeEvent) String() string {
 func (*AuthorizationQueryRevokeEvent) ProtoMessage() {}
 
 func (x *AuthorizationQueryRevokeEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[16]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2001,7 +2381,7 @@ func (x *AuthorizationQueryRevokeEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizationQueryRevokeEvent.ProtoReflect.Descriptor instead.
 func (*AuthorizationQueryRevokeEvent) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{16}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *AuthorizationQueryRevokeEvent) GetSchemaVersion() uint32 {
@@ -2105,7 +2485,7 @@ type AuthorizationQueryRevokeDeadLetter struct {
 
 func (x *AuthorizationQueryRevokeDeadLetter) Reset() {
 	*x = AuthorizationQueryRevokeDeadLetter{}
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[17]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2117,7 +2497,7 @@ func (x *AuthorizationQueryRevokeDeadLetter) String() string {
 func (*AuthorizationQueryRevokeDeadLetter) ProtoMessage() {}
 
 func (x *AuthorizationQueryRevokeDeadLetter) ProtoReflect() protoreflect.Message {
-	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[17]
+	mi := &file_bpmp_authorization_v1_authorization_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2130,7 +2510,7 @@ func (x *AuthorizationQueryRevokeDeadLetter) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use AuthorizationQueryRevokeDeadLetter.ProtoReflect.Descriptor instead.
 func (*AuthorizationQueryRevokeDeadLetter) Descriptor() ([]byte, []int) {
-	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{17}
+	return file_bpmp_authorization_v1_authorization_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *AuthorizationQueryRevokeDeadLetter) GetSchemaVersion() uint32 {
@@ -2206,7 +2586,10 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	"\x04type\x18\x01 \x01(\x0e2%.bpmp.authorization.v1.ActorProofTypeR\x04type\x12!\n" +
 	"\fsigned_proof\x18\x02 \x01(\fR\vsignedProof\"2\n" +
 	"\rWorkloadProof\x12!\n" +
-	"\fsigned_proof\x18\x01 \x01(\fR\vsignedProof\"\xe4\x03\n" +
+	"\fsigned_proof\x18\x01 \x01(\fR\vsignedProof\":\n" +
+	"\x0eActorAttribute\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x16\n" +
+	"\x06values\x18\x02 \x03(\tR\x06values\"\xab\x04\n" +
 	"\x12SignedActorContext\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x19\n" +
@@ -2222,7 +2605,10 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	" \x01(\tR\tcommandId\x12$\n" +
 	"\x0esigning_key_id\x18\v \x01(\tR\fsigningKeyId\x12!\n" +
 	"\fcontent_hash\x18\f \x01(\fR\vcontentHash\x12\x1c\n" +
-	"\tsignature\x18\r \x01(\fR\tsignature\"\xde\x02\n" +
+	"\tsignature\x18\r \x01(\fR\tsignature\x12E\n" +
+	"\n" +
+	"attributes\x18\x0e \x03(\v2%.bpmp.authorization.v1.ActorAttributeR\n" +
+	"attributes\"\xde\x02\n" +
 	"\x15SignedWorkloadContext\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1f\n" +
@@ -2327,7 +2713,18 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	"\tsignature\x18\f \x01(\fR\tsignature\x12'\n" +
 	"\x0fcatalog_version\x18\r \x01(\x04R\x0ecatalogVersion\x12Z\n" +
 	"\x0fresource_grants\x18\x0e \x03(\v21.bpmp.authorization.v1.AuthorizationResourceGrantR\x0eresourceGrants\x12a\n" +
-	"\x10resource_catalog\x18\x0f \x03(\v26.bpmp.authorization.v1.AuthorizationResourceDefinitionR\x0fresourceCatalog\"\xf3\x02\n" +
+	"\x10resource_catalog\x18\x0f \x03(\v26.bpmp.authorization.v1.AuthorizationResourceDefinitionR\x0fresourceCatalog\"\xe7\x01\n" +
+	"\x16ResourceAttributeScope\x12#\n" +
+	"\rattribute_key\x18\x01 \x01(\tR\fattributeKey\x12H\n" +
+	"\n" +
+	"value_type\x18\x02 \x01(\x0e2).bpmp.authorization.v1.AttributeValueTypeR\tvalueType\x12^\n" +
+	"\x13supported_operators\x18\x03 \x03(\x0e2-.bpmp.authorization.v1.AttributeScopeOperatorR\x12supportedOperators\"\xba\x02\n" +
+	"\x17AttributeScopePredicate\x12-\n" +
+	"\x12resource_attribute\x18\x01 \x01(\tR\x11resourceAttribute\x12I\n" +
+	"\boperator\x18\x02 \x01(\x0e2-.bpmp.authorization.v1.AttributeScopeOperatorR\boperator\x12N\n" +
+	"\fvalue_source\x18\x03 \x01(\x0e2+.bpmp.authorization.v1.AttributeValueSourceR\vvalueSource\x12%\n" +
+	"\x0eliteral_values\x18\x04 \x03(\tR\rliteralValues\x12.\n" +
+	"\x13actor_attribute_key\x18\x05 \x01(\tR\x11actorAttributeKey\"\xe0\x03\n" +
 	"\x1fAuthorizationResourceDefinition\x12\x19\n" +
 	"\bowner_id\x18\x01 \x01(\tR\aownerId\x12)\n" +
 	"\x10manifest_version\x18\x02 \x01(\tR\x0fmanifestVersion\x12'\n" +
@@ -2339,7 +2736,9 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	"capability\x122\n" +
 	"\x15supported_scope_types\x18\a \x03(\tR\x13supportedScopeTypes\x12'\n" +
 	"\x0freadable_fields\x18\b \x03(\tR\x0ereadableFields\x12'\n" +
-	"\x0fwritable_fields\x18\t \x03(\tR\x0ewritableFields\"\x86\x02\n" +
+	"\x0fwritable_fields\x18\t \x03(\tR\x0ewritableFields\x12k\n" +
+	"\x1asupported_attribute_scopes\x18\n" +
+	" \x03(\v2-.bpmp.authorization.v1.ResourceAttributeScopeR\x18supportedAttributeScopes\"\x86\x02\n" +
 	"$AuthorizationPolicyBundlePublication\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12'\n" +
@@ -2357,7 +2756,7 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	"\x0fbundle_sequence\x18\x06 \x01(\x04R\x0ebundleSequence\x12'\n" +
 	"\x0fcatalog_version\x18\a \x01(\x04R\x0ecatalogVersion\x12.\n" +
 	"\x13bundle_content_hash\x18\b \x01(\fR\x11bundleContentHash\x127\n" +
-	"\x18acknowledged_at_epoch_ms\x18\t \x01(\x04R\x15acknowledgedAtEpochMs\"\xd4\x05\n" +
+	"\x18acknowledged_at_epoch_ms\x18\t \x01(\x04R\x15acknowledgedAtEpochMs\"\xb7\x06\n" +
 	"\x1aAuthorizationResourceGrant\x12\x19\n" +
 	"\bgrant_id\x18\x01 \x01(\tR\agrantId\x12\x1b\n" +
 	"\tactor_ids\x18\x02 \x03(\tR\bactorIds\x12\x14\n" +
@@ -2377,7 +2776,8 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	"\x12resource_scope_ids\x18\x0f \x03(\tR\x10resourceScopeIds\x12\x19\n" +
 	"\bowner_id\x18\x10 \x01(\tR\aownerId\x12!\n" +
 	"\ftenant_scope\x18\x11 \x01(\bR\vtenantScope\x12#\n" +
-	"\rmasked_fields\x18\x12 \x03(\tR\fmaskedFields\"\xdf\x02\n" +
+	"\rmasked_fields\x18\x12 \x03(\tR\fmaskedFields\x12a\n" +
+	"\x14attribute_predicates\x18\x13 \x03(\v2..bpmp.authorization.v1.AttributeScopePredicateR\x13attributePredicates\"\xdf\x02\n" +
 	"\x1eAuthorizationRevokeEpochUpdate\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x19\n" +
@@ -2425,7 +2825,24 @@ const file_bpmp_authorization_v1_authorization_proto_rawDesc = "" +
 	"\x19AuthorizationPolicyEffect\x12+\n" +
 	"'AUTHORIZATION_POLICY_EFFECT_UNSPECIFIED\x10\x00\x12%\n" +
 	"!AUTHORIZATION_POLICY_EFFECT_ALLOW\x10\x01\x12$\n" +
-	" AUTHORIZATION_POLICY_EFFECT_DENY\x10\x02B\x82\x02\n" +
+	" AUTHORIZATION_POLICY_EFFECT_DENY\x10\x02*\xc0\x01\n" +
+	"\x12AttributeValueType\x12$\n" +
+	" ATTRIBUTE_VALUE_TYPE_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bATTRIBUTE_VALUE_TYPE_STRING\x10\x01\x12$\n" +
+	" ATTRIBUTE_VALUE_TYPE_STRING_LIST\x10\x02\x12\x1e\n" +
+	"\x1aATTRIBUTE_VALUE_TYPE_INT64\x10\x03\x12\x1d\n" +
+	"\x19ATTRIBUTE_VALUE_TYPE_BOOL\x10\x04*\xf3\x01\n" +
+	"\x16AttributeScopeOperator\x12(\n" +
+	"$ATTRIBUTE_SCOPE_OPERATOR_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bATTRIBUTE_SCOPE_OPERATOR_EQ\x10\x01\x12\x1f\n" +
+	"\x1bATTRIBUTE_SCOPE_OPERATOR_IN\x10\x02\x12)\n" +
+	"%ATTRIBUTE_SCOPE_OPERATOR_CONTAINS_ANY\x10\x03\x12 \n" +
+	"\x1cATTRIBUTE_SCOPE_OPERATOR_GTE\x10\x04\x12 \n" +
+	"\x1cATTRIBUTE_SCOPE_OPERATOR_LTE\x10\x05*\x8e\x01\n" +
+	"\x14AttributeValueSource\x12&\n" +
+	"\"ATTRIBUTE_VALUE_SOURCE_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eATTRIBUTE_VALUE_SOURCE_LITERAL\x10\x01\x12*\n" +
+	"&ATTRIBUTE_VALUE_SOURCE_ACTOR_ATTRIBUTE\x10\x02B\x82\x02\n" +
 	"\x19com.bpmp.authorization.v1B\x12AuthorizationProtoP\x01Z[github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1;authorizationv1\xa2\x02\x03BAX\xaa\x02\x15Bpmp.Authorization.V1\xca\x02\x15Bpmp\\Authorization\\V1\xe2\x02!Bpmp\\Authorization\\V1\\GPBMetadata\xea\x02\x17Bpmp::Authorization::V1b\x06proto3"
 
 var (
@@ -2440,49 +2857,62 @@ func file_bpmp_authorization_v1_authorization_proto_rawDescGZIP() []byte {
 	return file_bpmp_authorization_v1_authorization_proto_rawDescData
 }
 
-var file_bpmp_authorization_v1_authorization_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_bpmp_authorization_v1_authorization_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_bpmp_authorization_v1_authorization_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_bpmp_authorization_v1_authorization_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_bpmp_authorization_v1_authorization_proto_goTypes = []any{
 	(ActorProofType)(0),                              // 0: bpmp.authorization.v1.ActorProofType
 	(AuthorizationDecisionType)(0),                   // 1: bpmp.authorization.v1.AuthorizationDecisionType
 	(AuthorizationPolicyEffect)(0),                   // 2: bpmp.authorization.v1.AuthorizationPolicyEffect
-	(*ActorProof)(nil),                               // 3: bpmp.authorization.v1.ActorProof
-	(*WorkloadProof)(nil),                            // 4: bpmp.authorization.v1.WorkloadProof
-	(*SignedActorContext)(nil),                       // 5: bpmp.authorization.v1.SignedActorContext
-	(*SignedWorkloadContext)(nil),                    // 6: bpmp.authorization.v1.SignedWorkloadContext
-	(*TransitionResource)(nil),                       // 7: bpmp.authorization.v1.TransitionResource
-	(*AuthorizationContext)(nil),                     // 8: bpmp.authorization.v1.AuthorizationContext
-	(*AuthorizationDecision)(nil),                    // 9: bpmp.authorization.v1.AuthorizationDecision
-	(*AuthorizationAuditRecord)(nil),                 // 10: bpmp.authorization.v1.AuthorizationAuditRecord
-	(*AuthorizationPolicyGrant)(nil),                 // 11: bpmp.authorization.v1.AuthorizationPolicyGrant
-	(*ActorRevokeEpoch)(nil),                         // 12: bpmp.authorization.v1.ActorRevokeEpoch
-	(*AuthorizationPolicyBundle)(nil),                // 13: bpmp.authorization.v1.AuthorizationPolicyBundle
-	(*AuthorizationResourceDefinition)(nil),          // 14: bpmp.authorization.v1.AuthorizationResourceDefinition
-	(*AuthorizationPolicyBundlePublication)(nil),     // 15: bpmp.authorization.v1.AuthorizationPolicyBundlePublication
-	(*AuthorizationPolicyBundleAcknowledgement)(nil), // 16: bpmp.authorization.v1.AuthorizationPolicyBundleAcknowledgement
-	(*AuthorizationResourceGrant)(nil),               // 17: bpmp.authorization.v1.AuthorizationResourceGrant
-	(*AuthorizationRevokeEpochUpdate)(nil),           // 18: bpmp.authorization.v1.AuthorizationRevokeEpochUpdate
-	(*AuthorizationQueryRevokeEvent)(nil),            // 19: bpmp.authorization.v1.AuthorizationQueryRevokeEvent
-	(*AuthorizationQueryRevokeDeadLetter)(nil),       // 20: bpmp.authorization.v1.AuthorizationQueryRevokeDeadLetter
+	(AttributeValueType)(0),                          // 3: bpmp.authorization.v1.AttributeValueType
+	(AttributeScopeOperator)(0),                      // 4: bpmp.authorization.v1.AttributeScopeOperator
+	(AttributeValueSource)(0),                        // 5: bpmp.authorization.v1.AttributeValueSource
+	(*ActorProof)(nil),                               // 6: bpmp.authorization.v1.ActorProof
+	(*WorkloadProof)(nil),                            // 7: bpmp.authorization.v1.WorkloadProof
+	(*ActorAttribute)(nil),                           // 8: bpmp.authorization.v1.ActorAttribute
+	(*SignedActorContext)(nil),                       // 9: bpmp.authorization.v1.SignedActorContext
+	(*SignedWorkloadContext)(nil),                    // 10: bpmp.authorization.v1.SignedWorkloadContext
+	(*TransitionResource)(nil),                       // 11: bpmp.authorization.v1.TransitionResource
+	(*AuthorizationContext)(nil),                     // 12: bpmp.authorization.v1.AuthorizationContext
+	(*AuthorizationDecision)(nil),                    // 13: bpmp.authorization.v1.AuthorizationDecision
+	(*AuthorizationAuditRecord)(nil),                 // 14: bpmp.authorization.v1.AuthorizationAuditRecord
+	(*AuthorizationPolicyGrant)(nil),                 // 15: bpmp.authorization.v1.AuthorizationPolicyGrant
+	(*ActorRevokeEpoch)(nil),                         // 16: bpmp.authorization.v1.ActorRevokeEpoch
+	(*AuthorizationPolicyBundle)(nil),                // 17: bpmp.authorization.v1.AuthorizationPolicyBundle
+	(*ResourceAttributeScope)(nil),                   // 18: bpmp.authorization.v1.ResourceAttributeScope
+	(*AttributeScopePredicate)(nil),                  // 19: bpmp.authorization.v1.AttributeScopePredicate
+	(*AuthorizationResourceDefinition)(nil),          // 20: bpmp.authorization.v1.AuthorizationResourceDefinition
+	(*AuthorizationPolicyBundlePublication)(nil),     // 21: bpmp.authorization.v1.AuthorizationPolicyBundlePublication
+	(*AuthorizationPolicyBundleAcknowledgement)(nil), // 22: bpmp.authorization.v1.AuthorizationPolicyBundleAcknowledgement
+	(*AuthorizationResourceGrant)(nil),               // 23: bpmp.authorization.v1.AuthorizationResourceGrant
+	(*AuthorizationRevokeEpochUpdate)(nil),           // 24: bpmp.authorization.v1.AuthorizationRevokeEpochUpdate
+	(*AuthorizationQueryRevokeEvent)(nil),            // 25: bpmp.authorization.v1.AuthorizationQueryRevokeEvent
+	(*AuthorizationQueryRevokeDeadLetter)(nil),       // 26: bpmp.authorization.v1.AuthorizationQueryRevokeDeadLetter
 }
 var file_bpmp_authorization_v1_authorization_proto_depIdxs = []int32{
 	0,  // 0: bpmp.authorization.v1.ActorProof.type:type_name -> bpmp.authorization.v1.ActorProofType
-	3,  // 1: bpmp.authorization.v1.AuthorizationContext.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
-	4,  // 2: bpmp.authorization.v1.AuthorizationContext.workload_proof:type_name -> bpmp.authorization.v1.WorkloadProof
-	7,  // 3: bpmp.authorization.v1.AuthorizationContext.resource:type_name -> bpmp.authorization.v1.TransitionResource
-	1,  // 4: bpmp.authorization.v1.AuthorizationDecision.decision:type_name -> bpmp.authorization.v1.AuthorizationDecisionType
-	1,  // 5: bpmp.authorization.v1.AuthorizationAuditRecord.decision:type_name -> bpmp.authorization.v1.AuthorizationDecisionType
-	2,  // 6: bpmp.authorization.v1.AuthorizationPolicyGrant.effect:type_name -> bpmp.authorization.v1.AuthorizationPolicyEffect
-	11, // 7: bpmp.authorization.v1.AuthorizationPolicyBundle.grants:type_name -> bpmp.authorization.v1.AuthorizationPolicyGrant
-	12, // 8: bpmp.authorization.v1.AuthorizationPolicyBundle.actor_revoke_epochs:type_name -> bpmp.authorization.v1.ActorRevokeEpoch
-	17, // 9: bpmp.authorization.v1.AuthorizationPolicyBundle.resource_grants:type_name -> bpmp.authorization.v1.AuthorizationResourceGrant
-	14, // 10: bpmp.authorization.v1.AuthorizationPolicyBundle.resource_catalog:type_name -> bpmp.authorization.v1.AuthorizationResourceDefinition
-	2,  // 11: bpmp.authorization.v1.AuthorizationResourceGrant.effect:type_name -> bpmp.authorization.v1.AuthorizationPolicyEffect
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	8,  // 1: bpmp.authorization.v1.SignedActorContext.attributes:type_name -> bpmp.authorization.v1.ActorAttribute
+	6,  // 2: bpmp.authorization.v1.AuthorizationContext.actor_proof:type_name -> bpmp.authorization.v1.ActorProof
+	7,  // 3: bpmp.authorization.v1.AuthorizationContext.workload_proof:type_name -> bpmp.authorization.v1.WorkloadProof
+	11, // 4: bpmp.authorization.v1.AuthorizationContext.resource:type_name -> bpmp.authorization.v1.TransitionResource
+	1,  // 5: bpmp.authorization.v1.AuthorizationDecision.decision:type_name -> bpmp.authorization.v1.AuthorizationDecisionType
+	1,  // 6: bpmp.authorization.v1.AuthorizationAuditRecord.decision:type_name -> bpmp.authorization.v1.AuthorizationDecisionType
+	2,  // 7: bpmp.authorization.v1.AuthorizationPolicyGrant.effect:type_name -> bpmp.authorization.v1.AuthorizationPolicyEffect
+	15, // 8: bpmp.authorization.v1.AuthorizationPolicyBundle.grants:type_name -> bpmp.authorization.v1.AuthorizationPolicyGrant
+	16, // 9: bpmp.authorization.v1.AuthorizationPolicyBundle.actor_revoke_epochs:type_name -> bpmp.authorization.v1.ActorRevokeEpoch
+	23, // 10: bpmp.authorization.v1.AuthorizationPolicyBundle.resource_grants:type_name -> bpmp.authorization.v1.AuthorizationResourceGrant
+	20, // 11: bpmp.authorization.v1.AuthorizationPolicyBundle.resource_catalog:type_name -> bpmp.authorization.v1.AuthorizationResourceDefinition
+	3,  // 12: bpmp.authorization.v1.ResourceAttributeScope.value_type:type_name -> bpmp.authorization.v1.AttributeValueType
+	4,  // 13: bpmp.authorization.v1.ResourceAttributeScope.supported_operators:type_name -> bpmp.authorization.v1.AttributeScopeOperator
+	4,  // 14: bpmp.authorization.v1.AttributeScopePredicate.operator:type_name -> bpmp.authorization.v1.AttributeScopeOperator
+	5,  // 15: bpmp.authorization.v1.AttributeScopePredicate.value_source:type_name -> bpmp.authorization.v1.AttributeValueSource
+	18, // 16: bpmp.authorization.v1.AuthorizationResourceDefinition.supported_attribute_scopes:type_name -> bpmp.authorization.v1.ResourceAttributeScope
+	2,  // 17: bpmp.authorization.v1.AuthorizationResourceGrant.effect:type_name -> bpmp.authorization.v1.AuthorizationPolicyEffect
+	19, // 18: bpmp.authorization.v1.AuthorizationResourceGrant.attribute_predicates:type_name -> bpmp.authorization.v1.AttributeScopePredicate
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_bpmp_authorization_v1_authorization_proto_init() }
@@ -2495,8 +2925,8 @@ func file_bpmp_authorization_v1_authorization_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bpmp_authorization_v1_authorization_proto_rawDesc), len(file_bpmp_authorization_v1_authorization_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   18,
+			NumEnums:      6,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

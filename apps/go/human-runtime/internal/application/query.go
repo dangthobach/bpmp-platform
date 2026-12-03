@@ -52,6 +52,49 @@ type AssignmentPolicyPage struct {
 	Next     *AssignmentPolicyCursor
 }
 
+type WorkItemFilter struct {
+	ProductCode      string
+	ApplicationCode  string
+	WorkflowType     string
+	NodeID           string
+	TimeType         string // created | updated | sla_deadline
+	FromTime         *time.Time
+	ToTime           *time.Time
+	Keyword          string
+	IncludeCompleted bool
+	SortBy           string // updated_at | created_at | record_code | customer_code | customer_name | branch_code | branch_name | node_id | created_by
+	SortDir          string // asc | desc
+}
+
+func (f WorkItemFilter) HasFilterOrCustomSort() bool {
+	return f.ProductCode != "" || f.ApplicationCode != "" || f.WorkflowType != "" ||
+		f.NodeID != "" || f.FromTime != nil || f.ToTime != nil || f.Keyword != "" ||
+		f.IncludeCompleted || (f.SortBy != "" && f.SortBy != "updated_at") || f.SortDir == "asc"
+}
+
+type ProductFacetCount struct {
+	ProductCode string
+	Count       uint64
+}
+
+type ApplicationFacetCount struct {
+	ProductCode     string
+	ApplicationCode string
+	Count           uint64
+}
+
+type WorkItemFacets struct {
+	MyCount       uint64
+	TotalCount    uint64
+	ByProduct     []ProductFacetCount
+	ByApplication []ApplicationFacetCount
+}
+
+type FilteredWorkItemQueryPort interface {
+	ListWorkItemsFiltered(context.Context, string, string, []string, WorkItemListScope, WorkItemFilter, int, *PageCursor) ([]domain.WorkItem, *PageCursor, uint64, error)
+	GetWorkItemFacets(context.Context, string, string, []string, bool) (WorkItemFacets, error)
+}
+
 type QueryPort interface {
 	GetWorkItem(context.Context, string, string) (domain.WorkItem, error)
 	ListWorkItems(context.Context, string, string, []string, WorkItemListScope, int, *PageCursor) ([]domain.WorkItem, *PageCursor, error)

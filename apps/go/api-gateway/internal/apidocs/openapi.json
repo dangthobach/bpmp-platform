@@ -61,52 +61,321 @@
       "put": {
         "summary": "Update an IdP-linked tenant access profile",
         "operationId": "updateIdentityProfile",
-        "tags": ["Identity"],
-        "parameters": [{"name":"userID","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","maxLength":200}}],
-        "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","required":["username","issuer","subject","active","expected_version"],"properties":{"username":{"type":"string","maxLength":100},"issuer":{"type":"string","maxLength":512},"subject":{"type":"string","maxLength":255},"active":{"type":"boolean"},"expected_version":{"type":"integer","minimum":0}}}}}},
-        "responses": {"200":{"description":"Updated profile"},"409":{"description":"Version or IdP link conflict"},"422":{"description":"Invalid request"}}
+        "tags": [
+          "Identity"
+        ],
+        "parameters": [
+          {
+            "name": "userID",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "issuer",
+                  "subject",
+                  "active",
+                  "expected_version"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "issuer": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "subject": {
+                    "type": "string",
+                    "maxLength": 255
+                  },
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated profile"
+          },
+          "409": {
+            "description": "Version or IdP link conflict"
+          },
+          "422": {
+            "description": "Invalid request"
+          }
+        }
       }
     },
     "/v1/access/users/{userID}/roles/{roleID}": {
-      "parameters": [{"name":"userID","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},{"name":"roleID","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","maxLength":200}}],
-      "post": {"summary":"Assign a tenant role to an access profile","operationId":"assignIdentityRole","tags":["Identity"],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["expected_version"],"properties":{"expected_version":{"type":"integer","minimum":0}}}}}},"responses":{"200":{"description":"Role assigned"},"409":{"description":"Version or idempotency conflict"},"422":{"description":"Invalid request"}}},
-      "delete": {"summary":"Revoke a tenant role from an access profile","operationId":"revokeIdentityRole","tags":["Identity"],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["expected_version"],"properties":{"expected_version":{"type":"integer","minimum":0}}}}}},"responses":{"200":{"description":"Role revoked"},"409":{"description":"Version or idempotency conflict"},"422":{"description":"Invalid request"}}}
+      "parameters": [
+        {
+          "name": "userID",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "roleID",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "Idempotency-Key",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      ],
+      "post": {
+        "summary": "Assign a tenant role to an access profile",
+        "operationId": "assignIdentityRole",
+        "tags": [
+          "Identity"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expected_version"
+                ],
+                "properties": {
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Role assigned"
+          },
+          "409": {
+            "description": "Version or idempotency conflict"
+          },
+          "422": {
+            "description": "Invalid request"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Revoke a tenant role from an access profile",
+        "operationId": "revokeIdentityRole",
+        "tags": [
+          "Identity"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expected_version"
+                ],
+                "properties": {
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Role revoked"
+          },
+          "409": {
+            "description": "Version or idempotency conflict"
+          },
+          "422": {
+            "description": "Invalid request"
+          }
+        }
+      }
     },
     "/auth/oidc/login": {
       "get": {
         "summary": "Start an OIDC Authorization Code flow with PKCE",
         "operationId": "startOIDCLogin",
-        "tags": ["Authentication"],
-        "parameters": [{"name":"tenant_id","in":"query","required":false,"schema":{"type":"string","format":"uuid"}}],
-        "responses": {"302":{"description":"Redirect to configured OIDC provider"},"400":{"description":"Invalid login request"},"409":{"description":"Session exists or tenant selection is required"},"429":{"description":"Rate limited"}}
+        "tags": [
+          "Authentication"
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to configured OIDC provider"
+          },
+          "400": {
+            "description": "Invalid login request"
+          },
+          "409": {
+            "description": "Session exists or tenant selection is required"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
       }
     },
     "/auth/oidc/callback": {
       "get": {
         "summary": "Complete OIDC callback and establish a BPMP browser session",
         "operationId": "completeOIDCLogin",
-        "tags": ["Authentication"],
-        "parameters": [{"name":"code","in":"query","required":true,"schema":{"type":"string"}},{"name":"state","in":"query","required":true,"schema":{"type":"string"}}],
-        "responses": {"303":{"description":"Session created; redirect to application"},"401":{"description":"Invalid or expired OIDC transaction"},"403":{"description":"No active tenant access profile"},"409":{"description":"Tenant selection required"},"502":{"description":"Identity service unavailable"}}
+        "tags": [
+          "Authentication"
+        ],
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Session created; redirect to application"
+          },
+          "401": {
+            "description": "Invalid or expired OIDC transaction"
+          },
+          "403": {
+            "description": "No active tenant access profile"
+          },
+          "409": {
+            "description": "Tenant selection required"
+          },
+          "502": {
+            "description": "Identity service unavailable"
+          }
+        }
       }
     },
     "/auth/session/logout": {
       "post": {
         "summary": "Destroy the current BPMP browser session",
         "operationId": "logoutBrowserSession",
-        "tags": ["Authentication"],
-        "security": [{"bffSession":[]}],
-        "parameters": [{"name":"X-CSRF-Token","in":"header","required":true,"schema":{"type":"string"}}],
-        "responses": {"204":{"description":"Session destroyed"},"403":{"description":"CSRF validation failed"},"502":{"description":"Session store unavailable"}}
+        "tags": [
+          "Authentication"
+        ],
+        "security": [
+          {
+            "bffSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session destroyed"
+          },
+          "403": {
+            "description": "CSRF validation failed"
+          },
+          "502": {
+            "description": "Session store unavailable"
+          }
+        }
       }
     },
     "/auth/session": {
       "get": {
         "summary": "Resolve the current server-managed browser session",
         "operationId": "getBrowserSession",
-        "tags": ["Authentication"],
-        "security": [{"bffSession":[]}],
-        "responses": {"200":{"description":"Tenant and actor identity for the current session"},"401":{"description":"No active browser session"},"502":{"description":"Session store unavailable"}}
+        "tags": [
+          "Authentication"
+        ],
+        "security": [
+          {
+            "bffSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tenant and actor identity for the current session"
+          },
+          "401": {
+            "description": "No active browser session"
+          },
+          "502": {
+            "description": "Session store unavailable"
+          }
+        }
       }
     },
     "/v1/runtime/browser-configuration": {
@@ -1913,34 +2182,177 @@
     },
     "/v1/work-items/{workItemID}/history": {
       "parameters": [
-        {"name":"workItemID","in":"path","required":true,"schema":{"$ref":"#/components/schemas/Identifier"}},
-        {"$ref":"#/components/parameters/TenantID"},
-        {"$ref":"#/components/parameters/CorrelationID"}
+        {
+          "name": "workItemID",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Identifier"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/TenantID"
+        },
+        {
+          "$ref": "#/components/parameters/CorrelationID"
+        }
       ],
       "get": {
-        "summary":"Read the bounded work-item timeline from Engine events and Human Runtime audit",
-        "operationId":"getWorkItemHistory",
-        "tags":["Human Work"],
-        "parameters":[
-          {"name":"page_size","in":"query","required":false,"schema":{"type":"integer","minimum":1,"maximum":100}},
-          {"name":"page_token","in":"query","required":false,"schema":{"type":"string","maxLength":2048}}
+        "summary": "Read the bounded work-item timeline from Engine events and Human Runtime audit",
+        "operationId": "getWorkItemHistory",
+        "tags": [
+          "Human Work"
         ],
-        "responses":{"200":{"description":"Timeline page and Engine watermark"},"400":{"$ref":"#/components/responses/BadRequest"},"403":{"$ref":"#/components/responses/Forbidden"},"502":{"$ref":"#/components/responses/UpstreamUnavailable"}}
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Timeline page and Engine watermark"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
       }
     },
     "/v1/work-items/bulk": {
-      "parameters":[
-        {"$ref":"#/components/parameters/TenantID"},
-        {"$ref":"#/components/parameters/CorrelationID"},
-        {"$ref":"#/components/parameters/CommandID"},
-        {"$ref":"#/components/parameters/IdempotencyKey"}
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TenantID"
+        },
+        {
+          "$ref": "#/components/parameters/CorrelationID"
+        },
+        {
+          "$ref": "#/components/parameters/CommandID"
+        },
+        {
+          "$ref": "#/components/parameters/IdempotencyKey"
+        }
       ],
       "post": {
-        "summary":"Apply a bounded partial-mode work-item mutation with durable per-item receipts",
-        "operationId":"bulkMutateWorkItems",
-        "tags":["Human Work"],
-        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["mode","action","items"],"properties":{"mode":{"type":"string","enum":["PARTIAL","ATOMIC"]},"action":{"type":"string","enum":["CLAIM","UNCLAIM","COMPLETE","DELEGATE"]},"items":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","required":["work_item_id","expected_version"],"properties":{"work_item_id":{"$ref":"#/components/schemas/Identifier"},"expected_version":{"type":"integer","minimum":1},"decision":{"type":"string"},"form_version_id":{"type":"string"},"outputs":{"type":"array","items":{"type":"object"}},"assignee_id":{"type":"string"},"candidate_group":{"type":"string"},"reason":{"type":"string"}}}}}}}}},
-        "responses":{"200":{"description":"Durable operation status and per-item receipts"},"400":{"$ref":"#/components/responses/BadRequest"},"403":{"$ref":"#/components/responses/Forbidden"},"409":{"description":"Idempotency conflict"},"502":{"$ref":"#/components/responses/UpstreamUnavailable"}}
+        "summary": "Apply a bounded partial-mode work-item mutation with durable per-item receipts",
+        "operationId": "bulkMutateWorkItems",
+        "tags": [
+          "Human Work"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "action",
+                  "items"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "PARTIAL",
+                      "ATOMIC"
+                    ]
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "CLAIM",
+                      "UNCLAIM",
+                      "COMPLETE",
+                      "DELEGATE"
+                    ]
+                  },
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "work_item_id",
+                        "expected_version"
+                      ],
+                      "properties": {
+                        "work_item_id": {
+                          "$ref": "#/components/schemas/Identifier"
+                        },
+                        "expected_version": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "decision": {
+                          "type": "string"
+                        },
+                        "form_version_id": {
+                          "type": "string"
+                        },
+                        "outputs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "assignee_id": {
+                          "type": "string"
+                        },
+                        "candidate_group": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable operation status and per-item receipts"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "Idempotency conflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
       }
     },
     "/v1/access/catalog/versions": {
@@ -3032,6 +3444,9 @@
           "200": {
             "description": "Authorized Authoring result"
           },
+          "201": {
+            "description": "Decision model created"
+          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -3046,9 +3461,6 @@
           },
           "503": {
             "description": "Authoring dependency unavailable"
-          },
-          "201": {
-            "description": "Decision model created"
           }
         },
         "x-capability": "authoring.createDecisionModel",
@@ -3178,6 +3590,9 @@
           "200": {
             "description": "Authorized Authoring result"
           },
+          "201": {
+            "description": "Draft validation result"
+          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -3192,9 +3607,6 @@
           },
           "503": {
             "description": "Authoring dependency unavailable"
-          },
-          "201": {
-            "description": "Draft validation result"
           }
         },
         "x-capability": "authoring.validateDecisionModel",
@@ -3978,6 +4390,16 @@
               }
             }
           },
+          "202": {
+            "description": "Durable deployment job accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -3992,16 +4414,6 @@
           },
           "503": {
             "description": "Authoring dependency unavailable"
-          },
-          "202": {
-            "description": "Durable deployment job accepted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
           }
         },
         "requestBody": {
@@ -4120,6 +4532,16 @@
               }
             }
           },
+          "202": {
+            "description": "Durable deployment job accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Unauthenticated"
           },
@@ -4134,16 +4556,6 @@
           },
           "503": {
             "description": "Authoring dependency unavailable"
-          },
-          "202": {
-            "description": "Durable deployment job accepted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
           }
         }
       }
@@ -4166,14 +4578,14 @@
           "400": {
             "description": "Invalid request"
           },
+          "401": {
+            "description": "Unauthenticated"
+          },
           "403": {
             "description": "Forbidden"
           },
           "502": {
             "description": "Upstream unavailable"
-          },
-          "401": {
-            "description": "Unauthenticated"
           },
           "503": {
             "description": "Authoring dependency unavailable"
@@ -4190,6 +4602,386 @@
             }
           }
         ]
+      }
+    },
+    "/v1/access/roles": {
+      "get": {
+        "operationId": "listAuthorizationRolesDirect",
+        "tags": [
+          "Access Control"
+        ],
+        "summary": "List tenant RBAC roles",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "authz.catalog.read"
+      },
+      "post": {
+        "operationId": "createAuthorizationRole",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "createAuthorizationRole",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/access/permissions": {
+      "get": {
+        "operationId": "listAuthorizationPermissions",
+        "tags": [
+          "Access Control"
+        ],
+        "summary": "List tenant RBAC permissions",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "authz.catalog.read"
+      },
+      "post": {
+        "operationId": "createAuthorizationPermission",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "createAuthorizationPermission",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/access/resources": {
+      "get": {
+        "operationId": "listAuthorizationResources",
+        "tags": [
+          "Access Control"
+        ],
+        "summary": "List tenant registered resource types",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "authz.catalog.read"
+      }
+    },
+    "/v1/access/users/{userID}/effective-permissions": {
+      "get": {
+        "operationId": "getUserEffectivePermissions",
+        "tags": [
+          "Identity"
+        ],
+        "summary": "Get effective permissions for a user including inherited roles",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "identity.permissions.read"
+      }
+    },
+    "/v1/access/users/{userID}/reset-password": {
+      "post": {
+        "operationId": "resetUserPassword",
+        "tags": [
+          "Identity"
+        ],
+        "summary": "Dispatch auditable password reset request for a user",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "identity.password.reset"
+      }
+    },
+    "/v1/access/users/{userID}/sessions": {
+      "get": {
+        "operationId": "listUserSessions",
+        "tags": [
+          "Identity"
+        ],
+        "summary": "List active sessions for a user",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "identity.session.read"
+      }
+    },
+    "/v1/access/users/{userID}/sessions/{sessionID}": {
+      "delete": {
+        "operationId": "revokeUserSession",
+        "tags": [
+          "Identity"
+        ],
+        "summary": "Revoke an active user session immediately",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "identity.session.revoke"
+      }
+    },
+    "/v1/me/preferences": {
+      "get": {
+        "operationId": "getMyPreferences",
+        "tags": [
+          "User Preferences"
+        ],
+        "summary": "Get current actor UI and sidebar preferences",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "user.preferences.read"
+      },
+      "put": {
+        "operationId": "putMyPreferences",
+        "tags": [
+          "User Preferences"
+        ],
+        "summary": "Update current actor UI and sidebar preferences",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "user.preferences.write"
+      }
+    },
+    "/v1/access/users/{userID}/attributes": {
+      "get": {
+        "operationId": "getUserAttributes",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "getUserAttributes",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "put": {
+        "operationId": "replaceUserAttributes",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "replaceUserAttributes",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/access/users/by-attribute": {
+      "get": {
+        "operationId": "lookupUsersByAttribute",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "lookupUsersByAttribute",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/access/attribute-definitions": {
+      "get": {
+        "operationId": "listAttributeDefinitions",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "listAttributeDefinitions",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "upsertAttributeDefinition",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "upsertAttributeDefinition",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/access/revoke": {
+      "post": {
+        "operationId": "revokeUserAccess",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "revokeUserAccess",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/access/revoke/{userID}": {
+      "delete": {
+        "operationId": "clearUserRevocation",
+        "tags": [
+          "Platform"
+        ],
+        "summary": "clearUserRevocation",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/work-items/facets": {
+      "get": {
+        "operationId": "getWorkItemFacets",
+        "tags": [
+          "Human Tasks"
+        ],
+        "summary": "Get work-item facet counts by product and application",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "x-capability": "task.read"
       }
     }
   },
@@ -7229,8 +8021,8 @@
           {
             "type": "integer",
             "format": "int64",
-            "minimum": -9223372036854775808,
-            "maximum": 9223372036854775807
+            "minimum": -9223372036854776000,
+            "maximum": 9223372036854776000
           },
           {
             "type": "string"

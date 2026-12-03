@@ -263,7 +263,7 @@ func (h *Handler) Routes() http.Handler {
 		if definition.configuration && h.configurationProxy == nil {
 			continue
 		}
-		if strings.HasPrefix(definition.Path, "/v1/access/") && h.authorizationProxy == nil {
+		if (strings.HasPrefix(definition.Path, "/v1/access/") || strings.HasPrefix(definition.Path, "/v1/me/")) && h.authorizationProxy == nil {
 			continue
 		}
 		if strings.HasPrefix(definition.Path, "/v1/authoring/") && h.authoring == nil {
@@ -298,10 +298,19 @@ var publicOperationDefinitions = []publicOperationDefinition{
 	{PublicOperation{http.MethodGet, "/v1/access/catalog/entries", "listAuthorizationCatalogEntries"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodGet, "/v1/access/catalog/roles", "listAuthorizationRoles"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodGet, "/v1/access/users", "listIdentityUsers"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodGet, "/v1/access/roles", "listAuthorizationRolesDirect"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodGet, "/v1/access/permissions", "listAuthorizationPermissions"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodGet, "/v1/access/resources", "listAuthorizationResources"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodPost, "/v1/access/identity/profiles", "provisionIdentityProfile"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodPut, "/v1/access/identity/profiles/{userID}", "updateIdentityProfile"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodPost, "/v1/access/users/{userID}/roles/{roleID}", "assignIdentityRole"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodDelete, "/v1/access/users/{userID}/roles/{roleID}", "revokeIdentityRole"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodGet, "/v1/access/users/{userID}/effective-permissions", "getUserEffectivePermissions"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodPost, "/v1/access/users/{userID}/reset-password", "resetUserPassword"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodGet, "/v1/access/users/{userID}/sessions", "listUserSessions"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodDelete, "/v1/access/users/{userID}/sessions/{sessionID}", "revokeUserSession"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodGet, "/v1/me/preferences", "getMyPreferences"}, (*Handler).authorizationCatalog, false},
+	{PublicOperation{http.MethodPut, "/v1/me/preferences", "putMyPreferences"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodGet, "/v1/access/users/{userID}/attributes", "getUserAttributes"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodPut, "/v1/access/users/{userID}/attributes", "replaceUserAttributes"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodGet, "/v1/access/users/by-attribute", "lookupUsersByAttribute"}, (*Handler).authorizationCatalog, false},
@@ -323,6 +332,7 @@ var publicOperationDefinitions = []publicOperationDefinition{
 	{PublicOperation{http.MethodGet, "/v1/access/catalog/versions/{versionID}/bundle", "downloadAuthorizationBundle"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodPost, "/v1/workflows/{workflowType}/instances", "startWorkflow"}, (*Handler).startWorkflow, false},
 	{PublicOperation{http.MethodGet, "/v1/work-items", "listWorkItems"}, (*Handler).listWorkItems, false},
+	{PublicOperation{http.MethodGet, "/v1/work-items/facets", "getWorkItemFacets"}, (*Handler).getWorkItemFacets, false},
 	{PublicOperation{http.MethodGet, "/v1/authoring/process-models", "listProcessModels"}, (*Handler).listProcessModels, false},
 	{PublicOperation{http.MethodPost, "/v1/authoring/process-models", "createProcessModel"}, (*Handler).createProcessModel, false},
 	{PublicOperation{http.MethodGet, "/v1/authoring/process-models/{processModelID}", "getProcessModel"}, (*Handler).getProcessModel, false},
@@ -883,14 +893,45 @@ func (h *Handler) listWorkItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInvalid)
 		return
 	}
+	q := r.URL.Query()
+	var fromEpochMS, toEpochMS uint64
+	if rawFrom := strings.TrimSpace(q.Get("from_epoch_ms")); rawFrom != "" {
+		parsed, parseErr := strconv.ParseUint(rawFrom, 10, 64)
+		if parseErr != nil {
+			writeError(w, errInvalid)
+			return
+		}
+		fromEpochMS = parsed
+	}
+	if rawTo := strings.TrimSpace(q.Get("to_epoch_ms")); rawTo != "" {
+		parsed, parseErr := strconv.ParseUint(rawTo, 10, 64)
+		if parseErr != nil {
+			writeError(w, errInvalid)
+			return
+		}
+		toEpochMS = parsed
+	}
+	includeCompleted := strings.EqualFold(strings.TrimSpace(q.Get("include_completed")), "true")
+
 	response, err := invokeUpstream(h, upstreamContext(r, scope), scope, humanDependency,
 		func(ctx context.Context) (*humanv1.ListWorkItemsResponse, error) {
 			return h.human.ListWorkItems(ctx, &humanv1.ListWorkItemsRequest{
-				TenantId:   scope.tenantID,
-				PageSize:   pageSize,
-				PageToken:  r.URL.Query().Get("page_token"),
-				ActorProof: actorProof(scope),
-				Scope:      listScope,
+				TenantId:         scope.tenantID,
+				PageSize:         pageSize,
+				PageToken:        q.Get("page_token"),
+				ActorProof:       actorProof(scope),
+				Scope:            listScope,
+				ProductCode:      strings.TrimSpace(q.Get("product_code")),
+				ApplicationCode:  strings.TrimSpace(q.Get("application_code")),
+				WorkflowType:     strings.TrimSpace(q.Get("workflow_type")),
+				NodeId:           strings.TrimSpace(q.Get("node_id")),
+				TimeType:         strings.TrimSpace(q.Get("time_type")),
+				FromEpochMs:      fromEpochMS,
+				ToEpochMs:        toEpochMS,
+				Keyword:          strings.TrimSpace(q.Get("keyword")),
+				IncludeCompleted: includeCompleted,
+				SortBy:           strings.TrimSpace(q.Get("sort_by")),
+				SortDir:          strings.TrimSpace(q.Get("sort_dir")),
 			})
 		})
 	if err != nil {
@@ -898,6 +939,33 @@ func (h *Handler) listWorkItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) getWorkItemFacets(w http.ResponseWriter, r *http.Request) {
+	setCorrelationHeader(w, r)
+	scope, err := h.authenticateQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	includeCompleted := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_completed")), "true")
+	if client, ok := h.human.(humanv1.HumanRuntimeServiceClient); ok {
+		response, callErr := invokeUpstream(h, upstreamContext(r, scope), scope, humanDependency,
+			func(ctx context.Context) (*humanv1.GetWorkItemFacetsResponse, error) {
+				return client.GetWorkItemFacets(ctx, &humanv1.GetWorkItemFacetsRequest{
+					TenantId:         scope.tenantID,
+					ActorProof:       actorProof(scope),
+					IncludeCompleted: includeCompleted,
+				})
+			})
+		if callErr != nil {
+			writeError(w, errUpstream)
+			return
+		}
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	writeJSON(w, http.StatusOK, &humanv1.GetWorkItemFacetsResponse{})
 }
 
 func (h *Handler) getWorkItem(w http.ResponseWriter, r *http.Request) {

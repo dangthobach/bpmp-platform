@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	HumanRuntimeService_GetWorkItem_FullMethodName            = "/bpmp.human.v1.HumanRuntimeService/GetWorkItem"
 	HumanRuntimeService_ListWorkItems_FullMethodName          = "/bpmp.human.v1.HumanRuntimeService/ListWorkItems"
+	HumanRuntimeService_GetWorkItemFacets_FullMethodName      = "/bpmp.human.v1.HumanRuntimeService/GetWorkItemFacets"
 	HumanRuntimeService_CompleteWorkItem_FullMethodName       = "/bpmp.human.v1.HumanRuntimeService/CompleteWorkItem"
 	HumanRuntimeService_DelegateWorkItem_FullMethodName       = "/bpmp.human.v1.HumanRuntimeService/DelegateWorkItem"
 	HumanRuntimeService_GetCase_FullMethodName                = "/bpmp.human.v1.HumanRuntimeService/GetCase"
@@ -38,6 +39,7 @@ const (
 type HumanRuntimeServiceClient interface {
 	GetWorkItem(ctx context.Context, in *GetWorkItemRequest, opts ...grpc.CallOption) (*GetWorkItemResponse, error)
 	ListWorkItems(ctx context.Context, in *ListWorkItemsRequest, opts ...grpc.CallOption) (*ListWorkItemsResponse, error)
+	GetWorkItemFacets(ctx context.Context, in *GetWorkItemFacetsRequest, opts ...grpc.CallOption) (*GetWorkItemFacetsResponse, error)
 	CompleteWorkItem(ctx context.Context, in *CompleteWorkItemRequest, opts ...grpc.CallOption) (*CompleteWorkItemResponse, error)
 	DelegateWorkItem(ctx context.Context, in *DelegateWorkItemRequest, opts ...grpc.CallOption) (*DelegateWorkItemResponse, error)
 	GetCase(ctx context.Context, in *GetCaseRequest, opts ...grpc.CallOption) (*GetCaseResponse, error)
@@ -71,6 +73,16 @@ func (c *humanRuntimeServiceClient) ListWorkItems(ctx context.Context, in *ListW
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListWorkItemsResponse)
 	err := c.cc.Invoke(ctx, HumanRuntimeService_ListWorkItems_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *humanRuntimeServiceClient) GetWorkItemFacets(ctx context.Context, in *GetWorkItemFacetsRequest, opts ...grpc.CallOption) (*GetWorkItemFacetsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWorkItemFacetsResponse)
+	err := c.cc.Invoke(ctx, HumanRuntimeService_GetWorkItemFacets_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +185,7 @@ func (c *humanRuntimeServiceClient) UpsertAssignmentPolicy(ctx context.Context, 
 type HumanRuntimeServiceServer interface {
 	GetWorkItem(context.Context, *GetWorkItemRequest) (*GetWorkItemResponse, error)
 	ListWorkItems(context.Context, *ListWorkItemsRequest) (*ListWorkItemsResponse, error)
+	GetWorkItemFacets(context.Context, *GetWorkItemFacetsRequest) (*GetWorkItemFacetsResponse, error)
 	CompleteWorkItem(context.Context, *CompleteWorkItemRequest) (*CompleteWorkItemResponse, error)
 	DelegateWorkItem(context.Context, *DelegateWorkItemRequest) (*DelegateWorkItemResponse, error)
 	GetCase(context.Context, *GetCaseRequest) (*GetCaseResponse, error)
@@ -197,6 +210,9 @@ func (UnimplementedHumanRuntimeServiceServer) GetWorkItem(context.Context, *GetW
 }
 func (UnimplementedHumanRuntimeServiceServer) ListWorkItems(context.Context, *ListWorkItemsRequest) (*ListWorkItemsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListWorkItems not implemented")
+}
+func (UnimplementedHumanRuntimeServiceServer) GetWorkItemFacets(context.Context, *GetWorkItemFacetsRequest) (*GetWorkItemFacetsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetWorkItemFacets not implemented")
 }
 func (UnimplementedHumanRuntimeServiceServer) CompleteWorkItem(context.Context, *CompleteWorkItemRequest) (*CompleteWorkItemResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompleteWorkItem not implemented")
@@ -278,6 +294,24 @@ func _HumanRuntimeService_ListWorkItems_Handler(srv interface{}, ctx context.Con
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(HumanRuntimeServiceServer).ListWorkItems(ctx, req.(*ListWorkItemsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HumanRuntimeService_GetWorkItemFacets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWorkItemFacetsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HumanRuntimeServiceServer).GetWorkItemFacets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HumanRuntimeService_GetWorkItemFacets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HumanRuntimeServiceServer).GetWorkItemFacets(ctx, req.(*GetWorkItemFacetsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -458,6 +492,10 @@ var HumanRuntimeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListWorkItems",
 			Handler:    _HumanRuntimeService_ListWorkItems_Handler,
+		},
+		{
+			MethodName: "GetWorkItemFacets",
+			Handler:    _HumanRuntimeService_GetWorkItemFacets_Handler,
 		},
 		{
 			MethodName: "CompleteWorkItem",
