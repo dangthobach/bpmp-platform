@@ -19,15 +19,16 @@ use bpmp_domain_core::{
     WorkflowVersion,
 };
 use bpmp_engine::{
-    BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort, BoundarySignal,
-    BoundarySignalKind, BoundarySubscriptionKey, CallActivityRuntimeError,
+    ActiveTimerInfo, BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort,
+    BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey, CallActivityRuntimeError,
     CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer, CommitOutcome, CommitRequest,
     CommittedResult, DeadLetterEntry, DeadLetterReplayError, EventCodec, EventEnvelope,
     GovernanceTransitionPlan, HistoryPage, HistoryReadPort, LoadedInstance, LocalTaskRuntimeError,
     LocalTaskRuntimeStorePort, OutboxError, OutboxRecord, OutboxStorePort,
     ProjectedBoundarySubscription, RemoteTask, RemoteTaskClaim, RemoteTaskClaimRequest,
-    RemoteTaskError, SignalEnqueueOutcome, SnapshotCodec, SnapshotEnvelope, StoreError,
-    TimerDispatchCompletion, TimerSchedule, WorkflowStorePort,
+    RemoteTaskError, SignalBroadcastError, SignalBroadcastStorePort, SignalEnqueueOutcome,
+    SnapshotCodec, SnapshotEnvelope, StoreError, TimerDispatchCompletion, TimerSchedule,
+    WorkflowStorePort,
 };
 use bpmp_governance_domain::{CompensationLedgerEntry, CompensationStatus, GovernanceAuditRef};
 use bpmp_payload_crypto::{CryptoError, EncryptedPayload, EncryptionContext, PayloadCryptoPort};
@@ -77,6 +78,7 @@ const OUTBOX_CHECKPOINT_KEY: &[u8] = b"publisher-checkpoint";
 const BOUNDARY_PROJECTION_CHECKPOINT_KEY: &[u8] = b"projection-checkpoint";
 const LOCAL_TASK_CHECKPOINT_KEY: &[u8] = b"checkpoint";
 const CALL_ACTIVITY_CHECKPOINT_KEY: &[u8] = b"call-activity-checkpoint";
+const SIGNAL_BROADCAST_CHECKPOINT_KEY: &[u8] = b"signal-broadcast-checkpoint";
 const RAFT_STATE_METADATA_KEY: &[u8] = b"metadata";
 
 const fn authoritative_column_families() -> &'static [&'static str] {
@@ -1552,6 +1554,249 @@ impl<C> RocksDbWorkflowStore<C> {
         ))
     }
 
+    /// Reads the durable tenant-wide signal broadcast coordinator checkpoint.
+    ///
+    /// # Errors
+    /// Returns [`SignalBroadcastError`] when storage cannot be read.
+    pub fn read_signal_broadcast_checkpoint(&self) -> Result<u64, SignalBroadcastError> {
+        read_meta_u64(&self.db, LOCAL_TASK_META_CF, SIGNAL_BROADCAST_CHECKPOINT_KEY)
+            .map_err(SignalBroadcastError::Store)
+    }
+
+    /// Prepares a Raft-replicated signal broadcast coordinator checkpoint advance.
+    ///
+    /// # Errors
+    /// Returns [`SignalBroadcastError`] for checkpoint conflict, out-of-range cursor, or storage failure.
+    pub fn prepare_signal_broadcast_checkpoint_batch(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<PreparedAtomicBatch, SignalBroadcastError> {
+        let current = self.read_signal_broadcast_checkpoint()?;
+        let tail = read_outbox_u64(&self.db, OUTBOX_TAIL_KEY)
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))?;
+        if current != expected {
+            return Err(SignalBroadcastError::CheckpointConflict);
+        }
+        if committed <= expected || committed > tail {
+            return Err(SignalBroadcastError::Store(
+                "signal broadcast checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        let mut preconditions = Vec::with_capacity(1);
+        add_current_value_precondition(
+            &mut preconditions,
+            LOCAL_TASK_META_CF,
+            SIGNAL_BROADCAST_CHECKPOINT_KEY.to_vec(),
+            Some(expected.to_be_bytes().as_slice()).filter(|_| expected > 0),
+        );
+        let command_id = format!("signal-broadcast-checkpoint:{expected}:{committed}");
+        let scope = format!("signal-broadcast-checkpoint/{expected}/{committed}").into_bytes();
+        Ok(PreparedAtomicBatch::new(
+            command_id,
+            scope,
+            preconditions,
+            vec![put_mutation(
+                LOCAL_TASK_META_CF,
+                SIGNAL_BROADCAST_CHECKPOINT_KEY.to_vec(),
+                committed.to_be_bytes().to_vec(),
+            )],
+            Vec::new(),
+        ))
+    }
+
+    /// Lists active timer subscriptions for a tenant (optionally filtered to one instance).
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError`] when storage cannot be read or decoded.
+    pub fn list_active_boundary_timers(
+        &self,
+        tenant_id: &TenantId,
+        instance_id: Option<&InstanceId>,
+        limit: usize,
+    ) -> Result<Vec<ActiveTimerInfo>, BoundaryRuntimeError> {
+        let cap = limit.max(1);
+        let mut result = Vec::new();
+        for item in self
+            .db
+            .iterator_cf(boundary_subscriptions_cf(&self.db)?, IteratorMode::Start)
+        {
+            if result.len() >= cap {
+                break;
+            }
+            let (_, value) = item.map_err(boundary_unavailable)?;
+            let record = decode_boundary_subscription(value.as_ref())?;
+            if record.timer_schedule.is_none() || record.tenant_id != tenant_id.as_str() {
+                continue;
+            }
+            if instance_id.is_some_and(|id| record.instance_id != id.as_str()) {
+                continue;
+            }
+            result.push(ActiveTimerInfo {
+                tenant_id: TenantId::new(record.tenant_id).map_err(boundary_identifier_error)?,
+                instance_id: InstanceId::new(record.instance_id)
+                    .map_err(boundary_identifier_error)?,
+                boundary_event_id: NodeId::new(record.boundary_event_id)
+                    .map_err(boundary_identifier_error)?,
+                attached_node_id: NodeId::new(record.attached_node_id)
+                    .map_err(boundary_identifier_error)?,
+                due_at_epoch_ms: record.available_at_epoch_ms,
+                attempts: record.attempts,
+                dead_lettered: record.dead_lettered,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Prepares a Raft-replicated batch that reschedules one active timer subscription.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError::TimerNotFound`] when no timer exists for `key`.
+    pub fn prepare_boundary_reschedule_timer_batch(
+        &self,
+        key: &BoundarySubscriptionKey,
+        new_due_at_epoch_ms: u64,
+    ) -> Result<(PreparedAtomicBatch, u64), BoundaryRuntimeError> {
+        let storage_key = boundary_subscription_storage_key(key);
+        let current_bytes = self
+            .db
+            .get_cf(boundary_subscriptions_cf(&self.db)?, &storage_key)
+            .map_err(boundary_unavailable)?
+            .ok_or(BoundaryRuntimeError::TimerNotFound)?;
+        let mut record = decode_boundary_subscription(&current_bytes)?;
+        let Some(schedule) = record.timer_schedule.as_mut() else {
+            return Err(BoundaryRuntimeError::TimerNotFound);
+        };
+        let previous = record.available_at_epoch_ms;
+        let old_index_key = boundary_due_index_key(previous, &storage_key);
+        let new_index_key = boundary_due_index_key(new_due_at_epoch_ms, &storage_key);
+        schedule.due_at_epoch_ms = new_due_at_epoch_ms;
+        record.available_at_epoch_ms = new_due_at_epoch_ms;
+        record.lease_until_epoch_ms = 0;
+        record.worker_id.clear();
+        record.dead_lettered = false;
+        let mut preconditions = Vec::with_capacity(1);
+        add_current_value_precondition(
+            &mut preconditions,
+            BOUNDARY_SUBSCRIPTIONS_CF,
+            storage_key.clone(),
+            Some(current_bytes.as_slice()),
+        );
+        let mut scope = b"boundary-timer-reschedule/".to_vec();
+        scope.extend_from_slice(&storage_key);
+        let batch = PreparedAtomicBatch::new(
+            format!(
+                "boundary-timer-reschedule:{}:{}:{}:{new_due_at_epoch_ms}",
+                key.tenant_id, key.instance_id, key.boundary_event_id
+            ),
+            scope,
+            preconditions,
+            vec![
+                delete_mutation(BOUNDARY_TIMER_INDEX_CF, old_index_key),
+                put_mutation(
+                    BOUNDARY_SUBSCRIPTIONS_CF,
+                    storage_key,
+                    record.encode_to_vec(),
+                ),
+                put_mutation(BOUNDARY_TIMER_INDEX_CF, new_index_key, Vec::new()),
+            ],
+            Vec::new(),
+        );
+        Ok((batch, previous))
+    }
+
+    /// Prepares a Raft-replicated batch that fans out a signal to every matching instance in a tenant.
+    ///
+    /// # Errors
+    /// Returns [`BoundaryRuntimeError::SignalBroadcastLimitExceeded`] when matched instances exceed `max_targets`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_boundary_broadcast_signal_batch(
+        &self,
+        tenant_id: &TenantId,
+        signal_id: &str,
+        signal_ref: &str,
+        exclude_instance_id: Option<&InstanceId>,
+        occurred_at_epoch_ms: u64,
+        authorization_context_ref: &str,
+        max_targets: usize,
+    ) -> Result<(Option<PreparedAtomicBatch>, u32, u32), BoundaryRuntimeError> {
+        let mut target_instances = BTreeSet::new();
+        for item in self
+            .db
+            .iterator_cf(boundary_subscriptions_cf(&self.db)?, IteratorMode::Start)
+        {
+            let (_, value) = item.map_err(boundary_unavailable)?;
+            let record = decode_boundary_subscription(value.as_ref())?;
+            if record.tenant_id != tenant_id.as_str() {
+                continue;
+            }
+            if exclude_instance_id.is_some_and(|ex| record.instance_id == ex.as_str()) {
+                continue;
+            }
+            if record.trigger_kind == 6 && record.trigger_reference == signal_ref {
+                let instance_id = InstanceId::new(record.instance_id)
+                    .map_err(boundary_identifier_error)?;
+                target_instances.insert(instance_id);
+            }
+        }
+        if target_instances.len() > max_targets {
+            return Err(BoundaryRuntimeError::SignalBroadcastLimitExceeded {
+                matched: target_instances.len(),
+                limit: max_targets,
+            });
+        }
+        let matched = u32::try_from(target_instances.len()).unwrap_or(u32::MAX);
+        let mut preconditions = Vec::new();
+        let mut mutations = Vec::new();
+        let mut enqueued = 0_u32;
+        for instance_id in target_instances {
+            let per_instance_signal_id = format!("{signal_id}:{instance_id}");
+            let key = boundary_signal_storage_key(tenant_id, &per_instance_signal_id);
+            if self
+                .db
+                .get_cf(boundary_signals_cf(&self.db)?, &key)
+                .map_err(boundary_unavailable)?
+                .is_some()
+            {
+                continue;
+            }
+            let signal = BoundarySignal {
+                signal_id: per_instance_signal_id,
+                tenant_id: tenant_id.clone(),
+                instance_id,
+                kind: BoundarySignalKind::Signal,
+                reference: Some(signal_ref.to_owned()),
+                occurred_at_epoch_ms,
+                authorization_context_ref: authorization_context_ref.to_owned(),
+            };
+            let record = signal_to_record(&signal);
+            let index_key = boundary_due_index_key(record.available_at_epoch_ms, &key);
+            preconditions.push(missing_precondition(BOUNDARY_SIGNALS_CF, key.clone()));
+            mutations.push(put_mutation(
+                BOUNDARY_SIGNALS_CF,
+                key,
+                record.encode_to_vec(),
+            ));
+            mutations.push(put_mutation(
+                BOUNDARY_SIGNAL_INDEX_CF,
+                index_key,
+                Vec::new(),
+            ));
+            enqueued = enqueued.saturating_add(1);
+        }
+        if mutations.is_empty() {
+            return Ok((None, matched, 0));
+        }
+        let batch = PreparedAtomicBatch::new(
+            format!("boundary-signal-broadcast:{tenant_id}:{signal_id}"),
+            format!("boundary-signal-broadcast/{tenant_id}/{signal_id}").into_bytes(),
+            preconditions,
+            mutations,
+            Vec::new(),
+        );
+        Ok((Some(batch), matched, enqueued))
+    }
+
     /// Prepares a Raft-replicated boundary projection batch.
     ///
     /// # Errors
@@ -2142,6 +2387,45 @@ impl<C: PayloadCryptoPort> CallActivityRuntimeStorePort for RocksDbWorkflowStore
                 &options,
             )
             .map_err(|error| CallActivityRuntimeError::Store(error.to_string()))
+    }
+}
+
+impl<C: PayloadCryptoPort> SignalBroadcastStorePort for RocksDbWorkflowStore<C> {
+    fn signal_broadcast_checkpoint(&self) -> Result<u64, SignalBroadcastError> {
+        self.read_signal_broadcast_checkpoint()
+    }
+
+    fn checkpoint_signal_broadcast(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), SignalBroadcastError> {
+        let _guard = self
+            .commit_lock
+            .lock()
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))?;
+        let current = self.read_signal_broadcast_checkpoint()?;
+        let tail = read_outbox_u64(&self.db, OUTBOX_TAIL_KEY)
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))?;
+        if current != expected {
+            return Err(SignalBroadcastError::CheckpointConflict);
+        }
+        if committed <= expected || committed > tail {
+            return Err(SignalBroadcastError::Store(
+                "signal broadcast checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        let mut options = WriteOptions::default();
+        options.set_sync(true);
+        self.db
+            .put_cf_opt(
+                cf(&self.db, LOCAL_TASK_META_CF)
+                    .map_err(|error| SignalBroadcastError::Store(error.to_string()))?,
+                SIGNAL_BROADCAST_CHECKPOINT_KEY,
+                committed.to_be_bytes(),
+                &options,
+            )
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))
     }
 }
 
@@ -3138,6 +3422,91 @@ impl<C: PayloadCryptoPort> BoundaryRuntimeStorePort for RocksDbWorkflowStore<C> 
         let _guard = self.commit_lock.lock().map_err(boundary_lock_error)?;
         update_boundary_signal_claim(&self.db, claim, retry_at_epoch_ms, dead_letter, false)
     }
+
+    fn reschedule_timer(
+        &self,
+        key: &BoundarySubscriptionKey,
+        new_due_at_epoch_ms: u64,
+    ) -> Result<u64, BoundaryRuntimeError> {
+        let _guard = self.commit_lock.lock().map_err(boundary_lock_error)?;
+        let storage_key = boundary_subscription_storage_key(key);
+        let current_bytes = self
+            .db
+            .get_cf(boundary_subscriptions_cf(&self.db)?, &storage_key)
+            .map_err(boundary_unavailable)?
+            .ok_or(BoundaryRuntimeError::TimerNotFound)?;
+        let mut record = decode_boundary_subscription(&current_bytes)?;
+        let Some(schedule) = record.timer_schedule.as_mut() else {
+            return Err(BoundaryRuntimeError::TimerNotFound);
+        };
+        let previous = record.available_at_epoch_ms;
+        let mut batch = WriteBatch::default();
+        batch.delete_cf(
+            boundary_timer_index_cf(&self.db)?,
+            boundary_due_index_key(previous, &storage_key),
+        );
+        schedule.due_at_epoch_ms = new_due_at_epoch_ms;
+        record.available_at_epoch_ms = new_due_at_epoch_ms;
+        record.lease_until_epoch_ms = 0;
+        record.worker_id.clear();
+        record.dead_lettered = false;
+        batch.put_cf(
+            boundary_subscriptions_cf(&self.db)?,
+            &storage_key,
+            record.encode_to_vec(),
+        );
+        batch.put_cf(
+            boundary_timer_index_cf(&self.db)?,
+            boundary_due_index_key(new_due_at_epoch_ms, &storage_key),
+            [],
+        );
+        write_boundary_batch(&self.db, batch)?;
+        Ok(previous)
+    }
+
+    fn list_active_timers(
+        &self,
+        tenant_id: &TenantId,
+        instance_id: Option<&InstanceId>,
+        limit: usize,
+    ) -> Result<Vec<ActiveTimerInfo>, BoundaryRuntimeError> {
+        self.list_active_boundary_timers(tenant_id, instance_id, limit)
+    }
+
+    fn broadcast_signal(
+        &self,
+        tenant_id: &TenantId,
+        signal_id: &str,
+        signal_ref: &str,
+        exclude_instance_id: Option<&InstanceId>,
+        occurred_at_epoch_ms: u64,
+        authorization_context_ref: &str,
+        max_targets: usize,
+    ) -> Result<(u32, u32), BoundaryRuntimeError> {
+        let _guard = self.commit_lock.lock().map_err(boundary_lock_error)?;
+        let (batch_opt, matched, enqueued) = self.prepare_boundary_broadcast_signal_batch(
+            tenant_id,
+            signal_id,
+            signal_ref,
+            exclude_instance_id,
+            occurred_at_epoch_ms,
+            authorization_context_ref,
+            max_targets,
+        )?;
+        if let Some(prepared) = batch_opt {
+            let mut batch = WriteBatch::default();
+            for mutation in &prepared.mutations {
+                if let Some(cf) = self.db.cf_handle(&mutation.column_family) {
+                    match &mutation.value {
+                        Some(val) => batch.put_cf(cf, &mutation.key, val),
+                        None => batch.delete_cf(cf, &mutation.key),
+                    }
+                }
+            }
+            write_boundary_batch(&self.db, batch)?;
+        }
+        Ok((matched, enqueued))
+    }
 }
 
 fn apply_boundary_projection_mutation(
@@ -3277,6 +3646,9 @@ fn rocks_trigger_matches_signal(trigger: &BoundaryTrigger, signal: &BoundarySign
         }
         (BoundaryTrigger::Error { error_ref }, BoundarySignalKind::Error) => {
             error_ref.is_none() || error_ref.as_ref() == signal.reference.as_ref()
+        }
+        (BoundaryTrigger::Signal { signal_ref }, BoundarySignalKind::Signal) => {
+            signal.reference.as_ref() == Some(signal_ref)
         }
         _ => false,
     }
@@ -3430,6 +3802,7 @@ fn signal_to_record(signal: &BoundarySignal) -> BoundarySignalRecord {
         signal_kind: match signal.kind {
             BoundarySignalKind::Message => 1,
             BoundarySignalKind::Error => 2,
+            BoundarySignalKind::Signal => 3,
         },
         reference: signal.reference.clone(),
         occurred_at_epoch_ms: signal.occurred_at_epoch_ms,
@@ -3451,6 +3824,7 @@ fn signal_from_record(
     let kind = match record.signal_kind {
         1 => BoundarySignalKind::Message,
         2 => BoundarySignalKind::Error,
+        3 => BoundarySignalKind::Signal,
         _ => {
             return Err(BoundaryRuntimeError::Store(
                 "invalid persisted boundary signal kind".into(),
@@ -3485,6 +3859,11 @@ fn boundary_trigger_to_storage(trigger: &BoundaryTrigger) -> (i32, String) {
         ),
         BoundaryTrigger::Error { error_ref } => (4, error_ref.clone().unwrap_or_default()),
         BoundaryTrigger::Message { message_ref } => (5, message_ref.clone()),
+        BoundaryTrigger::Signal { signal_ref } => (6, signal_ref.clone()),
+        BoundaryTrigger::Escalation { escalation_ref } => {
+            (7, escalation_ref.clone().unwrap_or_default())
+        }
+        BoundaryTrigger::Conditional { expression } => (8, expression.clone()),
     }
 }
 
@@ -3510,6 +3889,15 @@ fn boundary_trigger_from_storage(
         }),
         5 => Ok(BoundaryTrigger::Message {
             message_ref: non_empty_boundary(reference, "message_ref")?.to_owned(),
+        }),
+        6 => Ok(BoundaryTrigger::Signal {
+            signal_ref: non_empty_boundary(reference, "signal_ref")?.to_owned(),
+        }),
+        7 => Ok(BoundaryTrigger::Escalation {
+            escalation_ref: (!reference.is_empty()).then(|| reference.to_owned()),
+        }),
+        8 => Ok(BoundaryTrigger::Conditional {
+            expression: non_empty_boundary(reference, "conditional_expression")?.to_owned(),
         }),
         _ => Err(BoundaryRuntimeError::Store(
             "invalid persisted boundary trigger kind".into(),

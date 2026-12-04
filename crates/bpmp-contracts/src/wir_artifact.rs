@@ -128,6 +128,7 @@ fn canonicalize(wir: &mut WorkflowIntermediateRepresentation) {
     wir.decision_tables
         .sort_unstable_by(|left, right| left.id.cmp(&right.id));
     sort_properties(&mut wir.properties);
+    sort_listeners(&mut wir.process_listeners);
     wir.case_models
         .sort_unstable_by(|left, right| left.id.cmp(&right.id));
     for model in &mut wir.case_models {
@@ -143,8 +144,13 @@ fn canonicalize(wir: &mut WorkflowIntermediateRepresentation) {
     }
     for node in &mut wir.nodes {
         sort_properties(&mut node.properties);
+        sort_listeners(&mut node.listeners);
         node.boundary_events
             .sort_unstable_by(|left, right| left.id.cmp(&right.id));
+        if let Some(mi) = &mut node.multi_instance {
+            mi.aggregations
+                .sort_unstable_by(|left, right| left.target_variable.cmp(&right.target_variable));
+        }
         match &mut node.kind {
             Some(crate::wir::v1::node::Kind::ExclusiveGateway(gateway)) => gateway
                 .transitions
@@ -155,6 +161,9 @@ fn canonicalize(wir: &mut WorkflowIntermediateRepresentation) {
             Some(crate::wir::v1::node::Kind::ParallelGateway(gateway)) => {
                 gateway.target_node_ids.sort_unstable();
             }
+            Some(crate::wir::v1::node::Kind::EventBasedGateway(gateway)) => gateway
+                .branches
+                .sort_unstable_by(|left, right| left.catch_node_id.cmp(&right.catch_node_id)),
             Some(crate::wir::v1::node::Kind::CallActivity(call)) => {
                 call.input_mappings
                     .sort_unstable_by(|left, right| left.target_variable.cmp(&right.target_variable));
@@ -169,6 +178,21 @@ fn canonicalize(wir: &mut WorkflowIntermediateRepresentation) {
             .rules
             .sort_unstable_by(|left, right| left.id.cmp(&right.id));
     }
+}
+
+fn sort_listeners(listeners: &mut [crate::wir::v1::LifecycleListener]) {
+    listeners.sort_unstable_by(|left, right| {
+        (
+            left.event,
+            left.listener_ref.as_str(),
+            left.implementation_version.as_str(),
+        )
+            .cmp(&(
+                right.event,
+                right.listener_ref.as_str(),
+                right.implementation_version.as_str(),
+            ))
+    });
 }
 
 fn sort_properties(properties: &mut [crate::wir::v1::ExtensionProperty]) {
@@ -223,7 +247,7 @@ mod tests {
             start_node_id: "end".into(),
             nodes: vec![Node {
                 id: "end".into(),
-                kind: Some(node::Kind::End(EndNode {})),
+                kind: Some(node::Kind::End(EndNode::default())),
                 data_contract: None,
                 sla_milliseconds: 0,
                 compensation_handler_id: String::new(),
@@ -231,6 +255,7 @@ mod tests {
                 multi_instance: None,
                 boundary_events: Vec::new(),
                 owner_scope_id: String::new(),
+                listeners: Vec::new(),
             }],
             content_hash: Vec::new(),
             signature: Vec::new(),
@@ -240,6 +265,7 @@ mod tests {
             properties: Vec::new(),
             resource_scope_binding: None,
             compilation_profile: 0,
+            process_listeners: Vec::new(),
         }
     }
 

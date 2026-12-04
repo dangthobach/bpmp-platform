@@ -464,6 +464,7 @@ fn configuration(snapshot_interval_events: u32) -> ResolvedConfigSnapshot {
             max_events_per_decision: 8,
             max_loop_iterations: bpmp_domain_core::DEFAULT_MAX_LOOP_ITERATIONS,
             max_expression_eval_steps: bpmp_domain_core::DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
+            history_level: bpmp_domain_core::DEFAULT_HISTORY_LEVEL,
             max_multi_instance_cardinality: 10_000,
             default_multi_instance_parallelism: 32,
             boundary_runtime: BoundaryRuntimePolicy {
@@ -478,6 +479,8 @@ fn configuration(snapshot_interval_events: u32) -> ResolvedConfigSnapshot {
                 max_signal_id_bytes: 256,
                 max_reference_bytes: 1_024,
                 max_subscriptions_per_instance: 256,
+                max_signal_broadcast_targets:
+                    bpmp_domain_core::DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS,
             },
             command_timeout_ms: 1_000,
             optimistic_conflict_retry: RetryPolicy {

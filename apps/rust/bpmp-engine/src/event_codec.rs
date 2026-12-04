@@ -289,11 +289,15 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             },
         ),
         DomainEvent::MultiInstanceIterationCompleted {
-            node_id, iteration, ..
+            node_id,
+            iteration,
+            outputs,
+            ..
         } => wire::event_envelope::Event::MultiInstanceIterationCompleted(
             wire::MultiInstanceIterationCompleted {
                 node_id: node_id.to_string(),
                 iteration: *iteration,
+                outputs: workflow_variables_to_wire(outputs),
             },
         ),
         DomainEvent::MultiInstanceCompleted {
@@ -458,6 +462,54 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             error_code: error_code.clone(),
             handled_by_boundary_event_id: handled_by_boundary_event_id.to_string(),
         }),
+        DomainEvent::SignalBroadcasted {
+            origin_node_id,
+            signal_ref,
+            variables,
+            ..
+        } => wire::event_envelope::Event::SignalBroadcasted(wire::SignalBroadcasted {
+            origin_node_id: origin_node_id.to_string(),
+            signal_ref: signal_ref.clone(),
+            variables: workflow_variables_to_wire(variables),
+        }),
+        DomainEvent::EscalationPropagated {
+            origin_node_id,
+            escalation_code,
+            handled_by_node_id,
+            ..
+        } => wire::event_envelope::Event::EscalationPropagated(wire::EscalationPropagated {
+            origin_node_id: origin_node_id.to_string(),
+            escalation_code: escalation_code.clone(),
+            handled_by_node_id: handled_by_node_id.to_string(),
+        }),
+        DomainEvent::CompensationTriggered {
+            origin_node_id,
+            activity_id,
+            ..
+        } => wire::event_envelope::Event::CompensationTriggered(wire::CompensationTriggered {
+            origin_node_id: origin_node_id.to_string(),
+            activity_id: activity_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+        }),
+        DomainEvent::LifecycleListenerTriggered {
+            node_id,
+            event_kind,
+            listener_ref,
+            implementation_version,
+            ..
+        } => wire::event_envelope::Event::LifecycleListenerTriggered(
+            wire::LifecycleListenerTriggered {
+                node_id: node_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                event_kind: listener_event_name(*event_kind).to_owned(),
+                listener_ref: listener_ref.clone(),
+                implementation_version: implementation_version.clone(),
+            },
+        ),
     };
     wire::EventEnvelope {
         metadata: Some(wire::EventMetadata {
@@ -689,6 +741,7 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
             DomainEvent::MultiInstanceIterationCompleted {
                 node_id: identifier(NodeId::new, completed.node_id, "node_id")?,
                 iteration: completed.iteration,
+                outputs: workflow_variables_from_wire(completed.outputs)?,
                 occurred_at_epoch_ms,
             }
         }
@@ -906,6 +959,44 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
             )?,
             occurred_at_epoch_ms,
         },
+        wire::event_envelope::Event::SignalBroadcasted(sig) => DomainEvent::SignalBroadcasted {
+            origin_node_id: identifier(NodeId::new, sig.origin_node_id, "origin_node_id")?,
+            signal_ref: non_empty(sig.signal_ref, "signal_ref")?,
+            variables: workflow_variables_from_wire(sig.variables)?,
+            occurred_at_epoch_ms,
+        },
+        wire::event_envelope::Event::EscalationPropagated(esc) => {
+            DomainEvent::EscalationPropagated {
+                origin_node_id: identifier(NodeId::new, esc.origin_node_id, "origin_node_id")?,
+                escalation_code: esc.escalation_code,
+                handled_by_node_id: identifier(
+                    NodeId::new,
+                    esc.handled_by_node_id,
+                    "handled_by_node_id",
+                )?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::CompensationTriggered(comp) => {
+            DomainEvent::CompensationTriggered {
+                origin_node_id: identifier(NodeId::new, comp.origin_node_id, "origin_node_id")?,
+                activity_id: optional_non_empty(comp.activity_id)
+                    .map(|v| identifier(NodeId::new, v, "activity_id"))
+                    .transpose()?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::LifecycleListenerTriggered(listener) => {
+            DomainEvent::LifecycleListenerTriggered {
+                node_id: optional_non_empty(listener.node_id)
+                    .map(|v| identifier(NodeId::new, v, "node_id"))
+                    .transpose()?,
+                event_kind: listener_event_from_name(&listener.event_kind)?,
+                listener_ref: non_empty(listener.listener_ref, "listener_ref")?,
+                implementation_version: listener.implementation_version,
+                occurred_at_epoch_ms,
+            }
+        }
     };
     if let DomainEvent::WorkflowStarted { tenant_id, .. } = &event
         && tenant_id != &metadata_tenant_id
@@ -1126,6 +1217,48 @@ fn boundary_trigger_to_wire(trigger: &BoundaryTrigger) -> (wire::BoundaryTrigger
         BoundaryTrigger::Message { message_ref } => {
             (wire::BoundaryTriggerKind::Message, message_ref.clone())
         }
+        BoundaryTrigger::Signal { signal_ref } => {
+            (wire::BoundaryTriggerKind::Signal, signal_ref.clone())
+        }
+        BoundaryTrigger::Escalation { escalation_ref } => (
+            wire::BoundaryTriggerKind::Escalation,
+            escalation_ref.clone().unwrap_or_default(),
+        ),
+        BoundaryTrigger::Conditional { expression } => {
+            (wire::BoundaryTriggerKind::Conditional, expression.clone())
+        }
+    }
+}
+
+const fn listener_event_name(kind: bpmp_domain_core::ListenerEvent) -> &'static str {
+    use bpmp_domain_core::ListenerEvent;
+    match kind {
+        ListenerEvent::ProcessStart => "PROCESS_START",
+        ListenerEvent::ProcessEnd => "PROCESS_END",
+        ListenerEvent::NodeStart => "NODE_START",
+        ListenerEvent::NodeEnd => "NODE_END",
+        ListenerEvent::TaskCreate => "TASK_CREATE",
+        ListenerEvent::TaskComplete => "TASK_COMPLETE",
+        ListenerEvent::TaskCancel => "TASK_CANCEL",
+    }
+}
+
+fn listener_event_from_name(
+    value: &str,
+) -> Result<bpmp_domain_core::ListenerEvent, EventCodecError> {
+    use bpmp_domain_core::ListenerEvent;
+    match value {
+        "PROCESS_START" => Ok(ListenerEvent::ProcessStart),
+        "PROCESS_END" => Ok(ListenerEvent::ProcessEnd),
+        "NODE_START" => Ok(ListenerEvent::NodeStart),
+        "NODE_END" => Ok(ListenerEvent::NodeEnd),
+        "TASK_CREATE" => Ok(ListenerEvent::TaskCreate),
+        "TASK_COMPLETE" => Ok(ListenerEvent::TaskComplete),
+        "TASK_CANCEL" => Ok(ListenerEvent::TaskCancel),
+        _ => Err(EventCodecError::InvalidCaseEnum {
+            field: "listener_event_kind",
+            value: value.to_owned(),
+        }),
     }
 }
 
@@ -1151,6 +1284,15 @@ fn boundary_trigger_from_wire(
         }),
         Ok(wire::BoundaryTriggerKind::Message) => Ok(BoundaryTrigger::Message {
             message_ref: non_empty(reference, "boundary_trigger.reference")?,
+        }),
+        Ok(wire::BoundaryTriggerKind::Signal) => Ok(BoundaryTrigger::Signal {
+            signal_ref: non_empty(reference, "boundary_trigger.reference")?,
+        }),
+        Ok(wire::BoundaryTriggerKind::Escalation) => Ok(BoundaryTrigger::Escalation {
+            escalation_ref: optional_non_empty(reference),
+        }),
+        Ok(wire::BoundaryTriggerKind::Conditional) => Ok(BoundaryTrigger::Conditional {
+            expression: non_empty(reference, "boundary_trigger.reference")?,
         }),
         _ => Err(EventCodecError::InvalidBoundaryTriggerKind(kind)),
     }
@@ -1713,6 +1855,7 @@ mod tests {
             DomainEvent::MultiInstanceIterationCompleted {
                 node_id: node_id.clone(),
                 iteration: 0,
+                outputs: BTreeMap::new(),
                 occurred_at_epoch_ms: 123,
             },
             DomainEvent::MultiInstanceCompleted {

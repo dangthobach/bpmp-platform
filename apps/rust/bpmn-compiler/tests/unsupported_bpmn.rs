@@ -26,40 +26,14 @@ fn compile_with(candidate: &str) -> Vec<bpmn_compiler::CompileDiagnostic> {
 fn every_known_unsupported_executable_element_fails_closed_with_a_span() {
     let cases = [
         ("task", "<b:task id=\"candidate\"/>"),
-        ("sendTask", "<b:sendTask id=\"candidate\"/>"),
-        ("receiveTask", "<b:receiveTask id=\"candidate\"/>"),
-        ("manualTask", "<b:manualTask id=\"candidate\"/>"),
         ("complexGateway", "<b:complexGateway id=\"candidate\"/>"),
-        (
-            "eventBasedGateway",
-            "<b:eventBasedGateway id=\"candidate\"/>",
-        ),
-        (
-            "intermediateCatchEvent",
-            "<b:intermediateCatchEvent id=\"candidate\"/>",
-        ),
-        (
-            "intermediateThrowEvent",
-            "<b:intermediateThrowEvent id=\"candidate\"/>",
-        ),
         ("transaction", "<b:transaction id=\"candidate\"/>"),
         ("adHocSubProcess", "<b:adHocSubProcess id=\"candidate\"/>"),
         (
             "standardLoopCharacteristics",
             "<b:standardLoopCharacteristics/>",
         ),
-        ("signalEventDefinition", "<b:signalEventDefinition/>"),
-        (
-            "escalationEventDefinition",
-            "<b:escalationEventDefinition/>",
-        ),
         ("cancelEventDefinition", "<b:cancelEventDefinition/>"),
-        (
-            "conditionalEventDefinition",
-            "<b:conditionalEventDefinition/>",
-        ),
-        ("linkEventDefinition", "<b:linkEventDefinition/>"),
-        ("terminateEventDefinition", "<b:terminateEventDefinition/>"),
         ("choreographyTask", "<b:choreographyTask id=\"candidate\"/>"),
         ("callChoreography", "<b:callChoreography id=\"candidate\"/>"),
         ("subChoreography", "<b:subChoreography id=\"candidate\"/>"),
@@ -94,14 +68,15 @@ fn every_known_unsupported_executable_element_fails_closed_with_a_span() {
 }
 
 #[test]
-fn event_subprocess_is_not_lowered_as_a_normal_retained_scope() {
+fn event_subprocess_without_start_trigger_fails_closed() {
     let diagnostics = compile_with(
-        "<b:subProcess id=\"candidate\" triggeredByEvent=\"true\"><b:startEvent id=\"event-start\"/><b:endEvent id=\"event-end\"/></b:subProcess>",
+        "<b:subProcess id=\"candidate\" triggeredByEvent=\"true\"><b:startEvent id=\"event-start\"/><b:endEvent id=\"event-end\"/><b:sequenceFlow id=\"ef1\" sourceRef=\"event-start\" targetRef=\"event-end\"/></b:subProcess>",
     );
     assert!(diagnostics.iter().any(|diagnostic| {
         matches!(
             &diagnostic.kind,
-            DiagnosticKind::UnsupportedElement { element } if element == "eventSubProcess"
+            DiagnosticKind::InvalidSubProcess { subprocess_id, detail }
+                if subprocess_id == "candidate" && detail.contains("event definition")
         )
     }));
 }

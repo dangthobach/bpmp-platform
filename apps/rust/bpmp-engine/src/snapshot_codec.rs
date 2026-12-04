@@ -147,6 +147,14 @@ fn to_wire(snapshot: &SnapshotEnvelope) -> wire::WorkflowSnapshot {
                     .collect(),
                 active_iterations: active.active_iterations.iter().copied().collect(),
                 completed_iterations: active.completed_iterations.iter().copied().collect(),
+                iteration_outputs: active
+                    .iteration_outputs
+                    .iter()
+                    .map(|(iteration, outputs)| wire::MultiInstanceIterationOutput {
+                        iteration: *iteration,
+                        outputs: workflow_variables_to_wire(outputs),
+                    })
+                    .collect(),
             })
             .collect(),
         active_boundary_subscriptions: snapshot
@@ -739,6 +747,20 @@ fn active_multi_instance_from_wire(
             .collect::<Result<_, _>>()?,
         active_iterations,
         completed_iterations,
+        iteration_outputs: active
+            .iteration_outputs
+            .into_iter()
+            .map(|entry| {
+                Ok((
+                    entry.iteration,
+                    entry
+                        .outputs
+                        .into_iter()
+                        .map(workflow_variable_from_wire)
+                        .collect::<Result<BTreeMap<_, _>, _>>()?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, SnapshotCodecError>>()?,
     };
     validate_active_multi_instance(&decoded)?;
     Ok((
@@ -889,6 +911,16 @@ fn boundary_trigger_to_wire(trigger: &BoundaryTrigger) -> (wire::BoundaryTrigger
         BoundaryTrigger::Message { message_ref } => {
             (wire::BoundaryTriggerKind::Message, message_ref.clone())
         }
+        BoundaryTrigger::Signal { signal_ref } => {
+            (wire::BoundaryTriggerKind::Signal, signal_ref.clone())
+        }
+        BoundaryTrigger::Escalation { escalation_ref } => (
+            wire::BoundaryTriggerKind::Escalation,
+            escalation_ref.clone().unwrap_or_default(),
+        ),
+        BoundaryTrigger::Conditional { expression } => {
+            (wire::BoundaryTriggerKind::Conditional, expression.clone())
+        }
     }
 }
 
@@ -914,6 +946,15 @@ fn boundary_trigger_from_wire(
         }),
         Ok(wire::BoundaryTriggerKind::Message) => Ok(BoundaryTrigger::Message {
             message_ref: non_empty(reference, "boundary_subscription.trigger_reference")?,
+        }),
+        Ok(wire::BoundaryTriggerKind::Signal) => Ok(BoundaryTrigger::Signal {
+            signal_ref: non_empty(reference, "boundary_subscription.trigger_reference")?,
+        }),
+        Ok(wire::BoundaryTriggerKind::Escalation) => Ok(BoundaryTrigger::Escalation {
+            escalation_ref: optional_non_empty(reference),
+        }),
+        Ok(wire::BoundaryTriggerKind::Conditional) => Ok(BoundaryTrigger::Conditional {
+            expression: non_empty(reference, "boundary_subscription.trigger_reference")?,
         }),
         _ => Err(SnapshotCodecError::InvalidBoundaryTriggerKind(kind)),
     }
@@ -1016,6 +1057,7 @@ mod tests {
                         ],
                         active_iterations: std::collections::BTreeSet::from([1]),
                         completed_iterations: std::collections::BTreeSet::from([0]),
+                        iteration_outputs: BTreeMap::new(),
                     },
                 )]
                 .into(),

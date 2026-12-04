@@ -26,6 +26,7 @@ mod remote_worker_coordinator;
 mod remote_worker_dispatch;
 mod remote_worker_transport;
 mod runtime_registry;
+mod signal_broadcast_runtime;
 mod snapshot_codec;
 mod transport;
 mod wir_loader;
@@ -37,14 +38,14 @@ pub use application::{
 };
 pub use authorization::EmbeddedAuthorizationProvider;
 pub use boundary_runtime::{
-    BoundaryCommandDispatcherPort, BoundaryDispatchCredentials, BoundaryDispatchCredentialsPort,
-    BoundaryDispatchRequest, BoundaryDispatchSource, BoundaryEventSourcePort, BoundaryPolicyHandle,
-    BoundaryProjectionMutation, BoundaryProjectionRecord, BoundaryRuntime, BoundaryRuntimeError,
-    BoundaryRuntimeStorePort, BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey,
-    ClaimedCorrelation, ClaimedTimer, ClockPort, DispatchOutcome, EngineBoundaryCommandDispatcher,
-    OutboxBoundaryEventSource, ProjectedBoundarySubscription, ProjectionOutcome,
-    SignalEnqueueOutcome, SystemClock, TimerDispatchCompletion, TimerSchedule,
-    WorkflowDefinitionProviderPort,
+    ActiveTimerInfo, BoundaryCommandDispatcherPort, BoundaryDispatchCredentials,
+    BoundaryDispatchCredentialsPort, BoundaryDispatchRequest, BoundaryDispatchSource,
+    BoundaryEventSourcePort, BoundaryPolicyHandle, BoundaryProjectionMutation,
+    BoundaryProjectionRecord, BoundaryRuntime, BoundaryRuntimeError, BoundaryRuntimeStorePort,
+    BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey, ClaimedCorrelation, ClaimedTimer,
+    ClockPort, DispatchOutcome, EngineBoundaryCommandDispatcher, OutboxBoundaryEventSource,
+    ProjectedBoundarySubscription, ProjectionOutcome, SignalEnqueueOutcome, SystemClock,
+    TimerDispatchCompletion, TimerSchedule, WorkflowDefinitionProviderPort,
 };
 pub use call_activity_runtime::{
     CallActivityCoordinator, CallActivityDispatcherPort, CallActivityRunOutcome,
@@ -82,6 +83,7 @@ pub use management_transport::{GrpcEngineManagementService, ManagementTransportE
 pub use outbox::{
     IntegrationEventPublisherPort, OutboxError, OutboxPublisher, OutboxPublisherConfig,
     OutboxRecord, OutboxStorePort, PublishAcknowledgement, PublishBatchOutcome, RetryDelayPort,
+    should_publish_for_history_level,
 };
 pub use ports::{
     ActorProofKind, AuthorizationError, AuthorizationProviderPort, AuthorizationRequest,
@@ -113,6 +115,10 @@ pub use runtime_registry::{
     RuntimeGovernancePolicyUpdate, RuntimeReferenceKind, RuntimeRegistry, RuntimeRegistryError,
     RuntimeSafePointGate, RuntimeScopeDescriptor, RuntimeWorkPermit,
     configuration_publication_matches_scope,
+};
+pub use signal_broadcast_runtime::{
+    SignalBroadcastCoordinator, SignalBroadcastError, SignalBroadcastRunOutcome,
+    SignalBroadcastStorePort,
 };
 pub use snapshot_codec::{SNAPSHOT_SCHEMA_VERSION, SnapshotCodec, SnapshotCodecError};
 pub use transport::{

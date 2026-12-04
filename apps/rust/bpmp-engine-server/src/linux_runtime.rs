@@ -26,10 +26,11 @@ use bpmp_contracts::Ed25519Verifier;
 use bpmp_contracts::configuration::v1 as configurationv1;
 use bpmp_domain_core::{
     BoundaryRuntimePolicy, Command, CommandId, ConfigId, ConfigVersion, ConfigurationScope,
-    CorrelationId, DEFAULT_MAX_EXPRESSION_EVAL_STEPS, DEFAULT_MAX_LOOP_ITERATIONS, EnginePolicy,
-    EngineWorkerPolicy, IdempotencyKey, InstanceId, KeyScope, LocalWasmPolicy, PolicyVersion,
-    RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy, ScopeKind, TenantId, WorkflowType,
-    WorkflowValue, WorkflowVersion, rehydrate,
+    CorrelationId, DEFAULT_HISTORY_LEVEL, DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
+    DEFAULT_MAX_LOOP_ITERATIONS, DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS, EnginePolicy,
+    EngineWorkerPolicy, HistoryLevel, IdempotencyKey, InstanceId, KeyScope, LocalWasmPolicy,
+    PolicyVersion, RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy, ScopeKind, TenantId,
+    WorkflowType, WorkflowValue, WorkflowVersion, rehydrate,
 };
 use bpmp_engine::{
     ActorProofKind, AuthoritativeCommandHandler, AuthorizationProviderPort, AuthorizedCommand,
@@ -52,8 +53,8 @@ use bpmp_engine::{
     RemoteWorkerCoordinator, RemoteWorkerPolicyActivationPort, RemoteWorkerPolicyHandle,
     ResolvedBranchScope, RetryDelayPort, RetryingLocalTaskExecutor, RuntimeConfigurationUpdate,
     RuntimeGovernancePolicyUpdate, RuntimeRegistry, RuntimeSafePointGate, SafePointCommandHandler,
-    StoreError, SystemClock, WirLoader, WorkflowDefinitionProviderPort, WorkflowStorePort,
-    configuration_publication_matches_scope, decode_workflow_variables_json,
+    SignalBroadcastCoordinator, StoreError, SystemClock, WirLoader, WorkflowDefinitionProviderPort,
+    WorkflowStorePort, configuration_publication_matches_scope, decode_workflow_variables_json,
     encode_workflow_variables_json,
 };
 use bpmp_governance_domain::GovernancePolicy;
@@ -878,6 +879,60 @@ pub async fn run(path: PathBuf) -> Result<()> {
         }
     });
 
+    let signal_broadcast_coordinator = Arc::new(
+        SignalBroadcastCoordinator::new(
+            raft_store.clone(),
+            raft_store.clone(),
+            raft_store.clone(),
+            boundary_policy.clone(),
+            usize::try_from(config.workers.local_task_batch_size)
+                .context("signal broadcast batch size exceeds usize")?,
+        )
+        .map_err(anyhow::Error::from)?,
+    );
+    let signal_broadcast_raft = raft.clone();
+    let signal_broadcast_policy = worker_policy.clone();
+    let signal_broadcast_gate = safe_point_gate.clone();
+    let signal_broadcast_notify = Arc::clone(&commit_notify);
+    let signal_broadcast_worker = tokio::spawn(async move {
+        loop {
+            let interval = match signal_broadcast_policy.snapshot() {
+                Ok(policy) => Duration::from_millis(policy.poll_interval_ms),
+                Err(error) => {
+                    error!(%error, "read signal broadcast worker policy");
+                    break;
+                }
+            };
+            if !is_current_leader(&signal_broadcast_raft, local_node_id) {
+                tokio::time::sleep(interval).await;
+                continue;
+            }
+            let coordinator = signal_broadcast_coordinator.clone();
+            let gate = signal_broadcast_gate.clone();
+            match tokio::task::spawn_blocking(move || {
+                let _permit = gate.enter_work()?;
+                coordinator.run_once().map_err(anyhow::Error::from)
+            })
+            .await
+            {
+                Ok(Ok(outcome)) if outcome.broadcasted > 0 => info!(
+                    broadcasted = outcome.broadcasted,
+                    matched_instances = outcome.matched_instances,
+                    enqueued_signals = outcome.enqueued_signals,
+                    checkpoint = outcome.checkpoint,
+                    "broadcasted tenant signals"
+                ),
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => error!(%error, "broadcast tenant signals"),
+                Err(error) => error!(%error, "signal broadcast worker join failure"),
+            }
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                () = signal_broadcast_notify.notified() => {}
+            }
+        }
+    });
+
     let remote_task_raft = raft.clone();
     let remote_task_worker_policy = worker_policy.clone();
     let remote_task_workers = remote_workers.clone();
@@ -1011,6 +1066,9 @@ pub async fn run(path: PathBuf) -> Result<()> {
         management_fingerprints,
         &[
             "/bpmp.engine.v1.EngineManagementService/EnqueueBoundarySignal".into(),
+            "/bpmp.engine.v1.EngineManagementService/BroadcastSignal".into(),
+            "/bpmp.engine.v1.EngineManagementService/RescheduleTimer".into(),
+            "/bpmp.engine.v1.EngineManagementService/ListActiveTimers".into(),
             "/bpmp.engine.v1.EngineManagementService/ReplayDeadLetter".into(),
             "/bpmp.engine.v1.EngineManagementService/RunCompensation".into(),
         ],
@@ -1152,6 +1210,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
     boundary_worker.abort();
     local_task_worker.abort();
     call_activity_worker.abort();
+    signal_broadcast_worker.abort();
     remote_task_worker.abort();
     if let Some(worker) = configuration_worker {
         worker.abort();
@@ -1533,7 +1592,7 @@ impl<S: WorkflowStorePort> LocalTaskExecutorPort for ConfiguredWasmExecutor<S> {
                 Some(key) => key.clone(),
                 None => return Ok(LocalTaskExecutionOutcome::NotHandled),
             },
-            LocalTaskKind::Script => (
+            LocalTaskKind::Script | LocalTaskKind::Listener => (
                 activation.implementation_ref.clone(),
                 activation.implementation_version.clone(),
             ),
@@ -1678,6 +1737,9 @@ where
                     outputs,
                     occurred_at_epoch_ms: activation.occurred_at_epoch_ms,
                 },
+                LocalTaskKind::Listener => {
+                    return Ok(());
+                }
             },
             source: bpmp_engine::BoundaryDispatchSource::Timer,
             occurred_at_epoch_ms: activation.occurred_at_epoch_ms,
@@ -2794,6 +2856,7 @@ pub(crate) fn configuration_snapshot_from_proto(
             } else {
                 engine.max_expression_eval_steps
             },
+            history_level: history_level_from_proto(engine.history_level),
             max_multi_instance_cardinality: engine.max_multi_instance_cardinality,
             default_multi_instance_parallelism: engine.default_multi_instance_parallelism,
             command_timeout_ms: engine.command_timeout_ms,
@@ -2829,6 +2892,11 @@ pub(crate) fn configuration_snapshot_from_proto(
                 max_signal_id_bytes: boundary.max_signal_id_bytes,
                 max_reference_bytes: boundary.max_reference_bytes,
                 max_subscriptions_per_instance: boundary.max_subscriptions_per_instance,
+                max_signal_broadcast_targets: if boundary.max_signal_broadcast_targets == 0 {
+                    DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS
+                } else {
+                    boundary.max_signal_broadcast_targets
+                },
             },
             workers: EngineWorkerPolicy {
                 poll_interval_ms: workers.poll_interval_ms,
@@ -3346,6 +3414,22 @@ fn boundary_policy(config: &BoundaryWorkerConfig) -> BoundaryRuntimePolicy {
         max_signal_id_bytes: config.max_signal_id_bytes,
         max_reference_bytes: config.max_reference_bytes,
         max_subscriptions_per_instance: config.max_subscriptions_per_instance,
+        max_signal_broadcast_targets: if config.max_signal_broadcast_targets == 0 {
+            DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS
+        } else {
+            config.max_signal_broadcast_targets
+        },
+    }
+}
+
+fn history_level_from_proto(value: i32) -> HistoryLevel {
+    use bpmp_contracts::configuration::v1::HistoryLevel as WireHistoryLevel;
+    match WireHistoryLevel::try_from(value) {
+        Ok(WireHistoryLevel::None) => HistoryLevel::None,
+        Ok(WireHistoryLevel::Instance) => HistoryLevel::Instance,
+        Ok(WireHistoryLevel::Activity) => HistoryLevel::Activity,
+        Ok(WireHistoryLevel::Audit) => HistoryLevel::Audit,
+        Ok(WireHistoryLevel::Unspecified | WireHistoryLevel::Full) | Err(_) => HistoryLevel::Full,
     }
 }
 
@@ -3423,6 +3507,8 @@ struct EnginePolicyDto {
     max_loop_iterations: u32,
     #[serde(default = "default_max_expression_eval_steps")]
     max_expression_eval_steps: u32,
+    #[serde(default)]
+    history_level: Option<String>,
     max_multi_instance_cardinality: u32,
     default_multi_instance_parallelism: u32,
     command_timeout_ms: u64,
@@ -3449,6 +3535,14 @@ impl EnginePolicyDto {
             max_events_per_decision: self.max_events_per_decision,
             max_loop_iterations: self.max_loop_iterations,
             max_expression_eval_steps: self.max_expression_eval_steps,
+            history_level: match self.history_level.as_deref() {
+                Some("NONE") => HistoryLevel::None,
+                Some("INSTANCE") => HistoryLevel::Instance,
+                Some("ACTIVITY") => HistoryLevel::Activity,
+                Some("AUDIT") => HistoryLevel::Audit,
+                None | Some("FULL") => DEFAULT_HISTORY_LEVEL,
+                Some(other) => anyhow::bail!("unknown history_level {other}"),
+            },
             max_multi_instance_cardinality: self.max_multi_instance_cardinality,
             default_multi_instance_parallelism: self.default_multi_instance_parallelism,
             boundary_runtime: boundary_policy(&self.boundary_runtime),

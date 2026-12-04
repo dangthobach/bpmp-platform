@@ -18,15 +18,16 @@ use bpmp_contracts::raft::v1::{
 };
 use bpmp_domain_core::{ActorId, CommandId, IdempotencyKey, InstanceId, NodeId, TenantId};
 use bpmp_engine::{
-    BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort, BoundarySignal,
-    CallActivityRuntimeError, CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer,
-    CommitOutcome, CommitRequest, CommittedResult, DeadLetterEntry, DeadLetterReplayError,
-    DeadLetterReplayStorePort, EngineCommandHandlerPort, EngineError, HistoryPage, HistoryReadPort,
-    LoadedInstance, LocalTaskActivation, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
-    OutboxError, OutboxRecord, OutboxStorePort, RemoteTask, RemoteTaskClaim,
-    RemoteTaskClaimRequest, RemoteTaskEnqueueOutcome, RemoteTaskError, RemoteTaskFailureOutcome,
-    RemoteTaskIngressPort, RemoteTaskStorePort, SignalEnqueueOutcome, StoreError,
-    TimerDispatchCompletion, TransportError, WorkflowStorePort,
+    ActiveTimerInfo, BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort,
+    BoundarySignal, BoundarySubscriptionKey, CallActivityRuntimeError,
+    CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer, CommitOutcome, CommitRequest,
+    CommittedResult, DeadLetterEntry, DeadLetterReplayError, DeadLetterReplayStorePort,
+    EngineCommandHandlerPort, EngineError, HistoryPage, HistoryReadPort, LoadedInstance,
+    LocalTaskActivation, LocalTaskRuntimeError, LocalTaskRuntimeStorePort, OutboxError,
+    OutboxRecord, OutboxStorePort, RemoteTask, RemoteTaskClaim, RemoteTaskClaimRequest,
+    RemoteTaskEnqueueOutcome, RemoteTaskError, RemoteTaskFailureOutcome, RemoteTaskIngressPort,
+    RemoteTaskStorePort, SignalBroadcastError, SignalBroadcastStorePort, SignalEnqueueOutcome,
+    StoreError, TimerDispatchCompletion, TransportError, WorkflowStorePort,
 };
 use bpmp_payload_crypto::PayloadCryptoPort;
 use bpmp_raft_state_machine::{ApplyOutcome, ApplyResponse, PreparedAtomicBatch, TypeConfig};
@@ -1101,6 +1102,35 @@ where
     }
 }
 
+impl<C> SignalBroadcastStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn signal_broadcast_checkpoint(&self) -> Result<u64, SignalBroadcastError> {
+        self.local.signal_broadcast_checkpoint()
+    }
+
+    fn checkpoint_signal_broadcast(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), SignalBroadcastError> {
+        let batch = self
+            .local
+            .prepare_signal_broadcast_checkpoint_batch(expected, committed)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => {
+                Err(SignalBroadcastError::CheckpointConflict)
+            }
+            ApplyOutcome::Rejected { reason } => Err(SignalBroadcastError::Store(reason)),
+        }
+    }
+}
+
 impl<C> BoundaryRuntimeStorePort for RaftWorkflowStore<C>
 where
     C: PayloadCryptoPort + 'static,
@@ -1273,6 +1303,67 @@ where
             ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
             ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::LeaseConflict),
             ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn reschedule_timer(
+        &self,
+        key: &BoundarySubscriptionKey,
+        new_due_at_epoch_ms: u64,
+    ) -> Result<u64, BoundaryRuntimeError> {
+        let (batch, previous) = self
+            .local
+            .prepare_boundary_reschedule_timer_batch(key, new_due_at_epoch_ms)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(previous),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::LeaseConflict),
+            ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+        }
+    }
+
+    fn list_active_timers(
+        &self,
+        tenant_id: &TenantId,
+        instance_id: Option<&InstanceId>,
+        limit: usize,
+    ) -> Result<Vec<ActiveTimerInfo>, BoundaryRuntimeError> {
+        self.local
+            .list_active_boundary_timers(tenant_id, instance_id, limit)
+    }
+
+    fn broadcast_signal(
+        &self,
+        tenant_id: &TenantId,
+        signal_id: &str,
+        signal_ref: &str,
+        exclude_instance_id: Option<&InstanceId>,
+        occurred_at_epoch_ms: u64,
+        authorization_context_ref: &str,
+        max_targets: usize,
+    ) -> Result<(u32, u32), BoundaryRuntimeError> {
+        let (batch_opt, matched, enqueued) = self.local.prepare_boundary_broadcast_signal_batch(
+            tenant_id,
+            signal_id,
+            signal_ref,
+            exclude_instance_id,
+            occurred_at_epoch_ms,
+            authorization_context_ref,
+            max_targets,
+        )?;
+        if let Some(batch) = batch_opt {
+            let response = self
+                .propose_prepared(batch)
+                .map_err(|error| BoundaryRuntimeError::Store(error.to_string()))?;
+            match response.outcome {
+                ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok((matched, enqueued)),
+                ApplyOutcome::PreconditionFailed { .. } => Err(BoundaryRuntimeError::SignalConflict),
+                ApplyOutcome::Rejected { reason } => Err(BoundaryRuntimeError::Store(reason)),
+            }
+        } else {
+            Ok((matched, 0))
         }
     }
 }

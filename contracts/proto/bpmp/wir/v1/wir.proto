@@ -22,6 +22,7 @@ message WorkflowIntermediateRepresentation {
   repeated ExtensionProperty properties = 11;
   ResourceScopeBinding resource_scope_binding = 12;
   CompilationProfile compilation_profile = 13;
+  repeated LifecycleListener process_listeners = 14;
 }
 
 // Maps a workflow input variable to authoritative resource scope metadata.
@@ -44,6 +45,11 @@ message Node {
     SubProcessNode sub_process = 16;
     UserTaskNode user_task = 18;
     ScriptTaskNode script_task = 19;
+    IntermediateCatchEventNode intermediate_catch = 20;
+    IntermediateThrowEventNode intermediate_throw = 21;
+    EventBasedGatewayNode event_based_gateway = 22;
+    ReceiveTaskNode receive_task = 23;
+    ManualTaskNode manual_task = 24;
   }
   DataContract data_contract = 6;
   uint64 sla_milliseconds = 7;
@@ -52,6 +58,7 @@ message Node {
   MultiInstanceSpec multi_instance = 13;
   repeated BoundaryEvent boundary_events = 14;
   string owner_scope_id = 17;
+  repeated LifecycleListener listeners = 25;
 }
 
 message StartNode {
@@ -100,9 +107,68 @@ message SubProcessNode {
   string start_node_id = 1;
   string end_node_id = 2;
   string next_node_id = 3;
+  bool triggered_by_event = 4;
+  bool interrupt_parent_scope = 5;
+  EventTrigger start_trigger = 6;
 }
 
-message EndNode {}
+enum EndEventKind {
+  END_EVENT_KIND_UNSPECIFIED = 0;
+  END_EVENT_KIND_TERMINATE = 1;
+  END_EVENT_KIND_ERROR = 2;
+  END_EVENT_KIND_ESCALATION = 3;
+  END_EVENT_KIND_COMPENSATION = 4;
+}
+
+message EndNode {
+  EndEventKind kind = 1;
+  string code = 2;
+  bool terminate_all = 3;
+}
+
+message IntermediateCatchEventNode {
+  EventTrigger trigger = 1;
+  string next_node_id = 2;
+}
+
+message IntermediateThrowEventNode {
+  EventTrigger trigger = 1;
+  string next_node_id = 2;
+}
+
+message EventBasedGatewayNode {
+  repeated EventBasedGatewayBranch branches = 1;
+}
+
+message EventBasedGatewayBranch {
+  string catch_node_id = 1;
+  EventTrigger trigger = 2;
+  string next_node_id = 3;
+}
+
+message ReceiveTaskNode {
+  string message_ref = 1;
+  string next_node_id = 2;
+}
+
+message ManualTaskNode {
+  string next_node_id = 1;
+}
+
+enum ListenerEvent {
+  LISTENER_EVENT_UNSPECIFIED = 0;
+  LISTENER_EVENT_START = 1;
+  LISTENER_EVENT_END = 2;
+  LISTENER_EVENT_CREATE = 3;
+  LISTENER_EVENT_COMPLETE = 4;
+  LISTENER_EVENT_CANCEL = 5;
+}
+
+message LifecycleListener {
+  ListenerEvent event = 1;
+  string listener_ref = 2;
+  string implementation_version = 3;
+}
 
 message ExclusiveGatewayNode {
   repeated ConditionalTransition transitions = 1;
@@ -178,12 +244,22 @@ message IntegerInterval {
   bool upper_unbounded = 4;
 }
 
+enum CollectOperator {
+  COLLECT_OPERATOR_UNSPECIFIED = 0;
+  COLLECT_OPERATOR_LIST = 1;
+  COLLECT_OPERATOR_SUM = 2;
+  COLLECT_OPERATOR_MIN = 3;
+  COLLECT_OPERATOR_MAX = 4;
+  COLLECT_OPERATOR_COUNT = 5;
+}
+
 message DecisionTable {
   string id = 1;
   HitPolicy hit_policy = 2;
   repeated DecisionInput inputs = 3;
   repeated DecisionOutput outputs = 4;
   repeated DecisionRule rules = 5;
+  CollectOperator collect_operator = 6;
 }
 
 message DecisionInput {
@@ -261,6 +337,13 @@ message MultiInstanceSpec {
   uint32 max_parallelism = 5;
   BooleanExpression completion_condition = 6;
   FeelExpr completion_feel_expression = 7;
+  repeated VariableAggregation aggregations = 8;
+}
+
+message VariableAggregation {
+  string target_variable = 1;
+  string source_variable = 2;
+  repeated VariableMapping fields = 3;
 }
 
 // Compile-time FEEL subset AST evaluated deterministically with zero runtime parsing.
@@ -373,6 +456,10 @@ message EventTrigger {
     TimerTrigger timer = 1;
     ErrorTrigger error = 2;
     MessageTrigger message = 3;
+    SignalTrigger signal = 4;
+    EscalationTrigger escalation = 5;
+    ConditionalTrigger conditional = 6;
+    CompensationTrigger compensation = 7;
   }
 }
 
@@ -394,6 +481,23 @@ message ErrorTrigger {
 
 message MessageTrigger {
   string message_ref = 1;
+}
+
+message SignalTrigger {
+  string signal_ref = 1;
+}
+
+message EscalationTrigger {
+  string escalation_ref = 1;
+}
+
+message ConditionalTrigger {
+  FeelExpr condition = 1;
+  string expression_text = 2;
+}
+
+message CompensationTrigger {
+  string activity_ref = 1;
 }
 
 message ExtensionProperty {

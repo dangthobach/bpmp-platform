@@ -632,6 +632,12 @@ pub struct BoundaryWorkerConfig {
     pub max_signal_id_bytes: u32,
     pub max_reference_bytes: u32,
     pub max_subscriptions_per_instance: u32,
+    #[serde(default = "default_max_signal_broadcast_targets")]
+    pub max_signal_broadcast_targets: u32,
+}
+
+const fn default_max_signal_broadcast_targets() -> u32 {
+    bpmp_domain_core::DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS
 }
 
 #[derive(Debug, Clone, Deserialize)]

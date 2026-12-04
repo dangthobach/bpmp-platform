@@ -36,6 +36,11 @@ pub enum AgendaOperation {
         origin_node: NodeId,
         error_code: String,
     },
+    PropagateEscalation {
+        from_scope_id: Option<ScopeInstanceId>,
+        origin_node: NodeId,
+        escalation_code: String,
+    },
     EvaluateInactiveJoins,
     EvaluateVariableListeners {
         changed_variables: BTreeSet<String>,

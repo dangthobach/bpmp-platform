@@ -12,11 +12,12 @@ use crate::ports::{
     HistoryReadPort, LoadedInstance, StoreError, WorkflowStorePort,
 };
 use crate::{
-    AuthorizationAudit, BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort,
-    BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey, CallActivityRuntimeError,
-    CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer, CommittedResult, EventCodec,
-    EventEnvelope, LocalTaskRuntimeError, LocalTaskRuntimeStorePort, OutboxError, OutboxRecord,
-    OutboxStorePort, ProjectedBoundarySubscription, SignalEnqueueOutcome, SnapshotEnvelope,
+    ActiveTimerInfo, AuthorizationAudit, BoundaryProjectionMutation, BoundaryRuntimeError,
+    BoundaryRuntimeStorePort, BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey,
+    CallActivityRuntimeError, CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer,
+    CommittedResult, EventCodec, EventEnvelope, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
+    OutboxError, OutboxRecord, OutboxStorePort, ProjectedBoundarySubscription,
+    SignalBroadcastError, SignalBroadcastStorePort, SignalEnqueueOutcome, SnapshotEnvelope,
     TimerDispatchCompletion,
 };
 
@@ -79,6 +80,7 @@ struct MemoryState {
     outbox_checkpoint: u64,
     local_task_checkpoint: u64,
     call_activity_checkpoint: u64,
+    signal_broadcast_checkpoint: u64,
 }
 
 #[derive(Default)]
@@ -424,6 +426,36 @@ impl CallActivityRuntimeStorePort for InMemoryWorkflowStore {
     }
 }
 
+impl SignalBroadcastStorePort for InMemoryWorkflowStore {
+    fn signal_broadcast_checkpoint(&self) -> Result<u64, SignalBroadcastError> {
+        self.state
+            .lock()
+            .map(|state| state.signal_broadcast_checkpoint)
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))
+    }
+
+    fn checkpoint_signal_broadcast(
+        &self,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), SignalBroadcastError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|error| SignalBroadcastError::Store(error.to_string()))?;
+        if state.signal_broadcast_checkpoint != expected {
+            return Err(SignalBroadcastError::CheckpointConflict);
+        }
+        if committed <= expected || committed > state.outbox.len() as u64 {
+            return Err(SignalBroadcastError::Store(
+                "signal broadcast checkpoint is outside the committed outbox range".into(),
+            ));
+        }
+        state.signal_broadcast_checkpoint = committed;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 struct MemoryTimerRecord {
     subscription: ProjectedBoundarySubscription,
@@ -740,6 +772,126 @@ impl BoundaryRuntimeStorePort for InMemoryBoundaryRuntimeStore {
         signal.dead_lettered = dead_letter;
         Ok(())
     }
+
+    fn reschedule_timer(
+        &self,
+        key: &BoundarySubscriptionKey,
+        new_due_at_epoch_ms: u64,
+    ) -> Result<u64, BoundaryRuntimeError> {
+        let mut state = self.state.lock().map_err(boundary_lock_error)?;
+        let timer = state
+            .timers
+            .get_mut(key)
+            .ok_or(BoundaryRuntimeError::TimerNotFound)?;
+        let previous = timer.available_at_epoch_ms;
+        timer.available_at_epoch_ms = new_due_at_epoch_ms;
+        timer.lease_until_epoch_ms = 0;
+        timer.worker_id.clear();
+        timer.dead_lettered = false;
+        if let Some(schedule) = timer.subscription.timer_schedule.as_mut() {
+            schedule.due_at_epoch_ms = new_due_at_epoch_ms;
+        }
+        if let Some(sub) = state.subscriptions.get_mut(key)
+            && let Some(schedule) = sub.timer_schedule.as_mut()
+        {
+            schedule.due_at_epoch_ms = new_due_at_epoch_ms;
+        }
+        Ok(previous)
+    }
+
+    fn list_active_timers(
+        &self,
+        tenant_id: &TenantId,
+        instance_id: Option<&InstanceId>,
+        limit: usize,
+    ) -> Result<Vec<ActiveTimerInfo>, BoundaryRuntimeError> {
+        let state = self.state.lock().map_err(boundary_lock_error)?;
+        let cap = limit.max(1);
+        Ok(state
+            .timers
+            .values()
+            .filter(|timer| {
+                &timer.subscription.key.tenant_id == tenant_id
+                    && instance_id.is_none_or(|id| &timer.subscription.key.instance_id == id)
+            })
+            .take(cap)
+            .map(|timer| ActiveTimerInfo {
+                tenant_id: timer.subscription.key.tenant_id.clone(),
+                instance_id: timer.subscription.key.instance_id.clone(),
+                boundary_event_id: timer.subscription.key.boundary_event_id.clone(),
+                attached_node_id: timer.subscription.attached_node_id.clone(),
+                due_at_epoch_ms: timer.available_at_epoch_ms,
+                attempts: timer.attempts,
+                dead_lettered: timer.dead_lettered,
+            })
+            .collect())
+    }
+
+    fn broadcast_signal(
+        &self,
+        tenant_id: &TenantId,
+        signal_id: &str,
+        signal_ref: &str,
+        exclude_instance_id: Option<&InstanceId>,
+        occurred_at_epoch_ms: u64,
+        authorization_context_ref: &str,
+        max_targets: usize,
+    ) -> Result<(u32, u32), BoundaryRuntimeError> {
+        let mut state = self.state.lock().map_err(boundary_lock_error)?;
+        let mut target_instances = std::collections::BTreeSet::new();
+        for (key, sub) in &state.subscriptions {
+            if &key.tenant_id != tenant_id {
+                continue;
+            }
+            if exclude_instance_id.is_some_and(|ex| &key.instance_id == ex) {
+                continue;
+            }
+            if matches!(
+                &sub.trigger,
+                bpmp_domain_core::BoundaryTrigger::Signal { signal_ref: r } if r == signal_ref
+            ) {
+                target_instances.insert(key.instance_id.clone());
+            }
+        }
+        if target_instances.len() > max_targets {
+            return Err(BoundaryRuntimeError::SignalBroadcastLimitExceeded {
+                matched: target_instances.len(),
+                limit: max_targets,
+            });
+        }
+        let matched = u32::try_from(target_instances.len()).unwrap_or(u32::MAX);
+        let mut enqueued = 0_u32;
+        for instance_id in target_instances {
+            let per_instance_signal_id = format!("{signal_id}:{instance_id}");
+            let map_key = (tenant_id.clone(), per_instance_signal_id.clone());
+            if state.signals.contains_key(&map_key) {
+                continue;
+            }
+            state.signals.insert(
+                map_key,
+                MemorySignalRecord {
+                    signal: BoundarySignal {
+                        signal_id: per_instance_signal_id,
+                        tenant_id: tenant_id.clone(),
+                        instance_id,
+                        kind: BoundarySignalKind::Signal,
+                        reference: Some(signal_ref.to_owned()),
+                        occurred_at_epoch_ms,
+                        authorization_context_ref: authorization_context_ref.to_owned(),
+                    },
+                    attempts: 0,
+                    available_at_epoch_ms: occurred_at_epoch_ms,
+                    lease_until_epoch_ms: 0,
+                    lease_version: 0,
+                    worker_id: String::new(),
+                    completed: false,
+                    dead_lettered: false,
+                },
+            );
+            enqueued = enqueued.saturating_add(1);
+        }
+        Ok((matched, enqueued))
+    }
 }
 
 fn apply_memory_projection(
@@ -848,6 +1000,10 @@ fn trigger_matches_signal(
         (bpmp_domain_core::BoundaryTrigger::Error { error_ref }, BoundarySignalKind::Error) => {
             error_ref.is_none() || error_ref.as_ref() == signal.reference.as_ref()
         }
+        (
+            bpmp_domain_core::BoundaryTrigger::Signal { signal_ref },
+            BoundarySignalKind::Signal,
+        ) => signal.reference.as_ref() == Some(signal_ref),
         _ => false,
     }
 }

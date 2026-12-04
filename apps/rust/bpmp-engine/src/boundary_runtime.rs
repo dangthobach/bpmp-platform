@@ -120,6 +120,18 @@ impl<S: OutboxStorePort> BoundaryEventSourcePort for OutboxBoundaryEventSource<S
 pub enum BoundarySignalKind {
     Message,
     Error,
+    Signal,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ActiveTimerInfo {
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    pub boundary_event_id: NodeId,
+    pub attached_node_id: NodeId,
+    pub due_at_epoch_ms: u64,
+    pub attempts: u32,
+    pub dead_lettered: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -152,11 +164,13 @@ impl BoundarySignal {
         {
             return Err(BoundaryRuntimeError::InvalidSignalReference);
         }
-        if self.kind == BoundarySignalKind::Message
-            && self
-                .reference
-                .as_ref()
-                .is_none_or(|reference| reference.trim().is_empty())
+        if matches!(
+            self.kind,
+            BoundarySignalKind::Message | BoundarySignalKind::Signal
+        ) && self
+            .reference
+            .as_ref()
+            .is_none_or(|reference| reference.trim().is_empty())
         {
             return Err(BoundaryRuntimeError::InvalidSignalReference);
         }
@@ -255,6 +269,37 @@ pub trait BoundaryRuntimeStorePort: Send + Sync {
         retry_at_epoch_ms: u64,
         dead_letter: bool,
     ) -> Result<(), BoundaryRuntimeError>;
+
+    /// Reschedules one active timer subscription to a new due timestamp, returning
+    /// the previous due timestamp.
+    fn reschedule_timer(
+        &self,
+        key: &BoundarySubscriptionKey,
+        new_due_at_epoch_ms: u64,
+    ) -> Result<u64, BoundaryRuntimeError>;
+
+    /// Lists active timers for a tenant (optionally filtered to one workflow instance).
+    fn list_active_timers(
+        &self,
+        tenant_id: &TenantId,
+        instance_id: Option<&InstanceId>,
+        limit: usize,
+    ) -> Result<Vec<ActiveTimerInfo>, BoundaryRuntimeError>;
+
+    /// Enqueues a correlation signal for every distinct workflow instance in `tenant_id`
+    /// that currently holds an armed `BoundaryTrigger::Signal` matching `signal_ref`.
+    /// Returns `(matched_instances, newly_enqueued_signals)`.
+    #[allow(clippy::too_many_arguments)]
+    fn broadcast_signal(
+        &self,
+        tenant_id: &TenantId,
+        signal_id: &str,
+        signal_ref: &str,
+        exclude_instance_id: Option<&InstanceId>,
+        occurred_at_epoch_ms: u64,
+        authorization_context_ref: &str,
+        max_targets: usize,
+    ) -> Result<(u32, u32), BoundaryRuntimeError>;
 }
 
 impl<T: BoundaryRuntimeStorePort + ?Sized> BoundaryRuntimeStorePort for Arc<T> {
@@ -334,6 +379,44 @@ impl<T: BoundaryRuntimeStorePort + ?Sized> BoundaryRuntimeStorePort for Arc<T> {
     ) -> Result<(), BoundaryRuntimeError> {
         (**self).fail_correlation(claim, retry_at_epoch_ms, dead_letter)
     }
+
+    fn reschedule_timer(
+        &self,
+        key: &BoundarySubscriptionKey,
+        new_due_at_epoch_ms: u64,
+    ) -> Result<u64, BoundaryRuntimeError> {
+        (**self).reschedule_timer(key, new_due_at_epoch_ms)
+    }
+
+    fn list_active_timers(
+        &self,
+        tenant_id: &TenantId,
+        instance_id: Option<&InstanceId>,
+        limit: usize,
+    ) -> Result<Vec<ActiveTimerInfo>, BoundaryRuntimeError> {
+        (**self).list_active_timers(tenant_id, instance_id, limit)
+    }
+
+    fn broadcast_signal(
+        &self,
+        tenant_id: &TenantId,
+        signal_id: &str,
+        signal_ref: &str,
+        exclude_instance_id: Option<&InstanceId>,
+        occurred_at_epoch_ms: u64,
+        authorization_context_ref: &str,
+        max_targets: usize,
+    ) -> Result<(u32, u32), BoundaryRuntimeError> {
+        (**self).broadcast_signal(
+            tenant_id,
+            signal_id,
+            signal_ref,
+            exclude_instance_id,
+            occurred_at_epoch_ms,
+            authorization_context_ref,
+            max_targets,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -341,6 +424,7 @@ pub enum BoundaryDispatchSource {
     Timer,
     Message,
     Error,
+    Signal,
     ExternalWorker,
 }
 
@@ -858,6 +942,10 @@ fn projection_mutation(
             node_id: attached_node_id,
             ..
         }
+        | DomainEvent::ScopeCancelled {
+            scope_node_id: attached_node_id,
+            ..
+        }
         | DomainEvent::BoundaryEventTriggered {
             attached_node_id,
             cancel_activity: true,
@@ -868,6 +956,7 @@ fn projection_mutation(
             attached_node_id: attached_node_id.clone(),
         },
         DomainEvent::WorkflowCompleted { .. }
+        | DomainEvent::WorkflowCancelled { .. }
         | DomainEvent::WorkflowTerminatedForCompliance { .. } => {
             BoundaryProjectionMutation::RemoveInstance {
                 tenant_id: metadata.tenant_id.clone(),
@@ -1064,6 +1153,7 @@ fn correlation_dispatch_request(
     let source = match signal.kind {
         BoundarySignalKind::Message => BoundaryDispatchSource::Message,
         BoundarySignalKind::Error => BoundaryDispatchSource::Error,
+        BoundarySignalKind::Signal => BoundaryDispatchSource::Signal,
     };
     dispatch_request(
         subscription,
@@ -1194,6 +1284,10 @@ pub enum BoundaryRuntimeError {
     Dispatch(String),
     #[error("boundary runtime durable store failed: {0}")]
     Store(String),
+    #[error("active timer subscription was not found")]
+    TimerNotFound,
+    #[error("signal broadcast matched {matched} instances, exceeding limit {limit}")]
+    SignalBroadcastLimitExceeded { matched: usize, limit: usize },
 }
 
 #[cfg(test)]
@@ -1282,6 +1376,7 @@ mod tests {
             max_signal_id_bytes: 128,
             max_reference_bytes: 128,
             max_subscriptions_per_instance: 64,
+            max_signal_broadcast_targets: bpmp_domain_core::DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS,
         }
     }
 

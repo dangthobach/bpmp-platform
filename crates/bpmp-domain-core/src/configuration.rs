@@ -74,6 +74,24 @@ impl RetryPolicy {
 
 pub const DEFAULT_MAX_LOOP_ITERATIONS: u32 = 1_000;
 pub const DEFAULT_MAX_EXPRESSION_EVAL_STEPS: u32 = 2_048;
+pub const DEFAULT_HISTORY_LEVEL: HistoryLevel = HistoryLevel::Full;
+pub const DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS: u32 = 1_000;
+
+/// Configurable audit/history event emission granularity inspired by Flowable's `HistoryLevel`.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub enum HistoryLevel {
+    /// Suppresses all non-essential outbox history projections.
+    None,
+    /// Emits instance-level lifecycle events only (start, complete, cancel, suspend, resume, compliance).
+    Instance,
+    /// Emits instance and activity/scope/gateway/boundary transition events.
+    Activity,
+    /// Emits activity events plus variable updates and decision evaluations.
+    Audit,
+    /// Emits every domain event without filtering (default).
+    #[default]
+    Full,
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct EnginePolicy {
@@ -90,6 +108,7 @@ pub struct EnginePolicy {
     pub workers: EngineWorkerPolicy,
     pub max_loop_iterations: u32,
     pub max_expression_eval_steps: u32,
+    pub history_level: HistoryLevel,
 }
 
 impl EnginePolicy {
@@ -236,6 +255,7 @@ pub struct BoundaryRuntimePolicy {
     pub max_signal_id_bytes: u32,
     pub max_reference_bytes: u32,
     pub max_subscriptions_per_instance: u32,
+    pub max_signal_broadcast_targets: u32,
 }
 
 impl BoundaryRuntimePolicy {
@@ -250,6 +270,10 @@ impl BoundaryRuntimePolicy {
             (
                 "max_subscriptions_per_instance",
                 self.max_subscriptions_per_instance,
+            ),
+            (
+                "max_signal_broadcast_targets",
+                self.max_signal_broadcast_targets,
             ),
         ] {
             if value == 0 {

@@ -35,7 +35,7 @@ pub(crate) fn generate_rust(
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub enum GatewayKind { Exclusive, Inclusive, Parallel }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
-         pub enum NodeKind { Start, ServiceTask, UserTask, ScriptTask, DecisionTask, CallActivity, SubProcess, Split(GatewayKind), Join(GatewayKind), End }\n\
+         pub enum NodeKind { Start, ServiceTask, UserTask, ScriptTask, DecisionTask, CallActivity, SubProcess, IntermediateCatch, IntermediateThrow, ReceiveTask, ManualTask, EventBasedGateway, Split(GatewayKind), Join(GatewayKind), End }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub enum Operator { Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
@@ -53,7 +53,7 @@ pub(crate) fn generate_rust(
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub struct MultiInstance { pub mode: MultiMode, pub collection: &'static str, pub item_variable: &'static str, pub cardinality: &'static str, pub max_parallelism: Option<u32>, pub completion_condition: Option<BooleanExpr> }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
-         pub enum BoundaryTrigger { TimerDate(&'static str), TimerDuration(&'static str), TimerCycle(&'static str), Error(Option<&'static str>), Message(&'static str) }\n\
+         pub enum BoundaryTrigger { TimerDate(&'static str), TimerDuration(&'static str), TimerCycle(&'static str), Error(Option<&'static str>), Message(&'static str), Signal(&'static str), Escalation(Option<&'static str>), Conditional(&'static str), Compensation(Option<&'static str>) }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub struct BoundaryEvent { pub id: &'static str, pub cancel_activity: bool, pub target: &'static str, pub trigger: BoundaryTrigger }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
@@ -264,6 +264,31 @@ fn render_boundaries(node: &bpmp_contracts::wir::v1::Node) -> Result<String, Cod
                 event_trigger::Trigger::Message(message) => {
                     format!("BoundaryTrigger::Message({:?})", message.message_ref)
                 }
+                event_trigger::Trigger::Signal(signal) => {
+                    format!("BoundaryTrigger::Signal({:?})", signal.signal_ref)
+                }
+                event_trigger::Trigger::Escalation(escalation) => format!(
+                    "BoundaryTrigger::Escalation({})",
+                    if escalation.escalation_ref.is_empty() {
+                        "None".into()
+                    } else {
+                        format!("Some({:?})", escalation.escalation_ref)
+                    }
+                ),
+                event_trigger::Trigger::Conditional(conditional) => {
+                    format!(
+                        "BoundaryTrigger::Conditional({:?})",
+                        conditional.expression_text
+                    )
+                }
+                event_trigger::Trigger::Compensation(comp) => format!(
+                    "BoundaryTrigger::Compensation({})",
+                    if comp.activity_ref.is_empty() {
+                        "None".into()
+                    } else {
+                        format!("Some({:?})", comp.activity_ref)
+                    }
+                ),
             };
             Ok(format!(
                 "BoundaryEvent {{ id: {:?}, cancel_activity: {}, target: {:?}, trigger: {trigger} }}",
@@ -474,6 +499,15 @@ fn render_transitions(encoded: &bpmp_contracts::wir::v1::Node) -> Result<String,
             }
         },
         node::Kind::End(_) => Vec::new(),
+        node::Kind::IntermediateCatch(node) => vec![unconditional(&node.next_node_id)],
+        node::Kind::IntermediateThrow(node) => vec![unconditional(&node.next_node_id)],
+        node::Kind::ReceiveTask(node) => vec![unconditional(&node.next_node_id)],
+        node::Kind::ManualTask(node) => vec![unconditional(&node.next_node_id)],
+        node::Kind::EventBasedGateway(node) => node
+            .branches
+            .iter()
+            .map(|branch| unconditional(&branch.next_node_id))
+            .collect(),
     };
     Ok(format!("[{}]", transitions.join(", ")))
 }
@@ -572,6 +606,7 @@ fn render_guard(guard: &bpmp_contracts::wir::v1::GuardExpression) -> Result<Stri
     ))
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_node(
     encoded: &bpmp_contracts::wir::v1::Node,
 ) -> Result<(String, String, String), CodegenError> {
@@ -660,6 +695,38 @@ fn render_node(
             )
         }
         node::Kind::End(_) => ("NodeKind::End".into(), "[]".into(), "None".into()),
+        node::Kind::IntermediateCatch(catch) => (
+            "NodeKind::IntermediateCatch".into(),
+            format!("[{:?}]", catch.next_node_id),
+            "None".into(),
+        ),
+        node::Kind::IntermediateThrow(throw) => (
+            "NodeKind::IntermediateThrow".into(),
+            format!("[{:?}]", throw.next_node_id),
+            "None".into(),
+        ),
+        node::Kind::ReceiveTask(task) => (
+            "NodeKind::ReceiveTask".into(),
+            format!("[{:?}]", task.next_node_id),
+            "None".into(),
+        ),
+        node::Kind::ManualTask(task) => (
+            "NodeKind::ManualTask".into(),
+            format!("[{:?}]", task.next_node_id),
+            "None".into(),
+        ),
+        node::Kind::EventBasedGateway(gateway) => (
+            "NodeKind::EventBasedGateway".into(),
+            format!(
+                "{:?}",
+                gateway
+                    .branches
+                    .iter()
+                    .map(|branch| branch.next_node_id.as_str())
+                    .collect::<Vec<_>>()
+            ),
+            "None".into(),
+        ),
     };
     Ok(rendered)
 }

@@ -833,6 +833,22 @@ const fn event_time(event: &DomainEvent) -> u64 {
         | DomainEvent::ErrorPropagated {
             occurred_at_epoch_ms,
             ..
+        }
+        | DomainEvent::SignalBroadcasted {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::EscalationPropagated {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::CompensationTriggered {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::LifecycleListenerTriggered {
+            occurred_at_epoch_ms,
+            ..
         } => *occurred_at_epoch_ms,
     }
 }

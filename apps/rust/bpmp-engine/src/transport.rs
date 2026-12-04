@@ -433,6 +433,7 @@ fn map_authorized_command(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn map_command(
     command: &WireCommand,
     tenant_id: &TenantId,
@@ -497,6 +498,7 @@ fn map_command(
             Command::CompleteMultiInstanceIteration {
                 node_id: node_id(&value.node_id)?,
                 iteration: value.iteration,
+                outputs: map_workflow_variables(&value.outputs)?,
                 occurred_at_epoch_ms,
             }
         }

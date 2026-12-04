@@ -1,6 +1,37 @@
 use std::sync::Arc;
 
+use bpmp_domain_core::{DomainEvent, HistoryLevel};
 use thiserror::Error;
+
+use crate::EventCodec;
+
+/// Determines whether a committed domain event should be published to downstream
+/// history/analytics projections under the configured [`HistoryLevel`].
+#[must_use]
+pub const fn should_publish_for_history_level(level: HistoryLevel, event: &DomainEvent) -> bool {
+    match level {
+        HistoryLevel::None => false,
+        HistoryLevel::Full => true,
+        HistoryLevel::Instance => matches!(
+            event,
+            DomainEvent::WorkflowStarted { .. }
+                | DomainEvent::WorkflowCompleted { .. }
+                | DomainEvent::WorkflowCancelled { .. }
+                | DomainEvent::WorkflowSuspended { .. }
+                | DomainEvent::WorkflowResumed { .. }
+                | DomainEvent::WorkflowTerminatedForCompliance { .. }
+                | DomainEvent::CaseActivated { .. }
+                | DomainEvent::CaseCompleted { .. }
+        ),
+        HistoryLevel::Activity => !matches!(
+            event,
+            DomainEvent::VariablesUpdated { .. }
+                | DomainEvent::DecisionTaskEvaluated { .. }
+                | DomainEvent::LifecycleListenerTriggered { .. }
+        ),
+        HistoryLevel::Audit => !matches!(event, DomainEvent::LifecycleListenerTriggered { .. }),
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct OutboxRecord {
@@ -73,6 +104,7 @@ pub struct OutboxPublisherConfig {
     initial_retry_delay_ms: u64,
     max_retry_delay_ms: u64,
     retry_multiplier_millis: u32,
+    history_level: HistoryLevel,
 }
 
 impl OutboxPublisherConfig {
@@ -102,7 +134,15 @@ impl OutboxPublisherConfig {
             initial_retry_delay_ms,
             max_retry_delay_ms,
             retry_multiplier_millis,
+            history_level: HistoryLevel::Full,
         })
+    }
+
+    /// Configures the history granularity filter applied before outbox publication.
+    #[must_use]
+    pub const fn with_history_level(mut self, history_level: HistoryLevel) -> Self {
+        self.history_level = history_level;
+        self
     }
 }
 
@@ -164,13 +204,23 @@ where
             .read_after(initial_checkpoint, config.batch_size)?;
         validate_batch(&records, initial_checkpoint, config.batch_size)?;
         let mut checkpoint = initial_checkpoint;
+        let mut published = 0_usize;
         for record in &records {
-            self.publish_with_retry(record, config)?;
+            let should_publish = match config.history_level {
+                HistoryLevel::Full => true,
+                HistoryLevel::None => false,
+                level => EventCodec::decode(&record.payload)
+                    .map_or(true, |envelope| should_publish_for_history_level(level, &envelope.event)),
+            };
+            if should_publish {
+                self.publish_with_retry(record, config)?;
+                published += 1;
+            }
             self.store.checkpoint(checkpoint, record.cursor)?;
             checkpoint = record.cursor;
         }
         Ok(PublishBatchOutcome {
-            published: records.len(),
+            published,
             checkpoint,
         })
     }
@@ -434,5 +484,103 @@ mod tests {
                 u64::try_from(expected).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn history_level_filters_non_instance_events_while_advancing_checkpoint() {
+        use std::collections::BTreeMap;
+        use bpmp_domain_core::{
+            ActorId, CommandId, ConfigVersion, CorrelationId, InstanceId, KeyScope, ListenerEvent,
+            PolicyVersion, TenantId, WorkflowType, WorkflowVersion,
+        };
+        let mk_env = |seq: u64, event: DomainEvent| crate::EventEnvelope {
+            metadata: crate::EventMetadata {
+                event_id: format!("ev-{seq}"),
+                tenant_id: TenantId::new("tenant-a").unwrap(),
+                instance_id: InstanceId::new("inst-1").unwrap(),
+                sequence: seq,
+                schema_version: crate::EVENT_SCHEMA_VERSION,
+                correlation_id: CorrelationId::new("corr-1").unwrap(),
+                causation_command_id: CommandId::new("cmd-1").unwrap(),
+                occurred_at_epoch_ms: 100 + seq,
+                config_version: ConfigVersion::new("cfg-1").unwrap(),
+                policy_version: PolicyVersion::new("pol-1").unwrap(),
+                actor_id: ActorId::new("actor-1").unwrap(),
+                encryption_key_scope: KeyScope::new("tenant-a/op").unwrap(),
+                workflow_type: WorkflowType::new("wf").unwrap(),
+                workflow_version: WorkflowVersion::new("1").unwrap(),
+            },
+            event,
+        };
+        let records = vec![
+            OutboxRecord {
+                cursor: 1,
+                tenant_id: "tenant-a".into(),
+                instance_id: "inst-1".into(),
+                event_id: "ev-1".into(),
+                correlation_id: "corr-1".into(),
+                causation_command_id: "cmd-1".into(),
+                payload: EventCodec::encode(&mk_env(
+                    1,
+                    DomainEvent::WorkflowCompleted {
+                        occurred_at_epoch_ms: 101,
+                    },
+                )),
+            },
+            OutboxRecord {
+                cursor: 2,
+                tenant_id: "tenant-a".into(),
+                instance_id: "inst-1".into(),
+                event_id: "ev-2".into(),
+                correlation_id: "corr-1".into(),
+                causation_command_id: "cmd-1".into(),
+                payload: EventCodec::encode(&mk_env(
+                    2,
+                    DomainEvent::VariablesUpdated {
+                        scope_instance_id: None,
+                        variables: BTreeMap::new(),
+                        local: false,
+                        occurred_at_epoch_ms: 102,
+                    },
+                )),
+            },
+            OutboxRecord {
+                cursor: 3,
+                tenant_id: "tenant-a".into(),
+                instance_id: "inst-1".into(),
+                event_id: "ev-3".into(),
+                correlation_id: "corr-1".into(),
+                causation_command_id: "cmd-1".into(),
+                payload: EventCodec::encode(&mk_env(
+                    3,
+                    DomainEvent::LifecycleListenerTriggered {
+                        node_id: None,
+                        event_kind: ListenerEvent::ProcessEnd,
+                        listener_ref: "audit".into(),
+                        implementation_version: "1".into(),
+                        occurred_at_epoch_ms: 103,
+                    },
+                )),
+            },
+        ];
+        let runtime = OutboxPublisher::new(
+            Store {
+                records,
+                checkpoint: Mutex::new(0),
+                fail_checkpoint_once: AtomicBool::new(false),
+            },
+            Publisher::default(),
+            Delay::default(),
+            OutboxPublisherConfig::new(16, 3, 10, 100, 2_000)
+                .unwrap()
+                .with_history_level(HistoryLevel::Instance),
+        );
+        let outcome = runtime.run_once(0).unwrap();
+        assert_eq!(outcome.published, 1);
+        assert_eq!(outcome.checkpoint, 3);
+        assert_eq!(
+            &*runtime.publisher.published.lock().unwrap(),
+            &["ev-1".to_owned()]
+        );
     }
 }

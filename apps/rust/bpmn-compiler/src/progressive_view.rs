@@ -146,7 +146,7 @@ mod tests {
         }
         nodes.push(Node {
             id: "end".into(),
-            kind: Some(node::Kind::End(EndNode {})),
+            kind: Some(node::Kind::End(EndNode::default())),
             ..Node::default()
         });
         WorkflowIntermediateRepresentation {

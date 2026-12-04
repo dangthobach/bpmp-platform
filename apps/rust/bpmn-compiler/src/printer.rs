@@ -130,6 +130,9 @@ fn write_scope_nodes(
             node::Kind::SubProcess(scope) => {
                 let mut element = BytesStart::new("bpmn:subProcess");
                 element.push_attribute(("id", encoded.id.as_str()));
+                if scope.triggered_by_event {
+                    element.push_attribute(("triggeredByEvent", "true"));
+                }
                 writer.write_event(Event::Start(element))?;
                 write_properties(writer, &encoded.properties)?;
                 if let Some(spec) = &encoded.multi_instance {
@@ -139,7 +142,9 @@ fn write_scope_nodes(
                 write_scope_nodes(writer, wir, &encoded.id, &mut child_flows)?;
                 write_flow_elements(writer, &encoded.id, child_flows)?;
                 writer.write_event(Event::End(BytesEnd::new("bpmn:subProcess")))?;
-                flows.push(flow(&encoded.id, &scope.next_node_id, None, false));
+                if !scope.next_node_id.is_empty() {
+                    flows.push(flow(&encoded.id, &scope.next_node_id, None, false));
+                }
             }
             node::Kind::ExclusiveGateway(gateway) => {
                 write_node(
@@ -202,6 +207,47 @@ fn write_scope_nodes(
             }
             node::Kind::End(_) => {
                 write_node(writer, "bpmn:endEvent", encoded, None, None, None)?;
+            }
+            node::Kind::IntermediateCatch(catch) => {
+                write_node(
+                    writer,
+                    "bpmn:intermediateCatchEvent",
+                    encoded,
+                    None,
+                    None,
+                    None,
+                )?;
+                flows.push(flow(&encoded.id, &catch.next_node_id, None, false));
+            }
+            node::Kind::IntermediateThrow(throw) => {
+                write_node(
+                    writer,
+                    "bpmn:intermediateThrowEvent",
+                    encoded,
+                    None,
+                    None,
+                    None,
+                )?;
+                flows.push(flow(&encoded.id, &throw.next_node_id, None, false));
+            }
+            node::Kind::EventBasedGateway(gateway) => {
+                write_node(writer, "bpmn:eventBasedGateway", encoded, None, None, None)?;
+                for branch in &gateway.branches {
+                    flows.push(flow(&encoded.id, &branch.next_node_id, None, false));
+                }
+            }
+            node::Kind::ReceiveTask(task) => {
+                let mut element = BytesStart::new("bpmn:receiveTask");
+                element.push_attribute(("id", encoded.id.as_str()));
+                if !task.message_ref.is_empty() {
+                    element.push_attribute(("messageRef", task.message_ref.as_str()));
+                }
+                write_activity_element(writer, element, encoded)?;
+                flows.push(flow(&encoded.id, &task.next_node_id, None, false));
+            }
+            node::Kind::ManualTask(task) => {
+                write_node(writer, "bpmn:manualTask", encoded, None, None, None)?;
+                flows.push(flow(&encoded.id, &task.next_node_id, None, false));
             }
         }
         for boundary in &encoded.boundary_events {
@@ -330,6 +376,38 @@ fn write_boundary_event(
         event_trigger::Trigger::Message(message) => {
             let mut definition = BytesStart::new("bpmn:messageEventDefinition");
             definition.push_attribute(("messageRef", message.message_ref.as_str()));
+            writer.write_event(Event::Empty(definition))?;
+        }
+        event_trigger::Trigger::Signal(signal) => {
+            let mut definition = BytesStart::new("bpmn:signalEventDefinition");
+            definition.push_attribute(("signalRef", signal.signal_ref.as_str()));
+            writer.write_event(Event::Empty(definition))?;
+        }
+        event_trigger::Trigger::Escalation(escalation) => {
+            let mut definition = BytesStart::new("bpmn:escalationEventDefinition");
+            if !escalation.escalation_ref.is_empty() {
+                definition.push_attribute(("escalationRef", escalation.escalation_ref.as_str()));
+            }
+            writer.write_event(Event::Empty(definition))?;
+        }
+        event_trigger::Trigger::Conditional(conditional) => {
+            writer.write_event(Event::Start(BytesStart::new(
+                "bpmn:conditionalEventDefinition",
+            )))?;
+            writer.write_event(Event::Start(BytesStart::new("bpmn:condition")))?;
+            writer.write_event(Event::Text(quick_xml::events::BytesText::new(
+                &conditional.expression_text,
+            )))?;
+            writer.write_event(Event::End(BytesEnd::new("bpmn:condition")))?;
+            writer.write_event(Event::End(BytesEnd::new(
+                "bpmn:conditionalEventDefinition",
+            )))?;
+        }
+        event_trigger::Trigger::Compensation(comp) => {
+            let mut definition = BytesStart::new("bpmn:compensateEventDefinition");
+            if !comp.activity_ref.is_empty() {
+                definition.push_attribute(("activityRef", comp.activity_ref.as_str()));
+            }
             writer.write_event(Event::Empty(definition))?;
         }
     }

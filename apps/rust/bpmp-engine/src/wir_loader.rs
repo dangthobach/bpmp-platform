@@ -1,21 +1,27 @@
+use std::collections::BTreeMap;
+
 use bpmp_contracts::wir::v1::{
-    ComparisonOperator as WireComparisonOperator, CompilationProfile as WireCompilationProfile,
+    CollectOperator as WireCollectOperator, ComparisonOperator as WireComparisonOperator,
+    CompilationProfile as WireCompilationProfile, EndEventKind as WireEndEventKind,
     FeelBinaryOperator as WireFeelBinaryOp, FeelUnaryOperator as WireFeelUnaryOp,
     GatewayDirection as WireGatewayDirection, HitPolicy as WireHitPolicy,
-    TimerKind as WireTimerKind, ValueType as WireValueType, WorkflowIntermediateRepresentation,
-    event_trigger, feel_expr, feel_literal, guard_expression, node, unary_test, workflow_literal,
+    ListenerEvent as WireListenerEvent, TimerKind as WireTimerKind, ValueType as WireValueType,
+    WorkflowIntermediateRepresentation, event_trigger, feel_expr, feel_literal, guard_expression,
+    node, unary_test, workflow_literal,
 };
 use bpmp_contracts::{ArtifactError, WirArtifactVerifier, WirCodec};
 use bpmp_domain_core::{
     BooleanExpression, BoundaryEventDefinition, BoundaryTimerKind, BoundaryTrigger, CaseDefinition,
     CaseMilestoneDefinition, CaseModelId, CaseSentryDefinition, CaseStageDefinition,
-    ComparisonOperator, CompilationProfile, DecisionInput, DecisionOutput, DecisionRule,
-    DecisionTable, DomainError, ExtensionProperty, ExtensionPropertyValue, FeelBinaryOperator,
-    FeelExpr, FeelUnaryOperator, GatewayCoverage, GatewayCoverageDomain, GuardExpression,
-    GuardedTransition, HitPolicy, IdentifierError, IntegerInterval, MultiInstanceDefinition,
+    CollectOperator, ComparisonOperator, CompilationProfile, DecisionInput, DecisionOutput,
+    DecisionRule, DecisionTable, DomainError, EndEventKind, EventBasedGatewayBranch,
+    ExtensionProperty, ExtensionPropertyValue, FeelBinaryOperator, FeelExpr, FeelUnaryOperator,
+    GatewayCoverage, GatewayCoverageDomain, GuardExpression, GuardedTransition, HitPolicy,
+    IdentifierError, IntegerInterval, LifecycleListener, ListenerEvent, MultiInstanceDefinition,
     MultiInstanceMode, Node, NodeExecutionMetadata, NodeId, PlanItemId, SentryId, TaskType,
-    TenantId, UnaryTest, VariableMapping, WorkflowDefinition, WorkflowExecutionContracts,
-    WorkflowType, WorkflowValue, WorkflowValueType, WorkflowVersion,
+    TenantId, ThrowEventTrigger, UnaryTest, VariableAggregation, VariableMapping,
+    WorkflowDefinition, WorkflowExecutionContracts, WorkflowType, WorkflowValue, WorkflowValueType,
+    WorkflowVersion,
 };
 use thiserror::Error;
 
@@ -74,6 +80,12 @@ fn map_definition(
         });
     }
     let mut node_metadata = Vec::new();
+    let mut conditional_triggers = BTreeMap::new();
+    let process_listeners = wir
+        .process_listeners
+        .into_iter()
+        .map(|listener| map_lifecycle_listener(listener, true))
+        .collect::<Result<Vec<_>, _>>()?;
     let case_models = wir
         .case_models
         .into_iter()
@@ -84,13 +96,13 @@ fn map_definition(
             field: "node.id",
             source,
         })?;
-        boundary_events.extend(
-            encoded
-                .boundary_events
-                .into_iter()
-                .map(|boundary| map_boundary_event(node_id.clone(), boundary))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        for boundary in encoded.boundary_events {
+            boundary_events.push(map_boundary_event(
+                node_id.clone(),
+                boundary,
+                &mut conditional_triggers,
+            )?);
+        }
         let metadata = NodeExecutionMetadata {
             multi_instance: encoded.multi_instance.map(map_multi_instance).transpose()?,
             properties: map_properties(encoded.properties)?,
@@ -102,10 +114,16 @@ fn map_definition(
                     "node.owner_scope_id",
                 )?)
             },
+            listeners: encoded
+                .listeners
+                .into_iter()
+                .map(|listener| map_lifecycle_listener(listener, false))
+                .collect::<Result<Vec<_>, _>>()?,
         };
         if metadata.multi_instance.is_some()
             || !metadata.properties.is_empty()
             || metadata.owner_scope_id.is_some()
+            || !metadata.listeners.is_empty()
         {
             node_metadata.push((node_id.clone(), metadata));
         }
@@ -193,12 +211,113 @@ fn map_definition(
                     .collect::<Result<_, _>>()?,
                 next: node_id_value(call.next_node_id, "call_activity.next_node_id")?,
             },
-            node::Kind::SubProcess(scope) => Node::SubProcess {
-                start: node_id_value(scope.start_node_id, "sub_process.start_node_id")?,
-                end: node_id_value(scope.end_node_id, "sub_process.end_node_id")?,
-                next: node_id_value(scope.next_node_id, "sub_process.next_node_id")?,
+            node::Kind::SubProcess(scope) => {
+                if scope.triggered_by_event {
+                    let trigger = map_event_trigger(
+                        &node_id,
+                        scope.start_trigger.ok_or(WirLoadError::MissingBoundaryTrigger)?,
+                        &mut conditional_triggers,
+                    )?;
+                    Node::EventSubProcess {
+                        start: node_id_value(scope.start_node_id, "event_sub.start_node_id")?,
+                        end: node_id_value(scope.end_node_id, "event_sub.end_node_id")?,
+                        interrupt_parent_scope: scope.interrupt_parent_scope,
+                        trigger,
+                    }
+                } else {
+                    Node::SubProcess {
+                        start: node_id_value(scope.start_node_id, "sub_process.start_node_id")?,
+                        end: node_id_value(scope.end_node_id, "sub_process.end_node_id")?,
+                        next: node_id_value(scope.next_node_id, "sub_process.next_node_id")?,
+                    }
+                }
+            }
+            node::Kind::End(end) => {
+                let kind = match WireEndEventKind::try_from(end.kind) {
+                    Ok(WireEndEventKind::Unspecified) => EndEventKind::None,
+                    Ok(WireEndEventKind::Terminate) => EndEventKind::Terminate,
+                    Ok(WireEndEventKind::Error) => EndEventKind::Error,
+                    Ok(WireEndEventKind::Escalation) => EndEventKind::Escalation,
+                    Ok(WireEndEventKind::Compensation) => EndEventKind::Compensation,
+                    Err(_) => return Err(WirLoadError::InvalidGatewayDirection(end.kind)),
+                };
+                if kind == EndEventKind::None && end.code.is_empty() && !end.terminate_all {
+                    Node::End
+                } else {
+                    Node::TypedEnd {
+                        kind,
+                        code: (!end.code.is_empty()).then_some(end.code),
+                        terminate_all: end.terminate_all,
+                    }
+                }
+            }
+            node::Kind::IntermediateCatch(catch) => Node::IntermediateCatchEvent {
+                trigger: map_event_trigger(
+                    &node_id,
+                    catch.trigger.ok_or(WirLoadError::MissingBoundaryTrigger)?,
+                    &mut conditional_triggers,
+                )?,
+                next: node_id_value(catch.next_node_id, "intermediate_catch.next_node_id")?,
             },
-            node::Kind::End(_) => Node::End,
+            node::Kind::IntermediateThrow(throw) => {
+                let trigger = match throw.trigger.and_then(|t| t.trigger) {
+                    None => ThrowEventTrigger::None,
+                    Some(event_trigger::Trigger::Signal(sig)) => ThrowEventTrigger::Signal {
+                        signal_ref: non_empty(sig.signal_ref, "throw.signal_ref")?,
+                    },
+                    Some(event_trigger::Trigger::Escalation(esc)) => {
+                        ThrowEventTrigger::Escalation {
+                            escalation_ref: non_empty(esc.escalation_ref, "throw.escalation_ref")?,
+                        }
+                    }
+                    Some(event_trigger::Trigger::Compensation(comp)) => {
+                        ThrowEventTrigger::Compensation {
+                            activity_id: if comp.activity_ref.is_empty() {
+                                None
+                            } else {
+                                Some(node_id_value(comp.activity_ref, "throw.activity_ref")?)
+                            },
+                        }
+                    }
+                    Some(_) => return Err(WirLoadError::MissingBoundaryTrigger),
+                };
+                Node::IntermediateThrowEvent {
+                    trigger,
+                    next: node_id_value(throw.next_node_id, "intermediate_throw.next_node_id")?,
+                }
+            }
+            node::Kind::EventBasedGateway(gateway) => Node::EventBasedGateway {
+                branches: gateway
+                    .branches
+                    .into_iter()
+                    .map(|branch| {
+                        let catch_node_id = node_id_value(
+                            branch.catch_node_id,
+                            "event_based_gateway.catch_node_id",
+                        )?;
+                        let trigger = map_event_trigger(
+                            &catch_node_id,
+                            branch.trigger.ok_or(WirLoadError::MissingBoundaryTrigger)?,
+                            &mut conditional_triggers,
+                        )?;
+                        Ok(EventBasedGatewayBranch {
+                            catch_node_id,
+                            trigger,
+                            target: node_id_value(
+                                branch.next_node_id,
+                                "event_based_gateway.next_node_id",
+                            )?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WirLoadError>>()?,
+            },
+            node::Kind::ReceiveTask(task) => Node::ReceiveTask {
+                message_ref: non_empty(task.message_ref, "receive_task.message_ref")?,
+                next: node_id_value(task.next_node_id, "receive_task.next_node_id")?,
+            },
+            node::Kind::ManualTask(task) => Node::ManualTask {
+                next: node_id_value(task.next_node_id, "manual_task.next_node_id")?,
+            },
             node::Kind::ExclusiveGateway(gateway) => Node::ExclusiveGateway {
                 transitions: gateway
                     .transitions
@@ -307,6 +426,8 @@ fn map_definition(
             properties: workflow_properties,
             case_models,
             compilation_profile,
+            process_listeners,
+            conditional_triggers,
         },
     )
     .map_err(WirLoadError::Domain)
@@ -390,6 +511,43 @@ fn map_multi_instance(
             .completion_feel_expression
             .map(map_feel_expr)
             .transpose()?,
+        aggregations: spec
+            .aggregations
+            .into_iter()
+            .map(|agg| {
+                Ok(VariableAggregation {
+                    target_variable: non_empty(agg.target_variable, "aggregation.target_variable")?,
+                    source_variable: (!agg.source_variable.is_empty())
+                        .then_some(agg.source_variable),
+                    fields: agg
+                        .fields
+                        .into_iter()
+                        .map(map_variable_mapping)
+                        .collect::<Result<_, _>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>, WirLoadError>>()?,
+    })
+}
+
+fn map_lifecycle_listener(
+    listener: bpmp_contracts::wir::v1::LifecycleListener,
+    is_process_level: bool,
+) -> Result<LifecycleListener, WirLoadError> {
+    let event = match (WireListenerEvent::try_from(listener.event), is_process_level) {
+        (Ok(WireListenerEvent::Start), true) => ListenerEvent::ProcessStart,
+        (Ok(WireListenerEvent::End), true) => ListenerEvent::ProcessEnd,
+        (Ok(WireListenerEvent::Start), false) => ListenerEvent::NodeStart,
+        (Ok(WireListenerEvent::End), false) => ListenerEvent::NodeEnd,
+        (Ok(WireListenerEvent::Create), false) => ListenerEvent::TaskCreate,
+        (Ok(WireListenerEvent::Complete), false) => ListenerEvent::TaskComplete,
+        (Ok(WireListenerEvent::Cancel), false) => ListenerEvent::TaskCancel,
+        _ => return Err(WirLoadError::InvalidGatewayDirection(listener.event)),
+    };
+    Ok(LifecycleListener {
+        event,
+        implementation_ref: non_empty(listener.listener_ref, "listener.listener_ref")?,
+        implementation_version: listener.implementation_version,
     })
 }
 
@@ -427,15 +585,15 @@ fn map_properties(
         .collect()
 }
 
-fn map_boundary_event(
-    owner: NodeId,
-    boundary: bpmp_contracts::wir::v1::BoundaryEvent,
-) -> Result<(NodeId, BoundaryEventDefinition), WirLoadError> {
-    let trigger = boundary
+fn map_event_trigger(
+    subscription_id: &NodeId,
+    event_trigger: bpmp_contracts::wir::v1::EventTrigger,
+    conditional_triggers: &mut BTreeMap<NodeId, FeelExpr>,
+) -> Result<BoundaryTrigger, WirLoadError> {
+    let trigger = event_trigger
         .trigger
-        .and_then(|trigger| trigger.trigger)
         .ok_or(WirLoadError::MissingBoundaryTrigger)?;
-    let trigger = match trigger {
+    match trigger {
         event_trigger::Trigger::Timer(timer) => {
             let kind = match WireTimerKind::try_from(timer.kind) {
                 Ok(WireTimerKind::Date) => BoundaryTimerKind::Date,
@@ -445,22 +603,52 @@ fn map_boundary_event(
                     return Err(WirLoadError::InvalidTimerKind(timer.kind));
                 }
             };
-            BoundaryTrigger::Timer {
+            Ok(BoundaryTrigger::Timer {
                 kind,
                 expression: non_empty(timer.expression, "boundary.timer.expression")?,
-            }
+            })
         }
-        event_trigger::Trigger::Error(error) => BoundaryTrigger::Error {
+        event_trigger::Trigger::Error(error) => Ok(BoundaryTrigger::Error {
             error_ref: (!error.error_ref.is_empty()).then_some(error.error_ref),
-        },
-        event_trigger::Trigger::Message(message) => BoundaryTrigger::Message {
+        }),
+        event_trigger::Trigger::Message(message) => Ok(BoundaryTrigger::Message {
             message_ref: non_empty(message.message_ref, "boundary.message_ref")?,
-        },
-    };
+        }),
+        event_trigger::Trigger::Signal(signal) => Ok(BoundaryTrigger::Signal {
+            signal_ref: non_empty(signal.signal_ref, "boundary.signal_ref")?,
+        }),
+        event_trigger::Trigger::Escalation(escalation) => Ok(BoundaryTrigger::Escalation {
+            escalation_ref: (!escalation.escalation_ref.is_empty())
+                .then_some(escalation.escalation_ref),
+        }),
+        event_trigger::Trigger::Conditional(cond) => {
+            let feel = map_feel_expr(
+                cond.condition
+                    .ok_or(WirLoadError::MissingBoundaryTrigger)?,
+            )?;
+            let expression = non_empty(cond.expression_text, "conditional.expression_text")?;
+            conditional_triggers.insert(subscription_id.clone(), feel);
+            Ok(BoundaryTrigger::Conditional { expression })
+        }
+        event_trigger::Trigger::Compensation(_) => Err(WirLoadError::MissingBoundaryTrigger),
+    }
+}
+
+fn map_boundary_event(
+    owner: NodeId,
+    boundary: bpmp_contracts::wir::v1::BoundaryEvent,
+    conditional_triggers: &mut BTreeMap<NodeId, FeelExpr>,
+) -> Result<(NodeId, BoundaryEventDefinition), WirLoadError> {
+    let id = node_id_value(boundary.id, "boundary.id")?;
+    let trigger = map_event_trigger(
+        &id,
+        boundary.trigger.ok_or(WirLoadError::MissingBoundaryTrigger)?,
+        conditional_triggers,
+    )?;
     Ok((
         owner,
         BoundaryEventDefinition {
-            id: node_id_value(boundary.id, "boundary.id")?,
+            id,
             cancel_activity: boundary.cancel_activity,
             target: node_id_value(boundary.target_node_id, "boundary.target_node_id")?,
             trigger,
@@ -474,7 +662,19 @@ fn map_decision_table(
     let hit_policy = match WireHitPolicy::try_from(table.hit_policy) {
         Ok(WireHitPolicy::Unique) => HitPolicy::Unique,
         Ok(WireHitPolicy::First) => HitPolicy::First,
-        Ok(WireHitPolicy::Collect) => return Err(WirLoadError::UnsupportedHitPolicy("COLLECT")),
+        Ok(WireHitPolicy::Collect) => {
+            let operator = match WireCollectOperator::try_from(table.collect_operator) {
+                Ok(WireCollectOperator::Unspecified | WireCollectOperator::List) => {
+                    CollectOperator::List
+                }
+                Ok(WireCollectOperator::Sum) => CollectOperator::Sum,
+                Ok(WireCollectOperator::Min) => CollectOperator::Min,
+                Ok(WireCollectOperator::Max) => CollectOperator::Max,
+                Ok(WireCollectOperator::Count) => CollectOperator::Count,
+                Err(_) => return Err(WirLoadError::InvalidHitPolicy(table.collect_operator)),
+            };
+            HitPolicy::Collect(operator)
+        }
         Ok(WireHitPolicy::Unspecified) | Err(_) => {
             return Err(WirLoadError::InvalidHitPolicy(table.hit_policy));
         }

@@ -13,6 +13,7 @@ use crate::{EventCodec, OutboxError, OutboxStorePort, RemoteTaskIngressPort, Ret
 pub enum LocalTaskKind {
     Service,
     Script,
+    Listener,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -336,13 +337,19 @@ where
             if let Some(activation) = activation(record.cursor, &envelope) {
                 match self.executor.execute(&activation)? {
                     LocalTaskExecutionOutcome::Completed { outputs } => {
-                        self.dispatcher.dispatch_completion(&activation, outputs)?;
+                        if activation.kind != LocalTaskKind::Listener {
+                            self.dispatcher.dispatch_completion(&activation, outputs)?;
+                        }
                         executed += 1;
                     }
                     LocalTaskExecutionOutcome::NotHandled => {
-                        self.remote_fallback
-                            .enqueue_remote_task(&activation)
-                            .map_err(|error| LocalTaskRuntimeError::Dispatch(error.to_string()))?;
+                        if activation.kind != LocalTaskKind::Listener {
+                            self.remote_fallback
+                                .enqueue_remote_task(&activation)
+                                .map_err(|error| {
+                                    LocalTaskRuntimeError::Dispatch(error.to_string())
+                                })?;
+                        }
                     }
                 }
             }
@@ -404,6 +411,24 @@ fn activation(cursor: u64, envelope: &crate::EventEnvelope) -> Option<LocalTaskA
             implementation_ref.clone(),
             implementation_version.clone(),
         )),
+        DomainEvent::LifecycleListenerTriggered {
+            node_id,
+            event_kind,
+            listener_ref,
+            implementation_version,
+            ..
+        } => {
+            let synthetic_node = node_id
+                .clone()
+                .unwrap_or_else(|| NodeId::new("process").expect("static node id is valid"));
+            Some(common(
+                &synthetic_node,
+                LocalTaskKind::Listener,
+                format!("listener:{event_kind:?}"),
+                listener_ref.clone(),
+                implementation_version.clone(),
+            ))
+        }
         _ => None,
     }
 }

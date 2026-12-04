@@ -115,6 +115,94 @@ pub enum Node {
         next: NodeId,
     },
     End,
+    TypedEnd {
+        kind: EndEventKind,
+        code: Option<String>,
+        terminate_all: bool,
+    },
+    EventSubProcess {
+        start: NodeId,
+        end: NodeId,
+        interrupt_parent_scope: bool,
+        trigger: BoundaryTrigger,
+    },
+    IntermediateCatchEvent {
+        trigger: BoundaryTrigger,
+        next: NodeId,
+    },
+    IntermediateThrowEvent {
+        trigger: ThrowEventTrigger,
+        next: NodeId,
+    },
+    EventBasedGateway {
+        branches: Vec<EventBasedGatewayBranch>,
+    },
+    ReceiveTask {
+        message_ref: String,
+        next: NodeId,
+    },
+    ManualTask {
+        next: NodeId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum EndEventKind {
+    #[default]
+    None,
+    Terminate,
+    Error,
+    Escalation,
+    Compensation,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum ThrowEventTrigger {
+    None,
+    Signal { signal_ref: String },
+    Escalation { escalation_ref: String },
+    Compensation { activity_id: Option<NodeId> },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct EventBasedGatewayBranch {
+    pub catch_node_id: NodeId,
+    pub trigger: BoundaryTrigger,
+    pub target: NodeId,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum CollectOperator {
+    List,
+    Sum,
+    Min,
+    Max,
+    Count,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct VariableAggregation {
+    pub target_variable: String,
+    pub source_variable: Option<String>,
+    pub fields: Vec<VariableMapping>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ListenerEvent {
+    ProcessStart,
+    ProcessEnd,
+    NodeStart,
+    NodeEnd,
+    TaskCreate,
+    TaskComplete,
+    TaskCancel,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct LifecycleListener {
+    pub event: ListenerEvent,
+    pub implementation_ref: String,
+    pub implementation_version: String,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -197,6 +285,8 @@ pub struct WorkflowDefinition {
     node_metadata: BTreeMap<NodeId, NodeExecutionMetadata>,
     properties: Vec<ExtensionProperty>,
     case_models: BTreeMap<CaseModelId, CaseDefinition>,
+    process_listeners: Vec<LifecycleListener>,
+    conditional_triggers: BTreeMap<NodeId, FeelExpr>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -212,6 +302,7 @@ pub struct DecisionTable {
 pub enum HitPolicy {
     Unique,
     First,
+    Collect(CollectOperator),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -267,6 +358,15 @@ pub enum BoundaryTrigger {
     Message {
         message_ref: String,
     },
+    Signal {
+        signal_ref: String,
+    },
+    Escalation {
+        escalation_ref: Option<String>,
+    },
+    Conditional {
+        expression: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -283,6 +383,8 @@ pub struct WorkflowExecutionContracts {
     pub properties: Vec<ExtensionProperty>,
     pub case_models: Vec<CaseDefinition>,
     pub compilation_profile: CompilationProfile,
+    pub process_listeners: Vec<LifecycleListener>,
+    pub conditional_triggers: BTreeMap<NodeId, FeelExpr>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -353,6 +455,7 @@ pub struct NodeExecutionMetadata {
     pub multi_instance: Option<MultiInstanceDefinition>,
     pub properties: Vec<ExtensionProperty>,
     pub owner_scope_id: Option<NodeId>,
+    pub listeners: Vec<LifecycleListener>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -364,6 +467,7 @@ pub struct MultiInstanceDefinition {
     pub max_parallelism: Option<u32>,
     pub completion_condition: Option<BooleanExpression>,
     pub completion_feel_expression: Option<FeelExpr>,
+    pub aggregations: Vec<VariableAggregation>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -383,6 +487,7 @@ pub struct ActiveMultiInstance {
     pub items: Vec<WorkflowValue>,
     pub active_iterations: BTreeSet<u32>,
     pub completed_iterations: BTreeSet<u32>,
+    pub iteration_outputs: BTreeMap<u32, BTreeMap<String, WorkflowValue>>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -494,7 +599,10 @@ impl WorkflowDefinition {
             properties,
             case_models,
             compilation_profile,
+            process_listeners,
+            conditional_triggers,
         } = contracts;
+        validate_lifecycle_listeners(&process_listeners)?;
         let mut indexed = BTreeMap::new();
         for (node_id, node) in nodes {
             if indexed.insert(node_id.clone(), node).is_some() {
@@ -531,7 +639,7 @@ impl WorkflowDefinition {
                 }
                 let enters_owned_start = matches!(
                     node,
-                    Node::SubProcess { start, .. } if start == next
+                    Node::SubProcess { start, .. } | Node::EventSubProcess { start, .. } if start == next
                 );
                 if matches!(indexed.get(next), Some(Node::Start { .. })) && !enters_owned_start {
                     return Err(DomainError::TransitionToStartNode(next.clone()));
@@ -606,6 +714,8 @@ impl WorkflowDefinition {
             node_metadata: indexed_metadata,
             properties,
             case_models: indexed_case_models,
+            process_listeners,
+            conditional_triggers,
         };
         definition.validate_reachability()?;
         Ok(definition)
@@ -616,19 +726,62 @@ impl WorkflowDefinition {
         self.compilation_profile
     }
 
+    #[must_use]
+    pub fn process_listeners(&self) -> &[LifecycleListener] {
+        &self.process_listeners
+    }
+
+    #[must_use]
+    pub fn conditional_expr(&self, subscription_id: &NodeId) -> Option<&FeelExpr> {
+        self.conditional_triggers.get(subscription_id)
+    }
+
     pub(crate) fn nodes_iter(&self) -> impl Iterator<Item = (&NodeId, &Node)> {
         self.nodes.iter()
+    }
+
+    fn event_subprocesses_for_scope(
+        &self,
+        parent_scope_node: Option<&NodeId>,
+    ) -> Vec<(&NodeId, bool, &BoundaryTrigger)> {
+        self.nodes
+            .iter()
+            .filter_map(|(id, node)| {
+                let Node::EventSubProcess {
+                    interrupt_parent_scope,
+                    trigger,
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                if self.owner_scope_id(id) == parent_scope_node {
+                    Some((id, *interrupt_parent_scope, trigger))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     fn validate_reachability(&self) -> Result<(), DomainError> {
         let mut visited = BTreeSet::new();
         let mut pending = VecDeque::from([self.start_node.clone()]);
+        // Root-level event sub-processes are triggered asynchronously while the process is active.
+        for (event_sub_id, _, _) in self.event_subprocesses_for_scope(None) {
+            pending.push_back(event_sub_id.clone());
+        }
         while let Some(node_id) = pending.pop_front() {
             if !visited.insert(node_id.clone()) {
                 continue;
             }
             if let Some(node) = self.nodes.get(&node_id) {
                 pending.extend(node.targets().cloned());
+                if matches!(node, Node::SubProcess { .. } | Node::EventSubProcess { .. }) {
+                    for (event_sub_id, _, _) in self.event_subprocesses_for_scope(Some(&node_id)) {
+                        pending.push_back(event_sub_id.clone());
+                    }
+                }
             }
             if let Some(boundaries) = self.boundary_events.get(&node_id) {
                 pending.extend(boundaries.iter().map(|boundary| boundary.target.clone()));
@@ -756,11 +909,21 @@ fn validate_case_definition(model: &CaseDefinition) -> Result<(), DomainError> {
     Ok(())
 }
 
+fn validate_lifecycle_listeners(listeners: &[LifecycleListener]) -> Result<(), DomainError> {
+    for listener in listeners {
+        if listener.implementation_ref.trim().is_empty() {
+            return Err(DomainError::InvalidLifecycleListener);
+        }
+    }
+    Ok(())
+}
+
 fn validate_node_metadata(
     owner: &NodeId,
     metadata: &NodeExecutionMetadata,
 ) -> Result<(), DomainError> {
     validate_extension_properties(&metadata.properties)?;
+    validate_lifecycle_listeners(&metadata.listeners)?;
     let Some(spec) = &metadata.multi_instance else {
         return Ok(());
     };
@@ -782,6 +945,26 @@ fn validate_node_metadata(
             detail: "max parallelism must be greater than zero".into(),
         });
     }
+    for agg in &spec.aggregations {
+        if agg.target_variable.trim().is_empty() {
+            return Err(DomainError::InvalidMultiInstance {
+                node: owner.clone(),
+                detail: "variable aggregation requires a non-empty target variable".into(),
+            });
+        }
+        if agg
+            .source_variable
+            .as_deref()
+            .is_none_or(|src| src.trim().is_empty())
+            && agg.fields.is_empty()
+        {
+            return Err(DomainError::InvalidMultiInstance {
+                node: owner.clone(),
+                detail: "variable aggregation requires either source_variable or field mappings"
+                    .into(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -791,7 +974,10 @@ fn validate_scope_ownership(
 ) -> Result<(), DomainError> {
     for (node_id, node_metadata) in metadata {
         if let Some(owner) = &node_metadata.owner_scope_id
-            && !matches!(nodes.get(owner), Some(Node::SubProcess { .. }))
+            && !matches!(
+                nodes.get(owner),
+                Some(Node::SubProcess { .. } | Node::EventSubProcess { .. })
+            )
         {
             return Err(DomainError::InvalidScopeOwner(owner.clone()));
         }
@@ -800,7 +986,8 @@ fn validate_scope_ownership(
         }
     }
     for (scope_node_id, node) in nodes {
-        let Node::SubProcess { start, end, .. } = node else {
+        let (Node::SubProcess { start, end, .. } | Node::EventSubProcess { start, end, .. }) = node
+        else {
             continue;
         };
         for child in [start, end] {
@@ -908,6 +1095,20 @@ fn validate_gateway_node(
                 })
             }
         }
+        Node::EventBasedGateway { branches } => {
+            if branches.len() < 2 {
+                return Err(DomainError::GatewayRequiresBranches(node_id.clone()));
+            }
+            let mut catch_ids = BTreeSet::new();
+            for branch in branches {
+                if !catch_ids.insert(branch.catch_node_id.clone()) {
+                    return Err(DomainError::DuplicateBoundaryEvent(
+                        branch.catch_node_id.clone(),
+                    ));
+                }
+            }
+            Ok(())
+        }
         Node::Start { .. }
         | Node::ServiceTask { .. }
         | Node::UserTask { .. }
@@ -915,7 +1116,13 @@ fn validate_gateway_node(
         | Node::DecisionTask { .. }
         | Node::CallActivity { .. }
         | Node::SubProcess { .. }
-        | Node::End => Ok(()),
+        | Node::EventSubProcess { .. }
+        | Node::IntermediateCatchEvent { .. }
+        | Node::IntermediateThrowEvent { .. }
+        | Node::ReceiveTask { .. }
+        | Node::ManualTask { .. }
+        | Node::End
+        | Node::TypedEnd { .. } => Ok(()),
     }
 }
 
@@ -999,6 +1206,17 @@ fn validate_decision_table(table: &DecisionTable) -> Result<(), DomainError> {
         return Err(DomainError::InvalidDecisionTable {
             table_id: table.id.clone(),
             detail: "decision table must declare inputs and outputs".into(),
+        });
+    }
+    if let HitPolicy::Collect(
+        CollectOperator::Sum | CollectOperator::Min | CollectOperator::Max,
+    ) = table.hit_policy
+        && (table.outputs.len() != 1 || table.outputs[0].value_type != WorkflowValueType::Integer)
+    {
+        return Err(DomainError::InvalidDecisionTable {
+            table_id: table.id.clone(),
+            detail: "numeric COLLECT operators (SUM/MIN/MAX) require a single integer output"
+                .into(),
         });
     }
     for rule in &table.rules {
@@ -1287,14 +1505,22 @@ impl Node {
             | Self::DecisionTask { next, .. }
             | Self::CallActivity { next, .. }
             | Self::ParallelJoin { next, .. }
-            | Self::InclusiveJoin { next, .. } => Box::new(std::iter::once(next)),
+            | Self::InclusiveJoin { next, .. }
+            | Self::IntermediateCatchEvent { next, .. }
+            | Self::IntermediateThrowEvent { next, .. }
+            | Self::ReceiveTask { next, .. }
+            | Self::ManualTask { next } => Box::new(std::iter::once(next)),
             Self::SubProcess { start, next, .. } => Box::new([start, next].into_iter()),
+            Self::EventSubProcess { start, .. } => Box::new(std::iter::once(start)),
             Self::ExclusiveGateway { transitions, .. }
             | Self::InclusiveSplit { transitions, .. } => {
                 Box::new(transitions.iter().map(|transition| &transition.target))
             }
+            Self::EventBasedGateway { branches } => {
+                Box::new(branches.iter().map(|branch| &branch.target))
+            }
             Self::ParallelSplit { targets, .. } => Box::new(targets.iter()),
-            Self::End => Box::new(std::iter::empty()),
+            Self::End | Self::TypedEnd { .. } => Box::new(std::iter::empty()),
         }
     }
 
@@ -1397,6 +1623,7 @@ pub enum Command {
     CompleteMultiInstanceIteration {
         node_id: NodeId,
         iteration: u32,
+        outputs: BTreeMap<String, WorkflowValue>,
         occurred_at_epoch_ms: u64,
     },
     TriggerBoundaryEvent {
@@ -1564,6 +1791,7 @@ pub enum DomainEvent {
     MultiInstanceIterationCompleted {
         node_id: NodeId,
         iteration: u32,
+        outputs: BTreeMap<String, WorkflowValue>,
         occurred_at_epoch_ms: u64,
     },
     MultiInstanceCompleted {
@@ -1657,6 +1885,30 @@ pub enum DomainEvent {
         origin_node_id: NodeId,
         error_code: String,
         handled_by_boundary_event_id: NodeId,
+        occurred_at_epoch_ms: u64,
+    },
+    SignalBroadcasted {
+        origin_node_id: NodeId,
+        signal_ref: String,
+        variables: BTreeMap<String, WorkflowValue>,
+        occurred_at_epoch_ms: u64,
+    },
+    EscalationPropagated {
+        origin_node_id: NodeId,
+        escalation_code: String,
+        handled_by_node_id: NodeId,
+        occurred_at_epoch_ms: u64,
+    },
+    CompensationTriggered {
+        origin_node_id: NodeId,
+        activity_id: Option<NodeId>,
+        occurred_at_epoch_ms: u64,
+    },
+    LifecycleListenerTriggered {
+        node_id: Option<NodeId>,
+        event_kind: ListenerEvent,
+        listener_ref: String,
+        implementation_version: String,
         occurred_at_epoch_ms: u64,
     },
 }
@@ -1865,12 +2117,44 @@ pub fn decide(
             {
                 return Err(DomainError::ScopeInstanceNotActive(scope_id.clone()));
             }
-            vec![DomainEvent::VariablesUpdated {
+            let mut events = vec![DomainEvent::VariablesUpdated {
                 scope_instance_id: scope_instance_id.clone(),
                 variables: variables.clone(),
                 local: *local,
                 occurred_at_epoch_ms: *occurred_at_epoch_ms,
-            }]
+            }];
+            let has_conditional = matches!(state.lifecycle, Lifecycle::Active { .. })
+                && state
+                    .active_boundary_subscriptions
+                    .values()
+                    .any(|sub| matches!(sub.trigger, BoundaryTrigger::Conditional { .. }));
+            if has_conditional {
+                let mut vars = state_variables_with_context(state, context.variables);
+                let mut routing = RoutingState::from(state);
+                let mut agenda = ExecutionAgenda::new();
+                for (name, value) in variables {
+                    write_scoped_variable(
+                        &mut vars,
+                        &mut routing.active_scopes,
+                        scope_instance_id.as_ref(),
+                        name.clone(),
+                        value.clone(),
+                        *local,
+                    )?;
+                    agenda.record_changed_variable(name.clone());
+                }
+                events.extend(run_agenda(
+                    definition,
+                    &mut agenda,
+                    &mut vars,
+                    &mut routing,
+                    context.configuration,
+                    state.root_instance_id.as_ref(),
+                    state.sequence,
+                    *occurred_at_epoch_ms,
+                )?);
+            }
+            events
         }
         (
             Command::CompleteServiceTask {
@@ -1909,6 +2193,13 @@ pub fn decide(
             }
             routing.complete_task(node_id)?;
             disarm_boundary_events(node_id, &mut routing, *occurred_at_epoch_ms, &mut events);
+            emit_node_listeners(
+                definition,
+                node_id,
+                ListenerEvent::NodeEnd,
+                *occurred_at_epoch_ms,
+                &mut events,
+            );
             let mut agenda = ExecutionAgenda::new();
             for name in outputs.keys() {
                 agenda.record_changed_variable(name.clone());
@@ -1992,6 +2283,20 @@ pub fn decide(
             }
             routing.complete_task(node_id)?;
             disarm_boundary_events(node_id, &mut routing, *occurred_at_epoch_ms, &mut events);
+            emit_node_listeners(
+                definition,
+                node_id,
+                ListenerEvent::TaskComplete,
+                *occurred_at_epoch_ms,
+                &mut events,
+            );
+            emit_node_listeners(
+                definition,
+                node_id,
+                ListenerEvent::NodeEnd,
+                *occurred_at_epoch_ms,
+                &mut events,
+            );
             let mut agenda = ExecutionAgenda::new();
             agenda.record_changed_variable(result_variable.clone());
             for name in outputs.keys() {
@@ -2050,6 +2355,13 @@ pub fn decide(
             }
             routing.complete_task(node_id)?;
             disarm_boundary_events(node_id, &mut routing, *occurred_at_epoch_ms, &mut events);
+            emit_node_listeners(
+                definition,
+                node_id,
+                ListenerEvent::NodeEnd,
+                *occurred_at_epoch_ms,
+                &mut events,
+            );
             let mut agenda = ExecutionAgenda::new();
             for name in outputs.keys() {
                 agenda.record_changed_variable(name.clone());
@@ -2101,6 +2413,7 @@ pub fn decide(
             Command::CompleteMultiInstanceIteration {
                 node_id,
                 iteration,
+                outputs,
                 occurred_at_epoch_ms,
             },
             Lifecycle::Active { .. },
@@ -2109,6 +2422,7 @@ pub fn decide(
             state,
             node_id,
             *iteration,
+            outputs,
             context,
             *occurred_at_epoch_ms,
         )?,
@@ -2249,11 +2563,34 @@ fn start_workflow_decision(
     }];
     let mut variables = state_variables_with_context(state, context.variables);
     let mut routing = RoutingState::from(state);
+    emit_process_listeners(
+        definition,
+        ListenerEvent::ProcessStart,
+        occurred_at_epoch_ms,
+        &mut events,
+    );
+    arm_event_subprocesses(
+        definition,
+        None,
+        &definition.start_node,
+        &mut routing,
+        occurred_at_epoch_ms,
+        &mut events,
+    )?;
     let mut agenda = ExecutionAgenda::new();
     agenda.plan(AgendaOperation::ContinueNode {
         node_id: next.clone(),
         scope_id: None,
     });
+    if routing
+        .active_boundary_subscriptions
+        .values()
+        .any(|sub| matches!(sub.trigger, BoundaryTrigger::Conditional { .. }))
+    {
+        for name in context.variables.keys() {
+            agenda.record_changed_variable(name.clone());
+        }
+    }
     events.extend(run_agenda(
         definition,
         &mut agenda,
@@ -2265,6 +2602,81 @@ fn start_workflow_decision(
         occurred_at_epoch_ms,
     )?);
     Ok(events)
+}
+
+fn emit_process_listeners(
+    definition: &WorkflowDefinition,
+    event_kind: ListenerEvent,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) {
+    for listener in definition.process_listeners() {
+        if listener.event == event_kind {
+            events.push(DomainEvent::LifecycleListenerTriggered {
+                node_id: None,
+                event_kind,
+                listener_ref: listener.implementation_ref.clone(),
+                implementation_version: listener.implementation_version.clone(),
+                occurred_at_epoch_ms,
+            });
+        }
+    }
+}
+
+fn emit_node_listeners(
+    definition: &WorkflowDefinition,
+    node_id: &NodeId,
+    event_kind: ListenerEvent,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) {
+    let Some(metadata) = definition.node_execution_metadata(node_id) else {
+        return;
+    };
+    for listener in &metadata.listeners {
+        if listener.event == event_kind {
+            events.push(DomainEvent::LifecycleListenerTriggered {
+                node_id: Some(node_id.clone()),
+                event_kind,
+                listener_ref: listener.implementation_ref.clone(),
+                implementation_version: listener.implementation_version.clone(),
+                occurred_at_epoch_ms,
+            });
+        }
+    }
+}
+
+fn arm_event_subprocesses(
+    definition: &WorkflowDefinition,
+    parent_scope_node: Option<&NodeId>,
+    attached_node_id: &NodeId,
+    routing: &mut RoutingState,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    for (event_sub_id, interrupt_parent_scope, trigger) in
+        definition.event_subprocesses_for_scope(parent_scope_node)
+    {
+        routing.arm_boundary(
+            event_sub_id.clone(),
+            ActiveBoundarySubscription {
+                attached_node_id: attached_node_id.clone(),
+                target_node_id: event_sub_id.clone(),
+                cancel_activity: interrupt_parent_scope,
+                trigger: trigger.clone(),
+                armed_at_epoch_ms: occurred_at_epoch_ms,
+            },
+        )?;
+        events.push(DomainEvent::BoundaryEventArmed {
+            boundary_event_id: event_sub_id.clone(),
+            attached_node_id: attached_node_id.clone(),
+            target_node_id: event_sub_id.clone(),
+            cancel_activity: interrupt_parent_scope,
+            trigger: trigger.clone(),
+            occurred_at_epoch_ms,
+        });
+    }
+    Ok(())
 }
 
 fn cancel_workflow_decision(
@@ -2282,6 +2694,13 @@ fn cancel_workflow_decision(
                 reason: format!("workflow_cancelled:{reason}"),
                 occurred_at_epoch_ms,
             });
+            emit_node_listeners(
+                definition,
+                node_id,
+                ListenerEvent::TaskCancel,
+                occurred_at_epoch_ms,
+                &mut events,
+            );
         }
     }
     // Cancel active child workflows.
@@ -2421,6 +2840,13 @@ fn complete_call_activity_decision(
         occurred_at_epoch_ms,
     });
     disarm_boundary_events(node_id, &mut routing, occurred_at_epoch_ms, &mut events);
+    emit_node_listeners(
+        definition,
+        node_id,
+        ListenerEvent::NodeEnd,
+        occurred_at_epoch_ms,
+        &mut events,
+    );
     agenda.plan(AgendaOperation::ContinueNode {
         node_id: next.clone(),
         scope_id,
@@ -2611,11 +3037,13 @@ fn push_case_transition(
     });
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn complete_multi_instance_iteration(
     definition: &WorkflowDefinition,
     state: &InstanceState,
     node_id: &NodeId,
     iteration: u32,
+    outputs: &BTreeMap<String, WorkflowValue>,
     context: DecisionContext<'_>,
     occurred_at_epoch_ms: u64,
 ) -> Result<Vec<DomainEvent>, DomainError> {
@@ -2640,10 +3068,11 @@ fn complete_multi_instance_iteration(
     let mut events = vec![DomainEvent::MultiInstanceIterationCompleted {
         node_id: node_id.clone(),
         iteration,
+        outputs: outputs.clone(),
         occurred_at_epoch_ms,
     }];
     let mut routing = RoutingState::from(state);
-    let progress = routing.complete_multi_instance_iteration(node_id, iteration)?;
+    let progress = routing.complete_multi_instance_iteration(node_id, iteration, outputs)?;
     let spec = definition
         .node_execution_metadata(node_id)
         .and_then(|metadata| metadata.multi_instance.as_ref())
@@ -2658,15 +3087,18 @@ fn complete_multi_instance_iteration(
             context.configuration.engine.max_expression_eval_steps,
         )?;
     if progress.completed || completion_condition_satisfied {
-        let cancelled_iterations = if completion_condition_satisfied {
-            routing
-                .active_multi_instances
-                .get(node_id)
-                .map(|active| active.active_iterations.iter().copied().collect())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let (cancelled_iterations, collected_outputs) = routing
+            .active_multi_instances
+            .get(node_id)
+            .map(|active| {
+                let cancelled = if completion_condition_satisfied {
+                    active.active_iterations.iter().copied().collect()
+                } else {
+                    Vec::new()
+                };
+                (cancelled, active.iteration_outputs.clone())
+            })
+            .unwrap_or_default();
         routing.finish_multi_instance(node_id);
         events.push(DomainEvent::MultiInstanceCompleted {
             node_id: node_id.clone(),
@@ -2674,12 +3106,48 @@ fn complete_multi_instance_iteration(
             cancelled_iterations,
             occurred_at_epoch_ms,
         });
-        disarm_boundary_events(node_id, &mut routing, occurred_at_epoch_ms, &mut events);
+        let scope_id = definition.active_scope_for_node(state, node_id)?;
         let mut variables = state_variables_with_context(state, context.variables);
         let mut agenda = ExecutionAgenda::new();
+        if !spec.aggregations.is_empty() {
+            let scoped_vars =
+                ScopedVariableView::new(&variables, &routing.active_scopes, scope_id.as_ref())
+                    .flatten();
+            let aggregated = materialize_variable_aggregations(
+                &spec.aggregations,
+                &collected_outputs,
+                &scoped_vars,
+                context.configuration.engine.max_expression_eval_steps,
+            )?;
+            for (name, value) in &aggregated {
+                write_scoped_variable(
+                    &mut variables,
+                    &mut routing.active_scopes,
+                    scope_id.as_ref(),
+                    name.clone(),
+                    value.clone(),
+                    false,
+                )?;
+                agenda.record_changed_variable(name.clone());
+            }
+            events.push(DomainEvent::VariablesUpdated {
+                scope_instance_id: scope_id.clone(),
+                variables: aggregated,
+                local: false,
+                occurred_at_epoch_ms,
+            });
+        }
+        disarm_boundary_events(node_id, &mut routing, occurred_at_epoch_ms, &mut events);
+        emit_node_listeners(
+            definition,
+            node_id,
+            ListenerEvent::NodeEnd,
+            occurred_at_epoch_ms,
+            &mut events,
+        );
         agenda.plan(AgendaOperation::ContinueNode {
             node_id: next.clone(),
-            scope_id: definition.active_scope_for_node(state, node_id)?,
+            scope_id,
         });
         events.extend(run_agenda(
             definition,
@@ -2709,6 +3177,40 @@ fn complete_multi_instance_iteration(
         }
     }
     Ok(events)
+}
+
+fn materialize_variable_aggregations(
+    aggregations: &[VariableAggregation],
+    iteration_outputs: &BTreeMap<u32, BTreeMap<String, WorkflowValue>>,
+    base_vars: &BTreeMap<String, WorkflowValue>,
+    max_expr_steps: u32,
+) -> Result<BTreeMap<String, WorkflowValue>, DomainError> {
+    let mut result = BTreeMap::new();
+    for agg in aggregations {
+        let mut collected = Vec::with_capacity(iteration_outputs.len());
+        for outputs in iteration_outputs.values() {
+            if agg.fields.is_empty() {
+                let value = agg
+                    .source_variable
+                    .as_deref()
+                    .and_then(|src| outputs.get(src))
+                    .cloned()
+                    .unwrap_or(WorkflowValue::Null);
+                collected.push(value);
+            } else {
+                let mut eval_vars = base_vars.clone();
+                eval_vars.extend(outputs.clone());
+                let mut map = BTreeMap::new();
+                for field in &agg.fields {
+                    let val = eval_feel(&field.source_expr, &eval_vars, max_expr_steps)?;
+                    map.insert(field.target_variable.clone(), val);
+                }
+                collected.push(WorkflowValue::Map(map));
+            }
+        }
+        result.insert(agg.target_variable.clone(), WorkflowValue::List(collected));
+    }
+    Ok(result)
 }
 
 fn evaluate_multi_instance_completion(
@@ -2755,6 +3257,99 @@ fn evaluate_multi_instance_completion(
     }
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum SubscriptionKind {
+    AttachedBoundary,
+    WaitStateCatch,
+    EventSubProcess,
+}
+
+fn validate_subscription_against_definition(
+    definition: &WorkflowDefinition,
+    subscription_id: &NodeId,
+    subscription: &ActiveBoundarySubscription,
+) -> Result<SubscriptionKind, DomainError> {
+    if let Some((owner, boundary)) = definition.boundary_event(subscription_id) {
+        if owner != &subscription.attached_node_id
+            || boundary.target != subscription.target_node_id
+            || boundary.cancel_activity != subscription.cancel_activity
+            || boundary.trigger != subscription.trigger
+        {
+            return Err(DomainError::BoundarySubscriptionDefinitionMismatch(
+                subscription_id.clone(),
+            ));
+        }
+        return Ok(SubscriptionKind::AttachedBoundary);
+    }
+    if let Ok(node) = definition.node(subscription_id) {
+        match node {
+            Node::IntermediateCatchEvent { trigger, next } => {
+                if &subscription.attached_node_id != subscription_id
+                    || &subscription.target_node_id != next
+                    || !subscription.cancel_activity
+                    || &subscription.trigger != trigger
+                {
+                    return Err(DomainError::BoundarySubscriptionDefinitionMismatch(
+                        subscription_id.clone(),
+                    ));
+                }
+                return Ok(SubscriptionKind::WaitStateCatch);
+            }
+            Node::ReceiveTask { message_ref, next } => {
+                let expected_trigger = BoundaryTrigger::Message {
+                    message_ref: message_ref.clone(),
+                };
+                if &subscription.attached_node_id != subscription_id
+                    || &subscription.target_node_id != next
+                    || !subscription.cancel_activity
+                    || subscription.trigger != expected_trigger
+                {
+                    return Err(DomainError::BoundarySubscriptionDefinitionMismatch(
+                        subscription_id.clone(),
+                    ));
+                }
+                return Ok(SubscriptionKind::WaitStateCatch);
+            }
+            Node::EventSubProcess {
+                interrupt_parent_scope,
+                trigger,
+                ..
+            } => {
+                let expected_owner = definition
+                    .owner_scope_id(subscription_id)
+                    .unwrap_or(&definition.start_node);
+                if &subscription.attached_node_id != expected_owner
+                    || &subscription.target_node_id != subscription_id
+                    || subscription.cancel_activity != *interrupt_parent_scope
+                    || &subscription.trigger != trigger
+                {
+                    return Err(DomainError::BoundarySubscriptionDefinitionMismatch(
+                        subscription_id.clone(),
+                    ));
+                }
+                return Ok(SubscriptionKind::EventSubProcess);
+            }
+            _ => {}
+        }
+    }
+    if let Ok(Node::EventBasedGateway { branches }) = definition.node(&subscription.attached_node_id)
+        && let Some(branch) = branches
+            .iter()
+            .find(|branch| &branch.catch_node_id == subscription_id)
+    {
+        if branch.target != subscription.target_node_id
+            || !subscription.cancel_activity
+            || branch.trigger != subscription.trigger
+        {
+            return Err(DomainError::BoundarySubscriptionDefinitionMismatch(
+                subscription_id.clone(),
+            ));
+        }
+        return Ok(SubscriptionKind::WaitStateCatch);
+    }
+    Err(DomainError::UnknownBoundaryEvent(subscription_id.clone()))
+}
+
 #[allow(clippy::too_many_lines)]
 fn trigger_boundary_event(
     definition: &WorkflowDefinition,
@@ -2767,95 +3362,19 @@ fn trigger_boundary_event(
         .active_boundary_subscriptions
         .get(boundary_event_id)
         .ok_or_else(|| DomainError::BoundaryEventNotArmed(boundary_event_id.clone()))?;
-    let owner = &subscription.attached_node_id;
-    let boundary = definition
-        .boundary_event(boundary_event_id)
-        .map(|(_, boundary)| boundary)
-        .ok_or_else(|| DomainError::UnknownBoundaryEvent(boundary_event_id.clone()))?;
-    if boundary.target != subscription.target_node_id
-        || boundary.cancel_activity != subscription.cancel_activity
-        || boundary.trigger != subscription.trigger
-    {
-        return Err(DomainError::BoundarySubscriptionDefinitionMismatch(
-            boundary_event_id.clone(),
-        ));
-    }
-    let normal_tokens = state.active_tokens.get(owner).copied().unwrap_or_default();
-    let multi_instance = state.active_multi_instances.get(owner);
-    let active_scope = state
-        .active_scopes
-        .iter()
-        .find(|(_, scope)| &scope.scope_node_id == owner)
-        .map(|(id, scope)| (id.clone(), scope.parent_scope_instance_id.clone()));
-    if normal_tokens == 0 && multi_instance.is_none() && active_scope.is_none() {
-        return Err(DomainError::BoundaryOwnerNotActive(owner.clone()));
-    }
-
-    let cancelled_iterations = if boundary.cancel_activity {
-        multi_instance
-            .map(|active| active.active_iterations.iter().copied().collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let cancelled_task_tokens = u32::from(boundary.cancel_activity && normal_tokens > 0);
-    let mut events = vec![DomainEvent::BoundaryEventTriggered {
-        boundary_event_id: boundary.id.clone(),
-        attached_node_id: owner.clone(),
-        target_node_id: boundary.target.clone(),
-        cancel_activity: boundary.cancel_activity,
-        cancelled_iterations,
-        cancelled_task_tokens,
-        occurred_at_epoch_ms,
-    }];
     let mut routing = RoutingState::from(state);
     let mut agenda = ExecutionAgenda::new();
-
-    if boundary.cancel_activity {
-        if let Some((scope_instance_id, parent_scope_id)) = active_scope {
-            agenda.plan(AgendaOperation::DestroyScope {
-                scope_instance_id,
-                reason: format!("boundary:{}", boundary.id),
-            });
-            agenda.plan(AgendaOperation::ContinueNode {
-                node_id: boundary.target.clone(),
-                scope_id: parent_scope_id,
-            });
-        } else {
-            if matches!(definition.node(owner)?, Node::UserTask { .. }) {
-                events.push(DomainEvent::UserTaskCancelled {
-                    node_id: owner.clone(),
-                    reason: format!("boundary:{}", boundary.id),
-                    occurred_at_epoch_ms,
-                });
-            }
-            if let Some(child) = routing.active_child_workflows.remove(owner) {
-                events.push(DomainEvent::ChildWorkflowCancelRequested {
-                    node_id: owner.clone(),
-                    child_instance_id: child.child_instance_id,
-                    reason: format!("boundary:{}", boundary.id),
-                    occurred_at_epoch_ms,
-                });
-            }
-            routing.cancel_activity(owner, cancelled_task_tokens)?;
-            agenda.plan(AgendaOperation::ContinueNode {
-                node_id: boundary.target.clone(),
-                scope_id: definition.active_scope_for_node(state, owner)?,
-            });
-        }
-    } else {
-        let target_scope = if let Some((_, parent_scope_id)) = active_scope {
-            parent_scope_id
-        } else {
-            definition.active_scope_for_node(state, owner)?
-        };
-        agenda.plan(AgendaOperation::ContinueNode {
-            node_id: boundary.target.clone(),
-            scope_id: target_scope,
-        });
-    }
-
+    let mut events = Vec::new();
     let mut variables = state_variables_with_context(state, context.variables);
+    fire_subscription(
+        definition,
+        &mut routing,
+        &mut agenda,
+        boundary_event_id,
+        subscription,
+        occurred_at_epoch_ms,
+        &mut events,
+    )?;
     events.extend(run_agenda(
         definition,
         &mut agenda,
@@ -2867,6 +3386,343 @@ fn trigger_boundary_event(
         occurred_at_epoch_ms,
     )?);
     Ok(events)
+}
+
+#[allow(clippy::too_many_lines)]
+fn fire_subscription(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    agenda: &mut ExecutionAgenda,
+    subscription_id: &NodeId,
+    subscription: &ActiveBoundarySubscription,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    let kind = validate_subscription_against_definition(definition, subscription_id, subscription)?;
+    let owner = &subscription.attached_node_id;
+    let target = &subscription.target_node_id;
+    let cancel_activity = subscription.cancel_activity;
+
+    match kind {
+        SubscriptionKind::WaitStateCatch => {
+            if !routing.active_boundary_subscriptions.contains_key(subscription_id) {
+                return Err(DomainError::BoundaryOwnerNotActive(owner.clone()));
+            }
+            events.push(DomainEvent::BoundaryEventTriggered {
+                boundary_event_id: subscription_id.clone(),
+                attached_node_id: owner.clone(),
+                target_node_id: target.clone(),
+                cancel_activity: true,
+                cancelled_iterations: Vec::new(),
+                cancelled_task_tokens: 0,
+                occurred_at_epoch_ms,
+            });
+            let scope_id = active_scope_in_routing(definition, routing, owner)?;
+            routing.disarm_boundaries(owner);
+            emit_node_listeners(
+                definition,
+                owner,
+                ListenerEvent::NodeEnd,
+                occurred_at_epoch_ms,
+                events,
+            );
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: target.clone(),
+                scope_id,
+            });
+            Ok(())
+        }
+        SubscriptionKind::EventSubProcess => {
+            let parent_scope_node = definition.owner_scope_id(subscription_id);
+            let parent_scope_instance = if let Some(parent_node) = parent_scope_node {
+                let found = routing
+                    .active_scopes
+                    .iter()
+                    .find(|(_, scope)| &scope.scope_node_id == parent_node)
+                    .map(|(id, _)| id.clone())
+                    .ok_or_else(|| DomainError::BoundaryOwnerNotActive(parent_node.clone()))?;
+                Some(found)
+            } else {
+                None
+            };
+            if cancel_activity {
+                if let Some(ref parent_id) = parent_scope_instance {
+                    cancel_scope_children(
+                        definition,
+                        routing,
+                        parent_id,
+                        &format!("event_subprocess:{subscription_id}"),
+                        occurred_at_epoch_ms,
+                        events,
+                    )?;
+                } else {
+                    cancel_root_work_for_event_subprocess(
+                        definition,
+                        routing,
+                        &format!("event_subprocess:{subscription_id}"),
+                        occurred_at_epoch_ms,
+                        events,
+                    );
+                }
+            }
+            events.push(DomainEvent::BoundaryEventTriggered {
+                boundary_event_id: subscription_id.clone(),
+                attached_node_id: owner.clone(),
+                target_node_id: target.clone(),
+                cancel_activity,
+                cancelled_iterations: Vec::new(),
+                cancelled_task_tokens: 0,
+                occurred_at_epoch_ms,
+            });
+            if cancel_activity {
+                routing.disarm_boundaries(owner);
+            }
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: subscription_id.clone(),
+                scope_id: parent_scope_instance,
+            });
+            Ok(())
+        }
+        SubscriptionKind::AttachedBoundary => {
+            let normal_tokens = routing.active_tokens.get(owner).copied().unwrap_or_default();
+            let multi_instance = routing.active_multi_instances.get(owner).cloned();
+            let active_scope = routing
+                .active_scopes
+                .iter()
+                .find(|(_, scope)| &scope.scope_node_id == owner)
+                .map(|(id, scope)| (id.clone(), scope.parent_scope_instance_id.clone()));
+            let has_wait_catch = routing.active_boundary_subscriptions.contains_key(owner);
+            if normal_tokens == 0
+                && multi_instance.is_none()
+                && active_scope.is_none()
+                && !has_wait_catch
+            {
+                return Err(DomainError::BoundaryOwnerNotActive(owner.clone()));
+            }
+            let cancelled_iterations = if cancel_activity {
+                multi_instance
+                    .map(|active| active.active_iterations.iter().copied().collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let cancelled_task_tokens = u32::from(cancel_activity && normal_tokens > 0);
+            events.push(DomainEvent::BoundaryEventTriggered {
+                boundary_event_id: subscription_id.clone(),
+                attached_node_id: owner.clone(),
+                target_node_id: target.clone(),
+                cancel_activity,
+                cancelled_iterations,
+                cancelled_task_tokens,
+                occurred_at_epoch_ms,
+            });
+            if cancel_activity {
+                if let Some((scope_instance_id, parent_scope_id)) = active_scope {
+                    agenda.plan(AgendaOperation::DestroyScope {
+                        scope_instance_id,
+                        reason: format!("boundary:{subscription_id}"),
+                    });
+                    agenda.plan(AgendaOperation::ContinueNode {
+                        node_id: target.clone(),
+                        scope_id: parent_scope_id,
+                    });
+                } else {
+                    if matches!(definition.node(owner)?, Node::UserTask { .. }) {
+                        events.push(DomainEvent::UserTaskCancelled {
+                            node_id: owner.clone(),
+                            reason: format!("boundary:{subscription_id}"),
+                            occurred_at_epoch_ms,
+                        });
+                        emit_node_listeners(
+                            definition,
+                            owner,
+                            ListenerEvent::TaskCancel,
+                            occurred_at_epoch_ms,
+                            events,
+                        );
+                    }
+                    if let Some(child) = routing.active_child_workflows.remove(owner) {
+                        events.push(DomainEvent::ChildWorkflowCancelRequested {
+                            node_id: owner.clone(),
+                            child_instance_id: child.child_instance_id,
+                            reason: format!("boundary:{subscription_id}"),
+                            occurred_at_epoch_ms,
+                        });
+                    }
+                    let scope_id = active_scope_in_routing(definition, routing, owner)?;
+                    routing.cancel_activity(owner, cancelled_task_tokens)?;
+                    agenda.plan(AgendaOperation::ContinueNode {
+                        node_id: target.clone(),
+                        scope_id,
+                    });
+                }
+            } else {
+                let target_scope = if let Some((_, parent_scope_id)) = active_scope {
+                    parent_scope_id
+                } else {
+                    active_scope_in_routing(definition, routing, owner)?
+                };
+                agenda.plan(AgendaOperation::ContinueNode {
+                    node_id: target.clone(),
+                    scope_id: target_scope,
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+fn active_scope_in_routing(
+    definition: &WorkflowDefinition,
+    routing: &RoutingState,
+    node_id: &NodeId,
+) -> Result<Option<ScopeInstanceId>, DomainError> {
+    let Some(owner_scope_id) = definition.owner_scope_id(node_id) else {
+        return Ok(None);
+    };
+    let mut matches = routing
+        .active_scopes
+        .iter()
+        .filter(|(_, scope)| &scope.scope_node_id == owner_scope_id)
+        .map(|(id, _)| id.clone());
+    let found = matches.next();
+    if found.is_some() && matches.next().is_some() {
+        return Err(DomainError::AmbiguousActiveScope(owner_scope_id.clone()));
+    }
+    found
+        .map(Some)
+        .ok_or_else(|| DomainError::ScopeNotActive(owner_scope_id.clone()))
+}
+
+fn cancel_root_work_for_event_subprocess(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    reason: &str,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) {
+    let token_nodes: Vec<NodeId> = routing.active_tokens.keys().cloned().collect();
+    for node_id in token_nodes {
+        if matches!(definition.nodes.get(&node_id), Some(Node::UserTask { .. })) {
+            events.push(DomainEvent::UserTaskCancelled {
+                node_id: node_id.clone(),
+                reason: reason.to_owned(),
+                occurred_at_epoch_ms,
+            });
+            emit_node_listeners(
+                definition,
+                &node_id,
+                ListenerEvent::TaskCancel,
+                occurred_at_epoch_ms,
+                events,
+            );
+        }
+    }
+    let children: Vec<_> = routing.active_child_workflows.iter().map(|(n, c)| (n.clone(), c.clone())).collect();
+    for (node_id, child) in children {
+        events.push(DomainEvent::ChildWorkflowCancelRequested {
+            node_id,
+            child_instance_id: child.child_instance_id,
+            reason: reason.to_owned(),
+            occurred_at_epoch_ms,
+        });
+    }
+    let mut scopes: Vec<_> = routing
+        .active_scopes
+        .iter()
+        .map(|(id, s)| (id.clone(), s.scope_node_id.clone()))
+        .collect();
+    scopes.sort_by(|(a, _), (b, _)| {
+        b.as_str()
+            .len()
+            .cmp(&a.as_str().len())
+            .then_with(|| a.cmp(b))
+    });
+    for (scope_instance_id, scope_node_id) in scopes {
+        events.push(DomainEvent::ScopeCancelled {
+            scope_instance_id,
+            scope_node_id,
+            reason: reason.to_owned(),
+            occurred_at_epoch_ms,
+        });
+    }
+    routing.active_tokens.clear();
+    routing.pending_joins.clear();
+    routing.active_multi_instances.clear();
+    routing.active_boundary_subscriptions.clear();
+    routing.active_scopes.clear();
+    routing.active_child_workflows.clear();
+}
+
+fn cancel_scope_children(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    parent_scope_instance_id: &ScopeInstanceId,
+    reason: &str,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    let parent_scope_node = routing
+        .active_scopes
+        .get(parent_scope_instance_id)
+        .ok_or_else(|| DomainError::ScopeInstanceNotActive(parent_scope_instance_id.clone()))?
+        .scope_node_id
+        .clone();
+    // Destroy any descendant scopes first.
+    let child_scopes: Vec<ScopeInstanceId> = routing
+        .active_scopes
+        .iter()
+        .filter(|(_, s)| s.parent_scope_instance_id.as_ref() == Some(parent_scope_instance_id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for child_id in child_scopes {
+        destroy_scope_recursive(
+            definition,
+            routing,
+            &child_id,
+            reason,
+            occurred_at_epoch_ms,
+            events,
+        )?;
+    }
+    // Cancel all nodes directly owned by parent_scope_node.
+    let owned_nodes: Vec<NodeId> = definition
+        .nodes
+        .keys()
+        .filter(|node_id| definition.owner_scope_id(node_id) == Some(&parent_scope_node))
+        .cloned()
+        .collect();
+    for node_id in &owned_nodes {
+        let had_token = routing.active_tokens.remove(node_id).unwrap_or_default() > 0;
+        let had_mi = routing.active_multi_instances.remove(node_id).is_some();
+        if (had_token || had_mi)
+            && matches!(definition.nodes.get(node_id), Some(Node::UserTask { .. }))
+        {
+            events.push(DomainEvent::UserTaskCancelled {
+                node_id: node_id.clone(),
+                reason: reason.to_owned(),
+                occurred_at_epoch_ms,
+            });
+            emit_node_listeners(
+                definition,
+                node_id,
+                ListenerEvent::TaskCancel,
+                occurred_at_epoch_ms,
+                events,
+            );
+        }
+        if let Some(child) = routing.active_child_workflows.remove(node_id) {
+            events.push(DomainEvent::ChildWorkflowCancelRequested {
+                node_id: node_id.clone(),
+                child_instance_id: child.child_instance_id,
+                reason: reason.to_owned(),
+                occurred_at_epoch_ms,
+            });
+        }
+        routing.pending_joins.remove(node_id);
+        disarm_boundary_events(node_id, routing, occurred_at_epoch_ms, events);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2905,6 +3761,7 @@ fn start_multi_instance(
         items: items.clone(),
         active_iterations: BTreeSet::new(),
         completed_iterations: BTreeSet::new(),
+        iteration_outputs: BTreeMap::new(),
     };
     routing.start_multi_instance(node_id, active)?;
     events.push(DomainEvent::MultiInstanceStarted {
@@ -3115,6 +3972,13 @@ fn run_agenda(
                     .flatten();
                     match definition.node(&current)? {
                         Node::ServiceTask { task_type, next } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
                             if let Some(spec) = definition
                                 .node_execution_metadata(&current)
                                 .and_then(|metadata| metadata.multi_instance.as_ref())
@@ -3166,6 +4030,13 @@ fn run_agenda(
                             result_variable: _,
                             next,
                         } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
                             if let Some(spec) = definition
                                 .node_execution_metadata(&current)
                                 .and_then(|metadata| metadata.multi_instance.as_ref())
@@ -3203,6 +4074,13 @@ fn run_agenda(
                                     form_key: form_key.clone(),
                                     occurred_at_epoch_ms,
                                 });
+                                emit_node_listeners(
+                                    definition,
+                                    &current,
+                                    ListenerEvent::TaskCreate,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                );
                                 arm_boundary_events(
                                     definition,
                                     &current,
@@ -3507,6 +4385,54 @@ fn run_agenda(
                             }
                         }
                         Node::SubProcess { start, .. } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            let (scope_instance_id, invocation) = routing.enter_scope(
+                                &current,
+                                start,
+                                current_scope_instance_id.clone(),
+                            )?;
+                            events.push(DomainEvent::ScopeEntered {
+                                scope_instance_id: scope_instance_id.clone(),
+                                scope_node_id: current.clone(),
+                                start_node_id: start.clone(),
+                                parent_scope_instance_id: current_scope_instance_id,
+                                invocation,
+                                occurred_at_epoch_ms,
+                            });
+                            arm_boundary_events(
+                                definition,
+                                &current,
+                                routing,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            )?;
+                            arm_event_subprocesses(
+                                definition,
+                                Some(&current),
+                                &current,
+                                routing,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            )?;
+                            agenda.plan(AgendaOperation::ContinueNode {
+                                node_id: start.clone(),
+                                scope_id: Some(scope_instance_id),
+                            });
+                        }
+                        Node::EventSubProcess { start, .. } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
                             let (scope_instance_id, invocation) = routing.enter_scope(
                                 &current,
                                 start,
@@ -3532,6 +4458,343 @@ fn run_agenda(
                                 scope_id: Some(scope_instance_id),
                             });
                         }
+                        Node::TypedEnd {
+                            kind,
+                            code,
+                            terminate_all,
+                        } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            match kind {
+                                EndEventKind::None => {
+                                    agenda.plan_front(AgendaOperation::EndExecution {
+                                        node_id: current,
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                }
+                                EndEventKind::Terminate => {
+                                    if !*terminate_all
+                                        && let Some(owner_scope_id) =
+                                            definition.owner_scope_id(&current)
+                                    {
+                                        let scope_instance_id = current_scope_instance_id
+                                            .ok_or_else(|| {
+                                                DomainError::ScopeContextMissing(current.clone())
+                                            })?;
+                                        cancel_scope_children(
+                                            definition,
+                                            routing,
+                                            &scope_instance_id,
+                                            &format!("terminate:{current}"),
+                                            occurred_at_epoch_ms,
+                                            &mut events,
+                                        )?;
+                                        agenda.plan_front(AgendaOperation::EndExecution {
+                                            node_id: current,
+                                            scope_id: Some(scope_instance_id),
+                                        });
+                                        let _ = owner_scope_id;
+                                    } else {
+                                        cancel_root_work_for_event_subprocess(
+                                            definition,
+                                            routing,
+                                            &format!("terminate:{current}"),
+                                            occurred_at_epoch_ms,
+                                            &mut events,
+                                        );
+                                        emit_process_listeners(
+                                            definition,
+                                            ListenerEvent::ProcessEnd,
+                                            occurred_at_epoch_ms,
+                                            &mut events,
+                                        );
+                                        events.push(DomainEvent::WorkflowCompleted {
+                                            occurred_at_epoch_ms,
+                                        });
+                                        return Ok(events);
+                                    }
+                                }
+                                EndEventKind::Error => {
+                                    agenda.plan_front(AgendaOperation::PropagateError {
+                                        from_scope_id: current_scope_instance_id,
+                                        origin_node: current,
+                                        error_code: code.clone().unwrap_or_default(),
+                                    });
+                                }
+                                EndEventKind::Escalation => {
+                                    let escalation_code = code.clone().unwrap_or_default();
+                                    let interrupted = propagate_escalation(
+                                        definition,
+                                        routing,
+                                        agenda,
+                                        current_scope_instance_id.as_ref(),
+                                        &current,
+                                        &escalation_code,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                    if !interrupted {
+                                        agenda.plan_front(AgendaOperation::EndExecution {
+                                            node_id: current,
+                                            scope_id: current_scope_instance_id,
+                                        });
+                                    }
+                                }
+                                EndEventKind::Compensation => {
+                                    let activity_id = code
+                                        .as_deref()
+                                        .filter(|c| !c.trim().is_empty())
+                                        .map(|c| NodeId::new(c.to_owned()))
+                                        .transpose()
+                                        .map_err(|_| {
+                                            DomainError::UnknownNode(current.clone())
+                                        })?;
+                                    events.push(DomainEvent::CompensationTriggered {
+                                        origin_node_id: current.clone(),
+                                        activity_id,
+                                        occurred_at_epoch_ms,
+                                    });
+                                    agenda.plan_front(AgendaOperation::EndExecution {
+                                        node_id: current,
+                                        scope_id: current_scope_instance_id,
+                                    });
+                                }
+                            }
+                        }
+                        Node::IntermediateCatchEvent { trigger, next } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            let immediate_fire = match trigger {
+                                BoundaryTrigger::Conditional { .. } => definition
+                                    .conditional_expr(&current)
+                                    .map(|condition| {
+                                        eval_feel_bool(condition, &scoped_vars, max_expr_steps)
+                                    })
+                                    .transpose()?
+                                    .unwrap_or(false),
+                                _ => false,
+                            };
+                            if immediate_fire {
+                                emit_node_listeners(
+                                    definition,
+                                    &current,
+                                    ListenerEvent::NodeEnd,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                );
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: next.clone(),
+                                    scope_id: current_scope_instance_id,
+                                });
+                            } else {
+                                routing.arm_boundary(
+                                    current.clone(),
+                                    ActiveBoundarySubscription {
+                                        attached_node_id: current.clone(),
+                                        target_node_id: next.clone(),
+                                        cancel_activity: true,
+                                        trigger: trigger.clone(),
+                                        armed_at_epoch_ms: occurred_at_epoch_ms,
+                                    },
+                                )?;
+                                events.push(DomainEvent::BoundaryEventArmed {
+                                    boundary_event_id: current.clone(),
+                                    attached_node_id: current.clone(),
+                                    target_node_id: next.clone(),
+                                    cancel_activity: true,
+                                    trigger: trigger.clone(),
+                                    occurred_at_epoch_ms,
+                                });
+                            }
+                        }
+                        Node::ReceiveTask { message_ref, next } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            let trigger = BoundaryTrigger::Message {
+                                message_ref: message_ref.clone(),
+                            };
+                            routing.arm_boundary(
+                                current.clone(),
+                                ActiveBoundarySubscription {
+                                    attached_node_id: current.clone(),
+                                    target_node_id: next.clone(),
+                                    cancel_activity: true,
+                                    trigger: trigger.clone(),
+                                    armed_at_epoch_ms: occurred_at_epoch_ms,
+                                },
+                            )?;
+                            events.push(DomainEvent::BoundaryEventArmed {
+                                boundary_event_id: current.clone(),
+                                attached_node_id: current.clone(),
+                                target_node_id: next.clone(),
+                                cancel_activity: true,
+                                trigger,
+                                occurred_at_epoch_ms,
+                            });
+                            arm_boundary_events(
+                                definition,
+                                &current,
+                                routing,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            )?;
+                        }
+                        Node::IntermediateThrowEvent { trigger, next } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            let mut continue_normal = true;
+                            match trigger {
+                                ThrowEventTrigger::None => {}
+                                ThrowEventTrigger::Signal { signal_ref } => {
+                                    events.push(DomainEvent::SignalBroadcasted {
+                                        origin_node_id: current.clone(),
+                                        signal_ref: signal_ref.clone(),
+                                        variables: scoped_vars,
+                                        occurred_at_epoch_ms,
+                                    });
+                                    let interrupted = deliver_local_signal(
+                                        definition,
+                                        routing,
+                                        agenda,
+                                        signal_ref,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                    if interrupted {
+                                        continue_normal = false;
+                                    }
+                                }
+                                ThrowEventTrigger::Escalation { escalation_ref } => {
+                                    let interrupted = propagate_escalation(
+                                        definition,
+                                        routing,
+                                        agenda,
+                                        current_scope_instance_id.as_ref(),
+                                        &current,
+                                        escalation_ref,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    )?;
+                                    if interrupted {
+                                        continue_normal = false;
+                                    }
+                                }
+                                ThrowEventTrigger::Compensation { activity_id } => {
+                                    events.push(DomainEvent::CompensationTriggered {
+                                        origin_node_id: current.clone(),
+                                        activity_id: activity_id.clone(),
+                                        occurred_at_epoch_ms,
+                                    });
+                                }
+                            }
+                            if continue_normal {
+                                emit_node_listeners(
+                                    definition,
+                                    &current,
+                                    ListenerEvent::NodeEnd,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                );
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: next.clone(),
+                                    scope_id: current_scope_instance_id,
+                                });
+                            }
+                        }
+                        Node::EventBasedGateway { branches } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            let mut immediate_target = None;
+                            for branch in branches {
+                                if matches!(branch.trigger, BoundaryTrigger::Conditional { .. })
+                                    && let Some(condition) =
+                                        definition.conditional_expr(&branch.catch_node_id)
+                                    && eval_feel_bool(condition, &scoped_vars, max_expr_steps)?
+                                {
+                                    immediate_target = Some(branch.target.clone());
+                                    break;
+                                }
+                            }
+                            if let Some(target) = immediate_target {
+                                emit_node_listeners(
+                                    definition,
+                                    &current,
+                                    ListenerEvent::NodeEnd,
+                                    occurred_at_epoch_ms,
+                                    &mut events,
+                                );
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: target,
+                                    scope_id: current_scope_instance_id,
+                                });
+                            } else {
+                                for branch in branches {
+                                    routing.arm_boundary(
+                                        branch.catch_node_id.clone(),
+                                        ActiveBoundarySubscription {
+                                            attached_node_id: current.clone(),
+                                            target_node_id: branch.target.clone(),
+                                            cancel_activity: true,
+                                            trigger: branch.trigger.clone(),
+                                            armed_at_epoch_ms: occurred_at_epoch_ms,
+                                        },
+                                    )?;
+                                    events.push(DomainEvent::BoundaryEventArmed {
+                                        boundary_event_id: branch.catch_node_id.clone(),
+                                        attached_node_id: current.clone(),
+                                        target_node_id: branch.target.clone(),
+                                        cancel_activity: true,
+                                        trigger: branch.trigger.clone(),
+                                        occurred_at_epoch_ms,
+                                    });
+                                }
+                            }
+                        }
+                        Node::ManualTask { next } => {
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeStart,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            emit_node_listeners(
+                                definition,
+                                &current,
+                                ListenerEvent::NodeEnd,
+                                occurred_at_epoch_ms,
+                                &mut events,
+                            );
+                            agenda.plan(AgendaOperation::ContinueNode {
+                                node_id: next.clone(),
+                                scope_id: current_scope_instance_id,
+                            });
+                        }
                     }
                 }
                 AgendaOperation::TakeOutgoingFlows { node_id, scope_id } => {
@@ -3551,7 +4814,7 @@ fn run_agenda(
                         events.push(DomainEvent::ScopeCompleted {
                             scope_instance_id,
                             scope_node_id: owner_scope_id.clone(),
-                            end_node_id: node_id,
+                            end_node_id: node_id.clone(),
                             occurred_at_epoch_ms,
                         });
                         disarm_boundary_events(
@@ -3560,16 +4823,106 @@ fn run_agenda(
                             occurred_at_epoch_ms,
                             &mut events,
                         );
-                        agenda.plan(AgendaOperation::ContinueNode {
-                            node_id: definition.sub_process_exit(owner_scope_id)?.clone(),
-                            scope_id: completed_scope.parent_scope_instance_id,
-                        });
-                    } else if routing.has_outstanding_work() || !agenda.is_empty() {
+                        emit_node_listeners(
+                            definition,
+                            owner_scope_id,
+                            ListenerEvent::NodeEnd,
+                            occurred_at_epoch_ms,
+                            &mut events,
+                        );
+                        match definition.node(owner_scope_id)? {
+                            Node::SubProcess { .. } => {
+                                agenda.plan(AgendaOperation::ContinueNode {
+                                    node_id: definition.sub_process_exit(owner_scope_id)?.clone(),
+                                    scope_id: completed_scope.parent_scope_instance_id,
+                                });
+                            }
+                            Node::EventSubProcess {
+                                interrupt_parent_scope,
+                                ..
+                            } => {
+                                if *interrupt_parent_scope
+                                    && let Some(parent_scope_id) =
+                                        completed_scope.parent_scope_instance_id
+                                    && let Some(parent_scope) =
+                                        routing.active_scopes.get(&parent_scope_id).cloned()
+                                {
+                                    let _ = routing.complete_scope(
+                                        &parent_scope_id,
+                                        &parent_scope.scope_node_id,
+                                    )?;
+                                    events.push(DomainEvent::ScopeCompleted {
+                                        scope_instance_id: parent_scope_id,
+                                        scope_node_id: parent_scope.scope_node_id.clone(),
+                                        end_node_id: node_id,
+                                        occurred_at_epoch_ms,
+                                    });
+                                    disarm_boundary_events(
+                                        &parent_scope.scope_node_id,
+                                        routing,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    );
+                                    if matches!(
+                                        definition.node(&parent_scope.scope_node_id)?,
+                                        Node::SubProcess { .. }
+                                    ) {
+                                        agenda.plan(AgendaOperation::ContinueNode {
+                                            node_id: definition
+                                                .sub_process_exit(&parent_scope.scope_node_id)?
+                                                .clone(),
+                                            scope_id: parent_scope.parent_scope_instance_id,
+                                        });
+                                    }
+                                } else if routing.has_outstanding_work(&definition.start_node)
+                                    || !agenda.is_empty()
+                                {
+                                    events.push(DomainEvent::WorkflowBranchCompleted {
+                                        end_node_id: node_id,
+                                        occurred_at_epoch_ms,
+                                    });
+                                } else {
+                                    disarm_boundary_events(
+                                        &definition.start_node,
+                                        routing,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    );
+                                    emit_process_listeners(
+                                        definition,
+                                        ListenerEvent::ProcessEnd,
+                                        occurred_at_epoch_ms,
+                                        &mut events,
+                                    );
+                                    events.push(DomainEvent::WorkflowCompleted {
+                                        occurred_at_epoch_ms,
+                                    });
+                                }
+                            }
+                            _ => {
+                                return Err(DomainError::InvalidScopeOwner(owner_scope_id.clone()));
+                            }
+                        }
+                    } else if routing.has_outstanding_work(&definition.start_node)
+                        || !agenda.is_empty()
+                    {
                         events.push(DomainEvent::WorkflowBranchCompleted {
                             end_node_id: node_id,
                             occurred_at_epoch_ms,
                         });
                     } else {
+                        disarm_boundary_events(
+                            &definition.start_node,
+                            routing,
+                            occurred_at_epoch_ms,
+                            &mut events,
+                        );
+                        emit_process_listeners(
+                            definition,
+                            ListenerEvent::ProcessEnd,
+                            occurred_at_epoch_ms,
+                            &mut events,
+                        );
                         events.push(DomainEvent::WorkflowCompleted {
                             occurred_at_epoch_ms,
                         });
@@ -3604,6 +4957,22 @@ fn run_agenda(
                         &mut events,
                     )?;
                 }
+                AgendaOperation::PropagateEscalation {
+                    from_scope_id,
+                    origin_node,
+                    escalation_code,
+                } => {
+                    let _ = propagate_escalation(
+                        definition,
+                        routing,
+                        agenda,
+                        from_scope_id.as_ref(),
+                        &origin_node,
+                        &escalation_code,
+                        occurred_at_epoch_ms,
+                        &mut events,
+                    )?;
+                }
                 AgendaOperation::EvaluateInactiveJoins => {
                     evaluate_inactive_joins(
                         definition,
@@ -3614,7 +4983,15 @@ fn run_agenda(
                     )?;
                 }
                 AgendaOperation::EvaluateVariableListeners { .. } => {
-                    // Extension point for Phase 2 variable-listener event definitions.
+                    evaluate_variable_listeners(
+                        definition,
+                        variables,
+                        routing,
+                        agenda,
+                        max_expr_steps,
+                        occurred_at_epoch_ms,
+                        &mut events,
+                    )?;
                 }
             }
         }
@@ -3736,7 +5113,7 @@ fn destroy_scope_recursive(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn propagate_bpmn_error(
     definition: &WorkflowDefinition,
     routing: &mut RoutingState,
@@ -3780,12 +5157,35 @@ fn propagate_bpmn_error(
         return Ok(());
     }
 
-    // 2. Walk up enclosing scopes for a matching Error boundary on a SubProcess.
+    // 2. Walk up enclosing scopes for a matching Error EventSubProcess or Error boundary on a SubProcess.
     let mut cursor = from_scope_id.cloned();
     while let Some(scope_instance_id) = cursor {
         let Some(scope) = routing.active_scopes.get(&scope_instance_id).cloned() else {
             break;
         };
+        if let Some((event_sub_id, subscription)) = find_matching_error_event_subprocess(
+            definition,
+            routing,
+            Some(&scope.scope_node_id),
+            error_code,
+        ) {
+            events.push(DomainEvent::ErrorPropagated {
+                origin_node_id: origin_node.clone(),
+                error_code: error_code.to_owned(),
+                handled_by_boundary_event_id: event_sub_id.clone(),
+                occurred_at_epoch_ms,
+            });
+            fire_subscription(
+                definition,
+                routing,
+                agenda,
+                &event_sub_id,
+                &subscription,
+                occurred_at_epoch_ms,
+                events,
+            )?;
+            return Ok(());
+        }
         if let Some(boundary) =
             find_matching_error_boundary(definition, routing, &scope.scope_node_id, error_code)
         {
@@ -3819,10 +5219,305 @@ fn propagate_bpmn_error(
         cursor = scope.parent_scope_instance_id;
     }
 
+    // 3. Check root-level Error EventSubProcess.
+    if let Some((event_sub_id, subscription)) =
+        find_matching_error_event_subprocess(definition, routing, None, error_code)
+    {
+        events.push(DomainEvent::ErrorPropagated {
+            origin_node_id: origin_node.clone(),
+            error_code: error_code.to_owned(),
+            handled_by_boundary_event_id: event_sub_id.clone(),
+            occurred_at_epoch_ms,
+        });
+        fire_subscription(
+            definition,
+            routing,
+            agenda,
+            &event_sub_id,
+            &subscription,
+            occurred_at_epoch_ms,
+            events,
+        )?;
+        return Ok(());
+    }
+
     Err(DomainError::UnhandledBpmnError {
         node: origin_node.clone(),
         error_code: error_code.to_owned(),
     })
+}
+
+fn find_matching_error_event_subprocess(
+    definition: &WorkflowDefinition,
+    routing: &RoutingState,
+    parent_scope_node: Option<&NodeId>,
+    error_code: &str,
+) -> Option<(NodeId, ActiveBoundarySubscription)> {
+    let mut catch_all = None;
+    for (event_sub_id, _, trigger) in definition.event_subprocesses_for_scope(parent_scope_node) {
+        let Some(sub) = routing.active_boundary_subscriptions.get(event_sub_id) else {
+            continue;
+        };
+        if let BoundaryTrigger::Error { error_ref } = trigger {
+            match error_ref.as_deref() {
+                Some(expected) if expected == error_code => {
+                    return Some((event_sub_id.clone(), sub.clone()));
+                }
+                None if catch_all.is_none() => {
+                    catch_all = Some((event_sub_id.clone(), sub.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    catch_all
+}
+
+/// Propagates a BPMN escalation up enclosing scopes to a matching Escalation `EventSubProcess`
+/// or Escalation `BoundaryEvent`. Returns `Ok(true)` if an interrupting handler took over the
+/// current execution scope, or `Ok(false)` if a non-interrupting handler fired (or no handler
+/// matched in standard BPMN non-fatal escalation semantics).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn propagate_escalation(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    agenda: &mut ExecutionAgenda,
+    from_scope_id: Option<&ScopeInstanceId>,
+    origin_node: &NodeId,
+    escalation_code: &str,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<bool, DomainError> {
+    let mut cursor = from_scope_id.cloned();
+    while let Some(scope_instance_id) = cursor {
+        let Some(scope) = routing.active_scopes.get(&scope_instance_id).cloned() else {
+            break;
+        };
+        if let Some((event_sub_id, subscription)) = find_matching_escalation_event_subprocess(
+            definition,
+            routing,
+            Some(&scope.scope_node_id),
+            escalation_code,
+        ) {
+            let interrupting = subscription.cancel_activity;
+            events.push(DomainEvent::EscalationPropagated {
+                origin_node_id: origin_node.clone(),
+                escalation_code: escalation_code.to_owned(),
+                handled_by_node_id: event_sub_id.clone(),
+                occurred_at_epoch_ms,
+            });
+            fire_subscription(
+                definition,
+                routing,
+                agenda,
+                &event_sub_id,
+                &subscription,
+                occurred_at_epoch_ms,
+                events,
+            )?;
+            return Ok(interrupting);
+        }
+        if let Some(boundary) = find_matching_escalation_boundary(
+            definition,
+            routing,
+            &scope.scope_node_id,
+            escalation_code,
+        ) {
+            let boundary_id = boundary.id.clone();
+            let target = boundary.target.clone();
+            let cancel = boundary.cancel_activity;
+            events.push(DomainEvent::EscalationPropagated {
+                origin_node_id: origin_node.clone(),
+                escalation_code: escalation_code.to_owned(),
+                handled_by_node_id: boundary_id.clone(),
+                occurred_at_epoch_ms,
+            });
+            events.push(DomainEvent::BoundaryEventTriggered {
+                boundary_event_id: boundary_id,
+                attached_node_id: scope.scope_node_id.clone(),
+                target_node_id: target.clone(),
+                cancel_activity: cancel,
+                cancelled_iterations: Vec::new(),
+                cancelled_task_tokens: 0,
+                occurred_at_epoch_ms,
+            });
+            if cancel {
+                agenda.plan(AgendaOperation::DestroyScope {
+                    scope_instance_id,
+                    reason: format!("escalation:{escalation_code}"),
+                });
+            }
+            agenda.plan(AgendaOperation::ContinueNode {
+                node_id: target,
+                scope_id: scope.parent_scope_instance_id,
+            });
+            return Ok(cancel);
+        }
+        cursor = scope.parent_scope_instance_id;
+    }
+
+    if let Some((event_sub_id, subscription)) =
+        find_matching_escalation_event_subprocess(definition, routing, None, escalation_code)
+    {
+        let interrupting = subscription.cancel_activity;
+        events.push(DomainEvent::EscalationPropagated {
+            origin_node_id: origin_node.clone(),
+            escalation_code: escalation_code.to_owned(),
+            handled_by_node_id: event_sub_id.clone(),
+            occurred_at_epoch_ms,
+        });
+        fire_subscription(
+            definition,
+            routing,
+            agenda,
+            &event_sub_id,
+            &subscription,
+            occurred_at_epoch_ms,
+            events,
+        )?;
+        return Ok(interrupting);
+    }
+
+    Err(DomainError::UnhandledBpmnEscalation {
+        node: origin_node.clone(),
+        escalation_code: escalation_code.to_owned(),
+    })
+}
+
+fn find_matching_escalation_boundary<'a>(
+    definition: &'a WorkflowDefinition,
+    routing: &RoutingState,
+    owner: &NodeId,
+    escalation_code: &str,
+) -> Option<&'a BoundaryEventDefinition> {
+    let mut catch_all = None;
+    for boundary in definition.boundary_events(owner) {
+        if !routing.active_boundary_subscriptions.contains_key(&boundary.id) {
+            continue;
+        }
+        if let BoundaryTrigger::Escalation { escalation_ref } = &boundary.trigger {
+            match escalation_ref.as_deref() {
+                Some(expected) if expected == escalation_code => return Some(boundary),
+                None if catch_all.is_none() => catch_all = Some(boundary),
+                _ => {}
+            }
+        }
+    }
+    catch_all
+}
+
+fn find_matching_escalation_event_subprocess(
+    definition: &WorkflowDefinition,
+    routing: &RoutingState,
+    parent_scope_node: Option<&NodeId>,
+    escalation_code: &str,
+) -> Option<(NodeId, ActiveBoundarySubscription)> {
+    let mut catch_all = None;
+    for (event_sub_id, _, trigger) in definition.event_subprocesses_for_scope(parent_scope_node) {
+        let Some(sub) = routing.active_boundary_subscriptions.get(event_sub_id) else {
+            continue;
+        };
+        if let BoundaryTrigger::Escalation { escalation_ref } = trigger {
+            match escalation_ref.as_deref() {
+                Some(expected) if expected == escalation_code => {
+                    return Some((event_sub_id.clone(), sub.clone()));
+                }
+                None if catch_all.is_none() => {
+                    catch_all = Some((event_sub_id.clone(), sub.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    catch_all
+}
+
+/// Delivers a thrown signal to any matching armed `BoundaryTrigger::Signal` subscriptions
+/// within the same workflow instance. Returns `Ok(true)` if an interrupting `EventSubProcess`
+/// terminated the current execution flow.
+fn deliver_local_signal(
+    definition: &WorkflowDefinition,
+    routing: &mut RoutingState,
+    agenda: &mut ExecutionAgenda,
+    signal_ref: &str,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<bool, DomainError> {
+    let matching: Vec<(NodeId, ActiveBoundarySubscription)> = routing
+        .active_boundary_subscriptions
+        .iter()
+        .filter(|(_, sub)| matches!(&sub.trigger, BoundaryTrigger::Signal { signal_ref: r } if r == signal_ref))
+        .map(|(id, sub)| (id.clone(), sub.clone()))
+        .collect();
+    let mut interrupted_root = false;
+    for (sub_id, sub) in matching {
+        if !routing.active_boundary_subscriptions.contains_key(&sub_id) {
+            continue;
+        }
+        let is_interrupting_event_sub = sub.cancel_activity
+            && sub_id == sub.target_node_id
+            && matches!(definition.node(&sub_id), Ok(Node::EventSubProcess { .. }));
+        fire_subscription(
+            definition,
+            routing,
+            agenda,
+            &sub_id,
+            &sub,
+            occurred_at_epoch_ms,
+            events,
+        )?;
+        if is_interrupting_event_sub {
+            interrupted_root = true;
+            break;
+        }
+    }
+    Ok(interrupted_root)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_variable_listeners(
+    definition: &WorkflowDefinition,
+    variables: &BTreeMap<String, WorkflowValue>,
+    routing: &mut RoutingState,
+    agenda: &mut ExecutionAgenda,
+    max_expr_steps: u32,
+    occurred_at_epoch_ms: u64,
+    events: &mut Vec<DomainEvent>,
+) -> Result<(), DomainError> {
+    let conditional_subs: Vec<(NodeId, ActiveBoundarySubscription)> = routing
+        .active_boundary_subscriptions
+        .iter()
+        .filter(|(_, sub)| matches!(sub.trigger, BoundaryTrigger::Conditional { .. }))
+        .map(|(id, sub)| (id.clone(), sub.clone()))
+        .collect();
+    for (sub_id, sub) in conditional_subs {
+        if !routing.active_boundary_subscriptions.contains_key(&sub_id) {
+            continue;
+        }
+        let BoundaryTrigger::Conditional { .. } = sub.trigger else {
+            continue;
+        };
+        let Some(condition) = definition.conditional_expr(&sub_id) else {
+            continue;
+        };
+        let scope_id = active_scope_in_routing(definition, routing, &sub.attached_node_id)
+            .ok()
+            .flatten();
+        let scoped_vars =
+            ScopedVariableView::new(variables, &routing.active_scopes, scope_id.as_ref()).flatten();
+        if matches!(eval_feel_bool(condition, &scoped_vars, max_expr_steps), Ok(true)) {
+            fire_subscription(
+                definition,
+                routing,
+                agenda,
+                &sub_id,
+                &sub,
+                occurred_at_epoch_ms,
+                events,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn find_matching_error_boundary<'a>(
@@ -3925,11 +5620,15 @@ struct MultiInstanceProgress {
 }
 
 impl RoutingState {
-    fn has_outstanding_work(&self) -> bool {
+    fn has_outstanding_work(&self, start_node: &NodeId) -> bool {
+        let has_non_root_subscriptions = self
+            .active_boundary_subscriptions
+            .values()
+            .any(|sub| &sub.attached_node_id != start_node);
         !self.active_tokens.is_empty()
             || !self.pending_joins.is_empty()
             || !self.active_multi_instances.is_empty()
-            || !self.active_boundary_subscriptions.is_empty()
+            || has_non_root_subscriptions
             || !self.active_scopes.is_empty()
             || !self.active_child_workflows.is_empty()
     }
@@ -3951,6 +5650,9 @@ impl RoutingState {
         nodes.extend(self.active_tokens.keys().cloned());
         nodes.extend(self.active_multi_instances.keys().cloned());
         nodes.extend(self.active_child_workflows.keys().cloned());
+        for sub in self.active_boundary_subscriptions.values() {
+            nodes.insert(sub.attached_node_id.clone());
+        }
         nodes
     }
 
@@ -4075,6 +5777,7 @@ impl RoutingState {
         &mut self,
         node_id: &NodeId,
         iteration: u32,
+        outputs: &BTreeMap<String, WorkflowValue>,
     ) -> Result<MultiInstanceProgress, DomainError> {
         let active = self
             .active_multi_instances
@@ -4087,6 +5790,9 @@ impl RoutingState {
             });
         }
         active.completed_iterations.insert(iteration);
+        if !outputs.is_empty() {
+            active.iteration_outputs.insert(iteration, outputs.clone());
+        }
         let completed = active.completed_iterations.len() == active.total_instances as usize;
         if completed {
             return Ok(MultiInstanceProgress { completed: true });
@@ -4256,10 +5962,95 @@ fn select_transitions(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn evaluate_decision_table(
     table: &DecisionTable,
     variables: &BTreeMap<String, WorkflowValue>,
 ) -> Result<BTreeMap<String, WorkflowValue>, DomainError> {
+    if let HitPolicy::Collect(operator) = table.hit_policy {
+        let mut matched = Vec::new();
+        for rule in &table.rules {
+            if decision_rule_matches(table, rule, variables)? {
+                matched.push(rule);
+            }
+        }
+        return match operator {
+            CollectOperator::List => Ok(table
+                .outputs
+                .iter()
+                .enumerate()
+                .map(|(index, output)| {
+                    let list = matched
+                        .iter()
+                        .map(|rule| rule.output_values[index].clone())
+                        .collect();
+                    (output.name.clone(), WorkflowValue::List(list))
+                })
+                .collect()),
+            CollectOperator::Count => {
+                let count = i64::try_from(matched.len()).map_err(|_| {
+                    DomainError::InvalidDecisionTable {
+                        table_id: table.id.clone(),
+                        detail: "matched rule count overflowed i64".into(),
+                    }
+                })?;
+                Ok(table
+                    .outputs
+                    .iter()
+                    .map(|output| (output.name.clone(), WorkflowValue::Integer(count)))
+                    .collect())
+            }
+            CollectOperator::Sum => {
+                if matched.is_empty() {
+                    return Err(DomainError::NoDecisionRuleMatched(table.id.clone()));
+                }
+                let mut sum = 0_i64;
+                for rule in matched {
+                    let WorkflowValue::Integer(value) = rule.output_values[0] else {
+                        return Err(DomainError::InvalidDecisionTable {
+                            table_id: table.id.clone(),
+                            detail: "COLLECT SUM requires integer output".into(),
+                        });
+                    };
+                    sum = sum.checked_add(value).ok_or_else(|| {
+                        DomainError::InvalidDecisionTable {
+                            table_id: table.id.clone(),
+                            detail: "COLLECT SUM overflowed i64".into(),
+                        }
+                    })?;
+                }
+                Ok(BTreeMap::from([(
+                    table.outputs[0].name.clone(),
+                    WorkflowValue::Integer(sum),
+                )]))
+            }
+            CollectOperator::Min | CollectOperator::Max => {
+                if matched.is_empty() {
+                    return Err(DomainError::NoDecisionRuleMatched(table.id.clone()));
+                }
+                let mut extreme: Option<i64> = None;
+                for rule in matched {
+                    let WorkflowValue::Integer(value) = rule.output_values[0] else {
+                        return Err(DomainError::InvalidDecisionTable {
+                            table_id: table.id.clone(),
+                            detail: "COLLECT MIN/MAX requires integer output".into(),
+                        });
+                    };
+                    extreme = Some(match (extreme, operator) {
+                        (None, _) => value,
+                        (Some(current), CollectOperator::Min) => current.min(value),
+                        (Some(current), CollectOperator::Max) => current.max(value),
+                        _ => unreachable!(),
+                    });
+                }
+                Ok(BTreeMap::from([(
+                    table.outputs[0].name.clone(),
+                    WorkflowValue::Integer(extreme.expect("matched is non-empty")),
+                )]))
+            }
+        };
+    }
+
     let mut selected = None;
     for rule in &table.rules {
         if decision_rule_matches(table, rule, variables)? {
@@ -4272,6 +6063,7 @@ fn evaluate_decision_table(
                 HitPolicy::Unique => {
                     return Err(DomainError::AmbiguousDecisionTable(table.id.clone()));
                 }
+                HitPolicy::Collect(_) => unreachable!("handled above"),
             }
         }
     }
@@ -4741,6 +6533,7 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
                     items: items.clone(),
                     active_iterations: BTreeSet::new(),
                     completed_iterations: BTreeSet::new(),
+                    iteration_outputs: BTreeMap::new(),
                 },
             );
             Lifecycle::Active {
@@ -4759,11 +6552,19 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             }
         }
         DomainEvent::MultiInstanceIterationCompleted {
-            node_id, iteration, ..
+            node_id,
+            iteration,
+            outputs,
+            ..
         } => {
             if let Some(active) = state.active_multi_instances.get_mut(node_id) {
                 active.active_iterations.remove(iteration);
                 active.completed_iterations.insert(*iteration);
+                if !outputs.is_empty() {
+                    active
+                        .iteration_outputs
+                        .insert(*iteration, outputs.clone());
+                }
             }
             Lifecycle::Active {
                 active_node: node_id.clone(),
@@ -4776,6 +6577,7 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             }
         }
         DomainEvent::BoundaryEventTriggered {
+            boundary_event_id,
             attached_node_id,
             target_node_id,
             cancel_activity,
@@ -4783,14 +6585,27 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             ..
         } => {
             if *cancel_activity {
-                state.active_multi_instances.remove(attached_node_id);
-                state
-                    .active_boundary_subscriptions
-                    .retain(|_, subscription| &subscription.attached_node_id != attached_node_id);
-                if let Some(count) = state.active_tokens.get_mut(attached_node_id) {
-                    *count = count.saturating_sub(*cancelled_task_tokens);
-                    if *count == 0 {
-                        state.active_tokens.remove(attached_node_id);
+                let is_root_event_sub = boundary_event_id == target_node_id
+                    && state
+                        .active_scopes
+                        .values()
+                        .all(|scope| &scope.scope_node_id != attached_node_id);
+                if is_root_event_sub {
+                    state.active_tokens.clear();
+                    state.pending_gateway_joins.clear();
+                    state.active_multi_instances.clear();
+                    state.active_boundary_subscriptions.clear();
+                    state.active_child_workflows.clear();
+                } else {
+                    state.active_multi_instances.remove(attached_node_id);
+                    state
+                        .active_boundary_subscriptions
+                        .retain(|_, subscription| &subscription.attached_node_id != attached_node_id);
+                    if let Some(count) = state.active_tokens.get_mut(attached_node_id) {
+                        *count = count.saturating_sub(*cancelled_task_tokens);
+                        if *count == 0 {
+                            state.active_tokens.remove(attached_node_id);
+                        }
                     }
                 }
             }
@@ -4937,7 +6752,11 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
             }
             state.lifecycle.clone()
         }
-        DomainEvent::ErrorPropagated { .. } => state.lifecycle.clone(),
+        DomainEvent::ErrorPropagated { .. }
+        | DomainEvent::SignalBroadcasted { .. }
+        | DomainEvent::EscalationPropagated { .. }
+        | DomainEvent::CompensationTriggered { .. }
+        | DomainEvent::LifecycleListenerTriggered { .. } => state.lifecycle.clone(),
         DomainEvent::WorkflowBranchCompleted { end_node_id, .. } => Lifecycle::Active {
             active_node: end_node_id.clone(),
         },
@@ -5207,6 +7026,13 @@ pub enum DomainError {
     ExpressionEvaluationFailed(String),
     #[error("FEEL expression exceeded configured evaluation step limit")]
     ExpressionStepLimitExceeded,
+    #[error("lifecycle listener implementation reference must not be empty")]
+    InvalidLifecycleListener,
+    #[error("BPMN escalation {escalation_code} from node {node} was not caught by any handler")]
+    UnhandledBpmnEscalation {
+        node: NodeId,
+        escalation_code: String,
+    },
 }
 
 #[cfg(test)]
@@ -5825,9 +7651,11 @@ mod tests {
                             max_parallelism: (mode == MultiInstanceMode::Parallel).then_some(2),
                             completion_condition: None,
                             completion_feel_expression: None,
+                            aggregations: Vec::new(),
                         }),
                         properties: Vec::new(),
                         owner_scope_id: None,
+                        listeners: Vec::new(),
                     },
                 )],
                 ..WorkflowExecutionContracts::default()
@@ -5879,9 +7707,11 @@ mod tests {
                                 })
                             }),
                             completion_feel_expression: None,
+                            aggregations: Vec::new(),
                         }),
                         properties: Vec::new(),
                         owner_scope_id: None,
+                        listeners: Vec::new(),
                     },
                 )],
                 ..WorkflowExecutionContracts::default()
@@ -5948,9 +7778,11 @@ mod tests {
                                     max_parallelism: Some(2),
                                     completion_condition: None,
                                     completion_feel_expression: None,
+                                    aggregations: Vec::new(),
                                 }),
                                 properties: Vec::new(),
                                 owner_scope_id: None,
+                                listeners: Vec::new(),
                             },
                         )
                     })
@@ -5959,6 +7791,8 @@ mod tests {
                 properties: Vec::new(),
                 case_models: Vec::new(),
                 compilation_profile: CompilationProfile::Strict,
+                process_listeners: Vec::new(),
+                conditional_triggers: BTreeMap::new(),
             },
         )
         .unwrap()
@@ -6015,6 +7849,7 @@ mod tests {
                 &Command::CompleteMultiInstanceIteration {
                     node_id: id(NodeId::new, "notify"),
                     iteration,
+                    outputs: BTreeMap::new(),
                     occurred_at_epoch_ms: 20 + u64::from(iteration),
                 },
                 DecisionContext {
@@ -6121,6 +7956,7 @@ mod tests {
                     &Command::CompleteMultiInstanceIteration {
                         node_id: id(NodeId::new, "batch-item"),
                         iteration,
+                        outputs: BTreeMap::new(),
                         occurred_at_epoch_ms: u64::from(iteration) + 2,
                     },
                     DecisionContext {
@@ -6168,6 +8004,7 @@ mod tests {
                 &Command::CompleteMultiInstanceIteration {
                     node_id: id(NodeId::new, "batch-item"),
                     iteration,
+                    outputs: BTreeMap::new(),
                     occurred_at_epoch_ms: u64::from(iteration) + 2,
                 },
                 DecisionContext {
@@ -6305,6 +8142,7 @@ mod tests {
             multi_instance: None,
             properties: Vec::new(),
             owner_scope_id: Some(owner_scope_id),
+            listeners: Vec::new(),
         };
         let definition = WorkflowDefinition::new_with_execution_contracts(
             id(TenantId::new, "tenant-a"),
@@ -6348,6 +8186,8 @@ mod tests {
                 properties: Vec::new(),
                 case_models: Vec::new(),
                 compilation_profile: CompilationProfile::Strict,
+                process_listeners: Vec::new(),
+                conditional_triggers: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -6826,6 +8666,7 @@ mod tests {
                     max_signal_id_bytes: 256,
                     max_reference_bytes: 1_024,
                     max_subscriptions_per_instance: 256,
+                    max_signal_broadcast_targets: crate::DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS,
                 },
                 command_timeout_ms: 1_000,
                 optimistic_conflict_retry: RetryPolicy {
@@ -6882,6 +8723,7 @@ mod tests {
                 },
                 max_loop_iterations: crate::DEFAULT_MAX_LOOP_ITERATIONS,
                 max_expression_eval_steps: crate::DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
+                history_level: crate::DEFAULT_HISTORY_LEVEL,
             },
         )
         .expect("test configuration must be valid")
@@ -7356,6 +9198,7 @@ mod tests {
             multi_instance: None,
             properties: Vec::new(),
             owner_scope_id: Some(owner),
+            listeners: Vec::new(),
         };
         let def = WorkflowDefinition::new_with_execution_contracts(
             id(TenantId::new, "tenant-a"),
@@ -7438,6 +9281,8 @@ mod tests {
                 properties: Vec::new(),
                 case_models: Vec::new(),
                 compilation_profile: CompilationProfile::Standard,
+                process_listeners: Vec::new(),
+                conditional_triggers: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -7994,5 +9839,735 @@ mod tests {
             Err(DomainError::ExpressionStepLimitExceeded)
         );
         assert_eq!(WorkflowValue::float(f64::NAN), Err(DomainError::NonFiniteFloat));
+    }
+
+    #[test]
+    fn terminate_end_event_cancels_sibling_parallel_branches_and_completes() {
+        let start = id(NodeId::new, "start");
+        let split = id(NodeId::new, "split");
+        let join = id(NodeId::new, "join");
+        let fast = id(NodeId::new, "fast");
+        let slow = id(NodeId::new, "slow");
+        let term_end = id(NodeId::new, "term-end");
+        let end = id(NodeId::new, "end");
+        let def = WorkflowDefinition::new(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "terminate-test"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: split.clone() }),
+                (
+                    split.clone(),
+                    Node::ParallelSplit {
+                        targets: vec![fast.clone(), slow.clone()],
+                        join: join.clone(),
+                    },
+                ),
+                (
+                    fast.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "fast"),
+                        next: term_end.clone(),
+                    },
+                ),
+                (
+                    slow.clone(),
+                    Node::UserTask {
+                        task_type: id(TaskType::new, "slow"),
+                        assignment_policy_ref: "ops".into(),
+                        form_key: None,
+                        result_variable: "slow_dec".into(),
+                        next: join.clone(),
+                    },
+                ),
+                (
+                    term_end,
+                    Node::TypedEnd {
+                        kind: EndEventKind::Terminate,
+                        code: None,
+                        terminate_all: true,
+                    },
+                ),
+                (join, Node::ParallelJoin { split, next: end.clone() }),
+                (end, Node::End),
+            ],
+        )
+        .unwrap();
+        let cfg = configuration(32);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            ctx,
+        )
+        .unwrap();
+        let state = rehydrate(None, &started);
+        assert!(state.active_tokens.contains_key(&fast));
+        assert!(state.active_tokens.contains_key(&slow));
+
+        let completed = decide(
+            &def,
+            &state,
+            &Command::CompleteServiceTask {
+                node_id: fast,
+                outputs: BTreeMap::new(),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        assert!(completed.iter().any(|e| matches!(
+            e,
+            DomainEvent::UserTaskCancelled { node_id, .. } if node_id == &slow
+        )));
+        assert!(matches!(
+            completed.last(),
+            Some(DomainEvent::WorkflowCompleted { .. })
+        ));
+        let final_state = rehydrate(Some(state), &completed);
+        assert_eq!(final_state.lifecycle, Lifecycle::Completed);
+        assert!(final_state.active_tokens.is_empty());
+        assert!(final_state.pending_gateway_joins.is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn event_based_gateway_disarms_losing_branch_and_advances_winner() {
+        let start = id(NodeId::new, "start");
+        let ebg = id(NodeId::new, "wait-choice");
+        let msg_catch = id(NodeId::new, "catch-paid");
+        let timer_catch = id(NodeId::new, "catch-timeout");
+        let fulfill = id(NodeId::new, "fulfill");
+        let expire = id(NodeId::new, "expire");
+        let end = id(NodeId::new, "end");
+        let def = WorkflowDefinition::new(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "ebg-test"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: ebg.clone() }),
+                (
+                    ebg,
+                    Node::EventBasedGateway {
+                        branches: vec![
+                            EventBasedGatewayBranch {
+                                catch_node_id: msg_catch.clone(),
+                                trigger: BoundaryTrigger::Message {
+                                    message_ref: "payment_received".into(),
+                                },
+                                target: fulfill.clone(),
+                            },
+                            EventBasedGatewayBranch {
+                                catch_node_id: timer_catch.clone(),
+                                trigger: BoundaryTrigger::Timer {
+                                    kind: BoundaryTimerKind::Duration,
+                                    expression: "PT1H".into(),
+                                },
+                                target: expire.clone(),
+                            },
+                        ],
+                    },
+                ),
+                (
+                    fulfill.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "fulfill"),
+                        next: end.clone(),
+                    },
+                ),
+                (
+                    expire,
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "expire"),
+                        next: end.clone(),
+                    },
+                ),
+                (end, Node::End),
+            ],
+        )
+        .unwrap();
+        let cfg = configuration(32);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 10,
+            },
+            ctx,
+        )
+        .unwrap();
+        let state = rehydrate(None, &started);
+        assert!(state.active_boundary_subscriptions.contains_key(&msg_catch));
+        assert!(
+            state
+                .active_boundary_subscriptions
+                .contains_key(&timer_catch)
+        );
+
+        let triggered = decide(
+            &def,
+            &state,
+            &Command::TriggerBoundaryEvent {
+                boundary_event_id: msg_catch,
+                occurred_at_epoch_ms: 20,
+            },
+            ctx,
+        )
+        .unwrap();
+        let after = rehydrate(Some(state), &triggered);
+        assert!(after.active_boundary_subscriptions.is_empty());
+        assert!(after.active_tokens.contains_key(&fulfill));
+        assert_eq!(
+            decide(
+                &def,
+                &after,
+                &Command::TriggerBoundaryEvent {
+                    boundary_event_id: timer_catch,
+                    occurred_at_epoch_ms: 30,
+                },
+                ctx,
+            ),
+            Err(DomainError::BoundaryEventNotArmed(id(
+                NodeId::new,
+                "catch-timeout"
+            )))
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn event_subprocess_and_conditional_catch_react_deterministically() {
+        let start = id(NodeId::new, "start");
+        let wait_cond = id(NodeId::new, "wait-cond");
+        let manual = id(NodeId::new, "manual-step");
+        let work = id(NodeId::new, "work");
+        let end = id(NodeId::new, "end");
+        let ev_sub = id(NodeId::new, "cancel-handler");
+        let ev_start = id(NodeId::new, "ev-start");
+        let ev_task = id(NodeId::new, "ev-cleanup");
+        let ev_end = id(NodeId::new, "ev-end");
+        let child_meta = |owner: NodeId| NodeExecutionMetadata {
+            owner_scope_id: Some(owner),
+            ..NodeExecutionMetadata::default()
+        };
+        let cond_expr = FeelExpr::Binary {
+            operator: crate::FeelBinaryOperator::Eq,
+            left: Box::new(FeelExpr::PathRef(vec!["ready".into()])),
+            right: Box::new(FeelExpr::Literal(WorkflowValue::Boolean(true))),
+        };
+        let def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "event-sub-cond"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (
+                    start,
+                    Node::Start {
+                        next: wait_cond.clone(),
+                    },
+                ),
+                (
+                    wait_cond.clone(),
+                    Node::IntermediateCatchEvent {
+                        trigger: BoundaryTrigger::Conditional {
+                            expression: "ready = true".into(),
+                        },
+                        next: manual.clone(),
+                    },
+                ),
+                (manual, Node::ManualTask { next: work.clone() }),
+                (
+                    work.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "work"),
+                        next: end.clone(),
+                    },
+                ),
+                (end, Node::End),
+                (
+                    ev_sub.clone(),
+                    Node::EventSubProcess {
+                        start: ev_start.clone(),
+                        end: ev_end.clone(),
+                        interrupt_parent_scope: true,
+                        trigger: BoundaryTrigger::Signal {
+                            signal_ref: "emergency_stop".into(),
+                        },
+                    },
+                ),
+                (
+                    ev_start.clone(),
+                    Node::Start {
+                        next: ev_task.clone(),
+                    },
+                ),
+                (
+                    ev_task.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "cleanup"),
+                        next: ev_end.clone(),
+                    },
+                ),
+                (ev_end.clone(), Node::End),
+            ],
+            std::iter::empty(),
+            WorkflowExecutionContracts {
+                node_metadata: vec![
+                    (ev_start, child_meta(ev_sub.clone())),
+                    (ev_task.clone(), child_meta(ev_sub.clone())),
+                    (ev_end, child_meta(ev_sub.clone())),
+                ],
+                conditional_triggers: BTreeMap::from([(wait_cond.clone(), cond_expr)]),
+                ..WorkflowExecutionContracts::default()
+            },
+        )
+        .unwrap();
+        let cfg = configuration(32);
+        let init = BTreeMap::from([("ready".into(), WorkflowValue::Boolean(false))]);
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            DecisionContext {
+                configuration: &cfg,
+                variables: &init,
+            },
+        )
+        .unwrap();
+        let state = rehydrate(None, &started);
+        assert!(state.active_boundary_subscriptions.contains_key(&wait_cond));
+        assert!(state.active_boundary_subscriptions.contains_key(&ev_sub));
+
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let var_ev = decide(
+            &def,
+            &state,
+            &Command::SetVariables {
+                scope_instance_id: None,
+                variables: BTreeMap::from([("ready".into(), WorkflowValue::Boolean(true))]),
+                local: false,
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let state = rehydrate(Some(state), &var_ev);
+        assert!(!state.active_boundary_subscriptions.contains_key(&wait_cond));
+        assert!(state.active_tokens.contains_key(&work));
+
+        let trig_ev = decide(
+            &def,
+            &state,
+            &Command::TriggerBoundaryEvent {
+                boundary_event_id: ev_sub,
+                occurred_at_epoch_ms: 3,
+            },
+            ctx,
+        )
+        .unwrap();
+        let state = rehydrate(Some(state), &trig_ev);
+        assert!(!state.active_tokens.contains_key(&work));
+        assert!(state.active_tokens.contains_key(&ev_task));
+
+        let done_ev = decide(
+            &def,
+            &state,
+            &Command::CompleteServiceTask {
+                node_id: ev_task,
+                outputs: BTreeMap::new(),
+                occurred_at_epoch_ms: 4,
+            },
+            ctx,
+        )
+        .unwrap();
+        let final_state = rehydrate(Some(state), &done_ev);
+        assert_eq!(final_state.lifecycle, Lifecycle::Completed);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn dmn_collect_multi_instance_aggregation_and_lifecycle_listeners_work() {
+        let start = id(NodeId::new, "start");
+        let decide_node = id(NodeId::new, "score-table");
+        let mi_node = id(NodeId::new, "review-items");
+        let end = id(NodeId::new, "end");
+        let table = DecisionTable {
+            id: "risk-points".into(),
+            hit_policy: HitPolicy::Collect(CollectOperator::Sum),
+            inputs: vec![DecisionInput {
+                name: "tier".into(),
+                value_type: WorkflowValueType::String,
+            }],
+            outputs: vec![DecisionOutput {
+                name: "score".into(),
+                value_type: WorkflowValueType::Integer,
+            }],
+            rules: vec![
+                DecisionRule {
+                    id: "r1".into(),
+                    input_tests: vec![UnaryTest::Any],
+                    output_values: vec![WorkflowValue::Integer(10)],
+                },
+                DecisionRule {
+                    id: "r2".into(),
+                    input_tests: vec![UnaryTest::Equal(WorkflowValue::String("GOLD".into()))],
+                    output_values: vec![WorkflowValue::Integer(25)],
+                },
+            ],
+        };
+        let def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "collect-agg-listener"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (
+                    start,
+                    Node::Start {
+                        next: decide_node.clone(),
+                    },
+                ),
+                (
+                    decide_node,
+                    Node::DecisionTask {
+                        decision_table_id: "risk-points".into(),
+                        next: mi_node.clone(),
+                    },
+                ),
+                (
+                    mi_node.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "review-item"),
+                        next: end.clone(),
+                    },
+                ),
+                (end, Node::End),
+            ],
+            [table],
+            WorkflowExecutionContracts {
+                node_metadata: vec![(
+                    mi_node.clone(),
+                    NodeExecutionMetadata {
+                        multi_instance: Some(MultiInstanceDefinition {
+                            mode: MultiInstanceMode::Parallel,
+                            collection_expression: None,
+                            item_variable: None,
+                            cardinality_expression: Some("2".into()),
+                            max_parallelism: Some(2),
+                            completion_condition: None,
+                            completion_feel_expression: None,
+                            aggregations: vec![VariableAggregation {
+                                target_variable: "approvals".into(),
+                                source_variable: Some("verdict".into()),
+                                fields: Vec::new(),
+                            }],
+                        }),
+                        listeners: vec![
+                            LifecycleListener {
+                                event: ListenerEvent::NodeStart,
+                                implementation_ref: "audit-start".into(),
+                                implementation_version: "1".into(),
+                            },
+                            LifecycleListener {
+                                event: ListenerEvent::NodeEnd,
+                                implementation_ref: "audit-end".into(),
+                                implementation_version: "1".into(),
+                            },
+                        ],
+                        ..NodeExecutionMetadata::default()
+                    },
+                )],
+                process_listeners: vec![
+                    LifecycleListener {
+                        event: ListenerEvent::ProcessStart,
+                        implementation_ref: "proc-start".into(),
+                        implementation_version: "1".into(),
+                    },
+                    LifecycleListener {
+                        event: ListenerEvent::ProcessEnd,
+                        implementation_ref: "proc-end".into(),
+                        implementation_version: "1".into(),
+                    },
+                ],
+                ..WorkflowExecutionContracts::default()
+            },
+        )
+        .unwrap();
+        let cfg = configuration(32);
+        let init = BTreeMap::from([("tier".into(), WorkflowValue::String("GOLD".into()))]);
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            DecisionContext {
+                configuration: &cfg,
+                variables: &init,
+            },
+        )
+        .unwrap();
+        assert!(started.iter().any(|e| matches!(
+            e,
+            DomainEvent::LifecycleListenerTriggered {
+                node_id: None,
+                event_kind: ListenerEvent::ProcessStart,
+                listener_ref,
+                ..
+            } if listener_ref == "proc-start"
+        )));
+        assert!(started.iter().any(|e| matches!(
+            e,
+            DomainEvent::LifecycleListenerTriggered {
+                node_id: Some(n),
+                event_kind: ListenerEvent::NodeStart,
+                listener_ref,
+                ..
+            } if n == &mi_node && listener_ref == "audit-start"
+        )));
+        let state = rehydrate(None, &started);
+        assert_eq!(state.variables.get("score"), Some(&WorkflowValue::Integer(35)));
+
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let ev0 = decide(
+            &def,
+            &state,
+            &Command::CompleteMultiInstanceIteration {
+                node_id: mi_node.clone(),
+                iteration: 0,
+                outputs: BTreeMap::from([(
+                    "verdict".into(),
+                    WorkflowValue::String("approved".into()),
+                )]),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let state = rehydrate(Some(state), &ev0);
+        let ev1 = decide(
+            &def,
+            &state,
+            &Command::CompleteMultiInstanceIteration {
+                node_id: mi_node.clone(),
+                iteration: 1,
+                outputs: BTreeMap::from([(
+                    "verdict".into(),
+                    WorkflowValue::String("approved-with-note".into()),
+                )]),
+                occurred_at_epoch_ms: 3,
+            },
+            ctx,
+        )
+        .unwrap();
+        assert!(ev1.iter().any(|e| matches!(
+            e,
+            DomainEvent::LifecycleListenerTriggered {
+                node_id: Some(n),
+                event_kind: ListenerEvent::NodeEnd,
+                listener_ref,
+                ..
+            } if n == &mi_node && listener_ref == "audit-end"
+        )));
+        assert!(ev1.iter().any(|e| matches!(
+            e,
+            DomainEvent::LifecycleListenerTriggered {
+                node_id: None,
+                event_kind: ListenerEvent::ProcessEnd,
+                listener_ref,
+                ..
+            } if listener_ref == "proc-end"
+        )));
+        let final_state = rehydrate(Some(state), &ev1);
+        assert_eq!(final_state.lifecycle, Lifecycle::Completed);
+        assert_eq!(
+            final_state.variables.get("approvals"),
+            Some(&WorkflowValue::List(vec![
+                WorkflowValue::String("approved".into()),
+                WorkflowValue::String("approved-with-note".into()),
+            ]))
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn intermediate_throw_signal_delivers_locally_and_escalation_propagates() {
+        let start = id(NodeId::new, "start");
+        let sub = id(NodeId::new, "sub");
+        let sub_start = id(NodeId::new, "sub-start");
+        let throw_esc = id(NodeId::new, "throw-esc");
+        let throw_sig = id(NodeId::new, "throw-sig");
+        let sub_end = id(NodeId::new, "sub-end");
+        let esc_boundary = id(NodeId::new, "esc-bound");
+        let esc_task = id(NodeId::new, "esc-task");
+        let end = id(NodeId::new, "end");
+        let sig_sub = id(NodeId::new, "sig-handler");
+        let sig_start = id(NodeId::new, "sig-start");
+        let sig_end = id(NodeId::new, "sig-end");
+        let child_meta = |owner: NodeId| NodeExecutionMetadata {
+            owner_scope_id: Some(owner),
+            ..NodeExecutionMetadata::default()
+        };
+        let def = WorkflowDefinition::new_with_execution_contracts(
+            id(TenantId::new, "tenant-a"),
+            id(WorkflowType::new, "throw-esc-sig"),
+            id(WorkflowVersion::new, "1"),
+            start.clone(),
+            [
+                (start, Node::Start { next: sub.clone() }),
+                (
+                    sub.clone(),
+                    Node::SubProcess {
+                        start: sub_start.clone(),
+                        end: sub_end.clone(),
+                        next: end.clone(),
+                    },
+                ),
+                (
+                    sub_start.clone(),
+                    Node::Start {
+                        next: throw_esc.clone(),
+                    },
+                ),
+                (
+                    throw_esc.clone(),
+                    Node::IntermediateThrowEvent {
+                        trigger: ThrowEventTrigger::Escalation {
+                            escalation_ref: "SLA_WARN".into(),
+                        },
+                        next: throw_sig.clone(),
+                    },
+                ),
+                (
+                    throw_sig.clone(),
+                    Node::IntermediateThrowEvent {
+                        trigger: ThrowEventTrigger::Signal {
+                            signal_ref: "NOTIFY_AUDIT".into(),
+                        },
+                        next: sub_end.clone(),
+                    },
+                ),
+                (sub_end.clone(), Node::End),
+                (
+                    esc_task.clone(),
+                    Node::ServiceTask {
+                        task_type: id(TaskType::new, "notify-manager"),
+                        next: end.clone(),
+                    },
+                ),
+                (end, Node::End),
+                (
+                    sig_sub.clone(),
+                    Node::EventSubProcess {
+                        start: sig_start.clone(),
+                        end: sig_end.clone(),
+                        interrupt_parent_scope: false,
+                        trigger: BoundaryTrigger::Signal {
+                            signal_ref: "NOTIFY_AUDIT".into(),
+                        },
+                    },
+                ),
+                (
+                    sig_start.clone(),
+                    Node::Start {
+                        next: sig_end.clone(),
+                    },
+                ),
+                (sig_end.clone(), Node::End),
+            ],
+            std::iter::empty(),
+            WorkflowExecutionContracts {
+                boundary_events: vec![(
+                    sub.clone(),
+                    BoundaryEventDefinition {
+                        id: esc_boundary,
+                        cancel_activity: false,
+                        target: esc_task.clone(),
+                        trigger: BoundaryTrigger::Escalation {
+                            escalation_ref: Some("SLA_WARN".into()),
+                        },
+                    },
+                )],
+                node_metadata: vec![
+                    (sub_start, child_meta(sub.clone())),
+                    (throw_esc, child_meta(sub.clone())),
+                    (throw_sig, child_meta(sub.clone())),
+                    (sub_end, child_meta(sub)),
+                    (sig_start, child_meta(sig_sub.clone())),
+                    (sig_end, child_meta(sig_sub)),
+                ],
+                ..WorkflowExecutionContracts::default()
+            },
+        )
+        .unwrap();
+        let cfg = configuration(64);
+        let empty = BTreeMap::new();
+        let ctx = DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        };
+        let started = decide(
+            &def,
+            &InstanceState::default(),
+            &Command::StartWorkflow {
+                tenant_id: id(TenantId::new, "tenant-a"),
+                occurred_at_epoch_ms: 1,
+            },
+            ctx,
+        )
+        .unwrap();
+        assert!(started.iter().any(|e| matches!(
+            e,
+            DomainEvent::EscalationPropagated { escalation_code, .. } if escalation_code == "SLA_WARN"
+        )));
+        assert!(started.iter().any(|e| matches!(
+            e,
+            DomainEvent::SignalBroadcasted { signal_ref, .. } if signal_ref == "NOTIFY_AUDIT"
+        )));
+        let state = rehydrate(None, &started);
+        // Non-interrupting escalation spawned `esc_task` while main flow & non-interrupting signal event-sub completed.
+        assert!(state.active_tokens.contains_key(&esc_task));
+        let done = decide(
+            &def,
+            &state,
+            &Command::CompleteServiceTask {
+                node_id: esc_task,
+                outputs: BTreeMap::new(),
+                occurred_at_epoch_ms: 2,
+            },
+            ctx,
+        )
+        .unwrap();
+        let final_state = rehydrate(Some(state), &done);
+        assert_eq!(final_state.lifecycle, Lifecycle::Completed);
     }
 }

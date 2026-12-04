@@ -14,9 +14,10 @@ pub use agenda::{
     write_scoped_variable,
 };
 pub use configuration::{
-    BoundaryRuntimePolicy, ConfigError, ConfigurationScope, DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
-    DEFAULT_MAX_LOOP_ITERATIONS, EnginePolicy, EngineWorkerPolicy, LocalWasmPolicy,
-    RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy, ScopeKind,
+    BoundaryRuntimePolicy, ConfigError, ConfigurationScope, DEFAULT_HISTORY_LEVEL,
+    DEFAULT_MAX_EXPRESSION_EVAL_STEPS, DEFAULT_MAX_LOOP_ITERATIONS,
+    DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS, EnginePolicy, EngineWorkerPolicy, HistoryLevel,
+    LocalWasmPolicy, RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy, ScopeKind,
 };
 pub use feel::{
     FeelBinaryOperator, FeelExpr, FeelUnaryOperator, VariableLookup, VariableMapping,
@@ -31,12 +32,13 @@ pub use workflow::{
     ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow, ActiveExecutionScope,
     ActiveMultiInstance, BooleanExpression, BoundaryEventDefinition, BoundaryTimerKind,
     BoundaryTrigger, CaseDefinition, CaseLifecycle, CaseMilestoneDefinition, CasePlanItemKind,
-    CasePlanItemState, CasePlanItemStatus, CaseSentryDefinition, CaseStageDefinition, Command,
-    ComparisonOperator, CompilationProfile, DecisionContext, DecisionInput, DecisionOutput,
-    DecisionRule, DecisionTable, DomainError, DomainEvent, ExtensionProperty,
-    ExtensionPropertyValue, GatewayCoverage, GatewayCoverageDomain, GuardExpression,
-    GuardedTransition, HitPolicy, InstanceState, IntegerInterval, Lifecycle,
+    CasePlanItemState, CasePlanItemStatus, CaseSentryDefinition, CaseStageDefinition,
+    CollectOperator, Command, ComparisonOperator, CompilationProfile, DecisionContext,
+    DecisionInput, DecisionOutput, DecisionRule, DecisionTable, DomainError, DomainEvent,
+    EndEventKind, EventBasedGatewayBranch, ExtensionProperty, ExtensionPropertyValue,
+    GatewayCoverage, GatewayCoverageDomain, GuardExpression, GuardedTransition, HitPolicy,
+    InstanceState, IntegerInterval, Lifecycle, LifecycleListener, ListenerEvent,
     MultiInstanceDefinition, MultiInstanceMode, Node, NodeExecutionMetadata, OrderedFloat,
-    PendingGatewayJoin, UnaryTest, WorkflowDefinition, WorkflowExecutionContracts, WorkflowValue,
-    WorkflowValueType, decide, evolve, rehydrate,
+    PendingGatewayJoin, ThrowEventTrigger, UnaryTest, VariableAggregation, WorkflowDefinition,
+    WorkflowExecutionContracts, WorkflowValue, WorkflowValueType, decide, evolve, rehydrate,
 };

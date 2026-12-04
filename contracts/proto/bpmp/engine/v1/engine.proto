@@ -83,6 +83,7 @@ message CompleteCallActivity {
 message CompleteMultiInstanceIteration {
   string node_id = 1;
   uint32 iteration = 2;
+  repeated WorkflowVariable outputs = 3;
 }
 
 message TriggerBoundaryEvent {
@@ -156,6 +157,10 @@ message EventEnvelope {
     ChildWorkflowCompleted child_workflow_completed = 44;
     ChildWorkflowCancelRequested child_workflow_cancel_requested = 45;
     ErrorPropagated error_propagated = 46;
+    SignalBroadcasted signal_broadcasted = 47;
+    EscalationPropagated escalation_propagated = 48;
+    CompensationTriggered compensation_triggered = 49;
+    LifecycleListenerTriggered lifecycle_listener_triggered = 50;
   }
 }
 
@@ -327,6 +332,30 @@ message ErrorPropagated {
   string handled_by_boundary_event_id = 3;
 }
 
+message SignalBroadcasted {
+  string origin_node_id = 1;
+  string signal_ref = 2;
+  repeated WorkflowVariable variables = 3;
+}
+
+message EscalationPropagated {
+  string origin_node_id = 1;
+  string escalation_code = 2;
+  string handled_by_node_id = 3;
+}
+
+message CompensationTriggered {
+  string origin_node_id = 1;
+  string activity_id = 2;
+}
+
+message LifecycleListenerTriggered {
+  string node_id = 1;
+  string event_kind = 2;
+  string listener_ref = 3;
+  string implementation_version = 4;
+}
+
 message WorkflowCompleted {}
 
 message WorkflowTerminatedForCompliance {
@@ -419,6 +448,7 @@ message MultiInstanceIterationActivated {
 message MultiInstanceIterationCompleted {
   string node_id = 1;
   uint32 iteration = 2;
+  repeated WorkflowVariable outputs = 3;
 }
 
 message MultiInstanceCompleted {
@@ -443,6 +473,9 @@ enum BoundaryTriggerKind {
   BOUNDARY_TRIGGER_KIND_TIMER_CYCLE = 3;
   BOUNDARY_TRIGGER_KIND_ERROR = 4;
   BOUNDARY_TRIGGER_KIND_MESSAGE = 5;
+  BOUNDARY_TRIGGER_KIND_SIGNAL = 6;
+  BOUNDARY_TRIGGER_KIND_ESCALATION = 7;
+  BOUNDARY_TRIGGER_KIND_CONDITIONAL = 8;
 }
 
 message BoundaryEventArmed {
@@ -554,6 +587,12 @@ message ActiveMultiInstance {
   repeated WorkflowValueItem items = 8;
   repeated uint32 active_iterations = 9;
   repeated uint32 completed_iterations = 10;
+  repeated MultiInstanceIterationOutput iteration_outputs = 11;
+}
+
+message MultiInstanceIterationOutput {
+  uint32 iteration = 1;
+  repeated WorkflowVariable outputs = 2;
 }
 
 message ActiveBoundarySubscription {
@@ -596,6 +635,9 @@ message NodeLoopCounter {
 // and reverse-order saga compensation. Restricted to authorized operational workloads.
 service EngineManagementService {
   rpc EnqueueBoundarySignal(EnqueueBoundarySignalRequest) returns (EnqueueBoundarySignalResponse);
+  rpc BroadcastSignal(BroadcastSignalRequest) returns (BroadcastSignalResponse);
+  rpc RescheduleTimer(RescheduleTimerRequest) returns (RescheduleTimerResponse);
+  rpc ListActiveTimers(ListActiveTimersRequest) returns (ListActiveTimersResponse);
   rpc ReplayDeadLetter(ReplayDeadLetterRequest) returns (ReplayDeadLetterResponse);
   rpc RunCompensation(RunCompensationRequest) returns (RunCompensationResponse);
 }
@@ -604,6 +646,51 @@ enum ManagementSignalKind {
   MANAGEMENT_SIGNAL_KIND_UNSPECIFIED = 0;
   MANAGEMENT_SIGNAL_KIND_MESSAGE = 1;
   MANAGEMENT_SIGNAL_KIND_ERROR = 2;
+  MANAGEMENT_SIGNAL_KIND_SIGNAL = 3;
+}
+
+message BroadcastSignalRequest {
+  string tenant_id = 1;
+  string signal_id = 2;
+  string signal_ref = 3;
+  uint64 occurred_at_epoch_ms = 4;
+}
+
+message BroadcastSignalResponse {
+  uint32 matched_instances = 1;
+  uint32 enqueued_signals = 2;
+}
+
+message RescheduleTimerRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  string boundary_event_id = 3;
+  uint64 new_due_at_epoch_ms = 4;
+}
+
+message RescheduleTimerResponse {
+  uint64 previous_due_at_epoch_ms = 1;
+  uint64 new_due_at_epoch_ms = 2;
+}
+
+message ListActiveTimersRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  uint32 limit = 3;
+}
+
+message ActiveTimerView {
+  string tenant_id = 1;
+  string instance_id = 2;
+  string boundary_event_id = 3;
+  string attached_node_id = 4;
+  uint64 due_at_epoch_ms = 5;
+  uint32 attempts = 6;
+  bool dead_lettered = 7;
+}
+
+message ListActiveTimersResponse {
+  repeated ActiveTimerView timers = 1;
 }
 
 message EnqueueBoundarySignalRequest {

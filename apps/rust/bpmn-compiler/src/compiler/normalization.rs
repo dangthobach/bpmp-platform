@@ -1,10 +1,245 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    DiagnosticKind, ParsedProcess, RawBoundaryTrigger, RawNodeKind, SourceLocations, TimerKind,
+    DiagnosticKind, ParsedProcess, RawBoundaryTrigger, RawEbgBranch, RawNodeKind, SourceLocations,
+    TimerKind, feel_parser::parse_feel_expression,
 };
 
+type LinkKey = (Option<String>, String);
+type LinkCatchEntries = Vec<(String, usize)>;
+
+/// Resolves BPMN intermediate Throw/Catch Link Events at compile time within each scope.
+///
+/// Each Throw Link (`<bpmn:linkEventDefinition name="X"/>`) is rewired directly to the
+/// outgoing target of the unique Catch Link with the same `name` in the same scope,
+/// removing both link nodes so runtime pays zero overhead.
+pub(super) fn resolve_link_events(parsed: &mut ParsedProcess, locations: &SourceLocations) {
+    let mut catch_links: BTreeMap<LinkKey, LinkCatchEntries> = BTreeMap::new();
+    let mut throw_links: Vec<(String, Option<String>, String, usize)> = Vec::new();
+    for (id, node) in &parsed.nodes {
+        if let Some(RawBoundaryTrigger::Link { name }) = &node.event_trigger {
+            match node.kind {
+                RawNodeKind::IntermediateCatchEvent => {
+                    catch_links
+                        .entry((node.scope_id.clone(), name.clone()))
+                        .or_default()
+                        .push((id.clone(), node.offset));
+                }
+                RawNodeKind::IntermediateThrowEvent => {
+                    throw_links.push((id.clone(), node.scope_id.clone(), name.clone(), node.offset));
+                }
+                _ => {}
+            }
+        }
+    }
+    if catch_links.is_empty() && throw_links.is_empty() {
+        return;
+    }
+
+    let mut catch_targets: BTreeMap<(Option<String>, String), (String, String)> = BTreeMap::new();
+    let mut removed_nodes = BTreeSet::new();
+    for (key, entries) in &catch_links {
+        if entries.len() > 1 || key.1.trim().is_empty() {
+            let offset = entries.last().map_or(0, |(_, off)| *off);
+            parsed.diagnostics.push(locations.diagnostic(
+                offset,
+                DiagnosticKind::InvalidBoundaryEvent {
+                    boundary_id: entries
+                        .last()
+                        .map_or_else(|| "<link>".into(), |(id, _)| id.clone()),
+                    detail: format!(
+                        "link catch event {:?} must have a unique non-empty name per scope",
+                        key.1
+                    ),
+                },
+            ));
+            continue;
+        }
+        let (catch_id, catch_offset) = &entries[0];
+        let outgoing: Vec<_> = parsed
+            .flows
+            .iter()
+            .filter(|flow| flow.source == *catch_id)
+            .collect();
+        if outgoing.len() != 1 {
+            parsed.diagnostics.push(locations.diagnostic(
+                *catch_offset,
+                DiagnosticKind::InvalidOutgoingCount {
+                    node_id: catch_id.clone(),
+                    actual: outgoing.len(),
+                },
+            ));
+            continue;
+        }
+        catch_targets.insert(key.clone(), (catch_id.clone(), outgoing[0].target.clone()));
+    }
+
+    for (throw_id, scope_id, name, offset) in throw_links {
+        let key = (scope_id, name.clone());
+        let Some((catch_id, target)) = catch_targets.get(&key) else {
+            parsed.diagnostics.push(locations.diagnostic(
+                offset,
+                DiagnosticKind::UnresolvedReference {
+                    flow_id: throw_id,
+                    missing_id: format!("link:{name}"),
+                },
+            ));
+            continue;
+        };
+        for flow in &mut parsed.flows {
+            if flow.target == throw_id {
+                flow.target.clone_from(target);
+            }
+        }
+        removed_nodes.insert(throw_id);
+        removed_nodes.insert(catch_id.clone());
+    }
+
+    parsed
+        .flows
+        .retain(|flow| !removed_nodes.contains(&flow.source));
+    for id in removed_nodes {
+        parsed.nodes.remove(&id);
+    }
+}
+
+/// Absorbs `intermediateCatchEvent` / `receiveTask` targets immediately following an
+/// `eventBasedGateway` into `RawNode.ebg_branches` and rewires the gateway's outgoing flows
+/// to each branch's downstream target.
+#[allow(clippy::too_many_lines)]
+pub(super) fn normalize_event_based_gateways(
+    parsed: &mut ParsedProcess,
+    locations: &SourceLocations,
+) {
+    let ebg_ids: Vec<(String, usize)> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.kind == RawNodeKind::EventBasedGateway)
+        .map(|(id, node)| (id.clone(), node.offset))
+        .collect();
+    if ebg_ids.is_empty() {
+        return;
+    }
+
+    let mut absorbed = BTreeSet::new();
+    for (ebg_id, offset) in ebg_ids {
+        let outgoing: Vec<(String, String)> = parsed
+            .flows
+            .iter()
+            .filter(|flow| flow.source == ebg_id)
+            .map(|flow| (flow.id.clone(), flow.target.clone()))
+            .collect();
+        if outgoing.len() < 2 {
+            parsed.diagnostics.push(locations.diagnostic(
+                offset,
+                DiagnosticKind::InvalidOutgoingCount {
+                    node_id: ebg_id,
+                    actual: outgoing.len(),
+                },
+            ));
+            continue;
+        }
+        let mut branches = Vec::new();
+        let mut valid = true;
+        for (flow_id, catch_id) in &outgoing {
+            let Some(catch_node) = parsed.nodes.get(catch_id) else {
+                valid = false;
+                continue;
+            };
+            let trigger = match catch_node.kind {
+                RawNodeKind::IntermediateCatchEvent => catch_node.event_trigger.clone(),
+                RawNodeKind::ReceiveTask => catch_node
+                    .message_ref
+                    .clone()
+                    .map(|message_ref| RawBoundaryTrigger::Message { message_ref }),
+                _ => {
+                    parsed.diagnostics.push(locations.diagnostic(
+                        catch_node.offset,
+                        DiagnosticKind::InvalidBoundaryEvent {
+                            boundary_id: catch_id.clone(),
+                            detail: format!(
+                                "eventBasedGateway {ebg_id} outgoing target {catch_id} must be an intermediateCatchEvent or receiveTask"
+                            ),
+                        },
+                    ));
+                    valid = false;
+                    continue;
+                }
+            };
+            let Some(trigger) = trigger else {
+                parsed.diagnostics.push(locations.diagnostic(
+                    catch_node.offset,
+                    DiagnosticKind::InvalidBoundaryEvent {
+                        boundary_id: catch_id.clone(),
+                        detail: "eventBasedGateway branch catch event must declare a trigger"
+                            .into(),
+                    },
+                ));
+                valid = false;
+                continue;
+            };
+            let catch_out: Vec<String> = parsed
+                .flows
+                .iter()
+                .filter(|flow| flow.source == *catch_id)
+                .map(|flow| flow.target.clone())
+                .collect();
+            if catch_out.len() != 1 {
+                parsed.diagnostics.push(locations.diagnostic(
+                    catch_node.offset,
+                    DiagnosticKind::InvalidOutgoingCount {
+                        node_id: catch_id.clone(),
+                        actual: catch_out.len(),
+                    },
+                ));
+                valid = false;
+                continue;
+            }
+            let downstream = catch_out[0].clone();
+            branches.push((
+                flow_id.clone(),
+                RawEbgBranch {
+                    catch_node_id: catch_id.clone(),
+                    trigger,
+                    target: downstream,
+                    offset: catch_node.offset,
+                },
+            ));
+        }
+        if !valid {
+            continue;
+        }
+        for (flow_id, branch) in &branches {
+            if let Some(flow) = parsed.flows.iter_mut().find(|flow| flow.id == *flow_id) {
+                flow.target.clone_from(&branch.target);
+            }
+            absorbed.insert(branch.catch_node_id.clone());
+        }
+        if let Some(node) = parsed.nodes.get_mut(&ebg_id) {
+            node.ebg_branches = branches.into_iter().map(|(_, branch)| branch).collect();
+        }
+    }
+
+    parsed
+        .flows
+        .retain(|flow| !absorbed.contains(&flow.source));
+    for id in absorbed {
+        parsed.nodes.remove(&id);
+    }
+}
+
 pub(super) fn normalize_sub_processes(parsed: &mut ParsedProcess, locations: &SourceLocations) {
+    // Validate EventSubProcesses (always retained, never inlined).
+    let event_sub_ids: Vec<(String, usize)> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.kind == RawNodeKind::EventSubProcess)
+        .map(|(id, node)| (id.clone(), node.offset))
+        .collect();
+    for (event_sub_id, offset) in event_sub_ids {
+        validate_event_sub_process_shape(parsed, &event_sub_id, offset, locations);
+    }
+
     let mut subprocess_ids = parsed
         .nodes
         .iter()
@@ -152,6 +387,92 @@ fn validate_sub_process_shape(
     })
 }
 
+fn validate_event_sub_process_shape(
+    parsed: &mut ParsedProcess,
+    event_sub_id: &str,
+    offset: usize,
+    locations: &SourceLocations,
+) {
+    let incoming = parsed
+        .flows
+        .iter()
+        .filter(|flow| flow.target == event_sub_id)
+        .count();
+    let outgoing = parsed
+        .flows
+        .iter()
+        .filter(|flow| flow.source == event_sub_id)
+        .count();
+    if incoming != 0 || outgoing != 0 {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidSubProcess {
+                subprocess_id: event_sub_id.to_owned(),
+                detail: format!(
+                    "event sub-process must have zero incoming/outgoing sequence flows; found incoming={incoming}, outgoing={outgoing}"
+                ),
+            },
+        ));
+    }
+    let starts: Vec<(String, bool, bool)> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.scope_id.as_deref() == Some(event_sub_id) && node.kind == RawNodeKind::Start
+        })
+        .map(|(id, node)| {
+            (
+                id.clone(),
+                node.event_trigger.is_some(),
+                node.is_interrupting,
+            )
+        })
+        .collect();
+    let ends: Vec<String> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.scope_id.as_deref() == Some(event_sub_id) && node.kind == RawNodeKind::End
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    if starts.len() != 1 || ends.is_empty() {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidSubProcess {
+                subprocess_id: event_sub_id.to_owned(),
+                detail: format!(
+                    "event sub-process requires one inner start event and at least one inner end event; found starts={}, ends={}",
+                    starts.len(),
+                    ends.len()
+                ),
+            },
+        ));
+        return;
+    }
+    let (start_id, has_trigger, is_interrupting) = &starts[0];
+    if !*has_trigger {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidSubProcess {
+                subprocess_id: event_sub_id.to_owned(),
+                detail: format!(
+                    "event sub-process startEvent {start_id} must declare an event definition (timer, message, signal, error, escalation, or conditional)"
+                ),
+            },
+        ));
+        return;
+    }
+    let start_trigger = parsed
+        .nodes
+        .get(start_id)
+        .and_then(|node| node.event_trigger.clone());
+    if let Some(sub) = parsed.nodes.get_mut(event_sub_id) {
+        sub.event_trigger = start_trigger;
+        sub.is_interrupting = *is_interrupting;
+    }
+}
+
 fn should_retain_sub_process(
     parsed: &ParsedProcess,
     subprocess_id: &str,
@@ -164,6 +485,10 @@ fn should_retain_sub_process(
             .boundary_events
             .iter()
             .any(|event| event.attached_to == subprocess_id)
+        || parsed.nodes.values().any(|node| {
+            node.kind == RawNodeKind::EventSubProcess
+                && node.scope_id.as_deref() == Some(subprocess_id)
+        })
 }
 
 fn scope_depth(parsed: &ParsedProcess, node_id: &str) -> usize {
@@ -182,6 +507,7 @@ fn scope_depth(parsed: &ParsedProcess, node_id: &str) -> usize {
     depth
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn resolve_boundary_targets(parsed: &mut ParsedProcess, locations: &SourceLocations) {
     for boundary in &mut parsed.boundary_events {
         if boundary.trigger_count != 1 {
@@ -264,6 +590,28 @@ pub(super) fn resolve_boundary_targets(parsed: &mut ParsedProcess, locations: &S
                     },
                 ));
                 continue;
+            }
+            Some(RawBoundaryTrigger::Signal { signal_ref }) if signal_ref.trim().is_empty() => {
+                parsed.diagnostics.push(locations.diagnostic(
+                    boundary.offset,
+                    DiagnosticKind::InvalidBoundaryEvent {
+                        boundary_id: boundary.id.clone(),
+                        detail: "signal event requires signalRef".into(),
+                    },
+                ));
+                continue;
+            }
+            Some(RawBoundaryTrigger::Conditional { expression }) => {
+                if let Err(detail) = parse_feel_expression(expression) {
+                    parsed.diagnostics.push(locations.diagnostic(
+                        boundary.offset,
+                        DiagnosticKind::InvalidBoundaryEvent {
+                            boundary_id: boundary.id.clone(),
+                            detail: format!("invalid conditional expression: {detail}"),
+                        },
+                    ));
+                    continue;
+                }
             }
             _ => {}
         }

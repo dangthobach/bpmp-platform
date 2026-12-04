@@ -3,15 +3,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use bpmp_contracts::WIR_SCHEMA_VERSION;
 use bpmp_contracts::wir::v1::{
     BooleanExpression, BooleanJunction, BoundaryEvent, CallActivityNode, CaseMilestone, CaseModel,
-    CaseSentry, CaseStage, ComparisonOperator, CompilationProfile as WireCompilationProfile,
-    ConditionalTransition, DataContract, DecisionInput, DecisionOutput, DecisionRule,
-    DecisionTable, DecisionTaskNode, EndNode, ErrorTrigger, EventTrigger, ExclusiveGatewayNode,
-    ExtensionProperty, FeelExpr, GatewayCoverage, GatewayDirection, GuardExpression, HitPolicy,
-    InclusiveGatewayNode, IntegerInterval, MessageTrigger, MultiInstanceMode, MultiInstanceSpec,
-    Node, ParallelGatewayNode, PropertyValue, ScriptTaskNode, ServiceTaskNode, StartNode,
-    SubProcessNode, TimerKind, TimerTrigger, UnaryTest, UserTaskNode, ValueType, VariableMapping,
-    WorkflowIntermediateRepresentation, WorkflowLiteral, boolean_expression, event_trigger,
-    guard_expression, node, property_value, unary_test, workflow_literal,
+    CaseSentry, CaseStage, CollectOperator, ComparisonOperator, CompensationTrigger,
+    CompilationProfile as WireCompilationProfile, ConditionalTransition, ConditionalTrigger,
+    DataContract, DecisionInput, DecisionOutput, DecisionRule, DecisionTable, DecisionTaskNode,
+    EndEventKind, EndNode, ErrorTrigger, EscalationTrigger, EventBasedGatewayBranch,
+    EventBasedGatewayNode, EventTrigger, ExclusiveGatewayNode, ExtensionProperty, FeelExpr,
+    GatewayCoverage, GatewayDirection, GuardExpression, HitPolicy, InclusiveGatewayNode,
+    IntegerInterval, IntermediateCatchEventNode, IntermediateThrowEventNode, LifecycleListener,
+    ListenerEvent, ManualTaskNode, MessageTrigger, MultiInstanceMode, MultiInstanceSpec, Node,
+    ParallelGatewayNode, PropertyValue, ReceiveTaskNode, ScriptTaskNode, ServiceTaskNode,
+    SignalTrigger, StartNode, SubProcessNode, TimerKind, TimerTrigger, UnaryTest, UserTaskNode,
+    ValueType, VariableAggregation, VariableMapping, WorkflowIntermediateRepresentation,
+    WorkflowLiteral, boolean_expression, event_trigger, guard_expression, node, property_value,
+    unary_test, workflow_literal,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -28,7 +32,10 @@ mod normalization;
 
 use feel_parser::parse_feel_expression;
 use graph_validation::validate_gateway_structure;
-use normalization::{normalize_sub_processes, resolve_boundary_targets};
+use normalization::{
+    normalize_event_based_gateways, normalize_sub_processes, resolve_boundary_targets,
+    resolve_link_events,
+};
 
 const BPMN_MODEL_NAMESPACE: &[u8] = b"http://www.omg.org/spec/BPMN/20100524/MODEL";
 const DMN_MODEL_NAMESPACES: [&[u8]; 2] = [
@@ -208,6 +215,8 @@ impl BpmnCompiler {
             )]);
         }
         let mut parsed = parse(source, self.limits, &locations);
+        resolve_link_events(&mut parsed, &locations);
+        normalize_event_based_gateways(&mut parsed, &locations);
         normalize_sub_processes(&mut parsed, &locations);
         resolve_boundary_targets(&mut parsed, &locations);
         validate_graph(
@@ -384,11 +393,17 @@ enum RawNodeKind {
     UserTask,
     ScriptTask,
     DecisionTask,
+    ReceiveTask,
+    ManualTask,
     ExclusiveGateway,
     InclusiveGateway,
     ParallelGateway,
+    EventBasedGateway,
+    IntermediateCatchEvent,
+    IntermediateThrowEvent,
     CallActivity,
     SubProcess,
+    EventSubProcess,
     End,
 }
 
@@ -415,6 +430,15 @@ struct RawMultiInstance {
     cardinality_expression: Option<String>,
     max_parallelism: Option<u32>,
     completion_condition: Option<String>,
+    aggregations: Vec<VariableAggregation>,
+}
+
+#[derive(Debug, Clone)]
+struct RawEbgBranch {
+    catch_node_id: String,
+    trigger: RawBoundaryTrigger,
+    target: String,
+    offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -437,11 +461,17 @@ struct RawNode {
     result_variable: Option<String>,
     implementation_ref: Option<String>,
     implementation_version: Option<String>,
+    message_ref: Option<String>,
+    is_interrupting: bool,
+    event_trigger: Option<RawBoundaryTrigger>,
+    event_trigger_count: u8,
     scope_id: Option<String>,
     multi_instance: Option<RawMultiInstance>,
     input_mappings: Vec<VariableMapping>,
     output_mappings: Vec<VariableMapping>,
     properties: Vec<ExtensionProperty>,
+    listeners: Vec<LifecycleListener>,
+    ebg_branches: Vec<RawEbgBranch>,
     offset: usize,
 }
 
@@ -472,6 +502,18 @@ enum RawBoundaryTrigger {
     Timer { kind: TimerKind, expression: String },
     Error { error_ref: String },
     Message { message_ref: String },
+    Signal { signal_ref: String },
+    Escalation { escalation_ref: String },
+    Conditional { expression: String },
+    Compensation { activity_ref: String },
+    Link { name: String },
+    Terminate { terminate_all: bool },
+}
+
+#[derive(Debug, Clone)]
+enum EventDefOwner {
+    Boundary(String),
+    Node(String),
 }
 
 #[derive(Debug, Clone)]
@@ -483,8 +525,11 @@ enum TextCapture {
         owner_id: String,
     },
     TimerExpression {
-        boundary_id: String,
+        owner: EventDefOwner,
         kind: TimerKind,
+    },
+    ConditionalExpression {
+        owner: EventDefOwner,
     },
     FlowCondition {
         flow_id: String,
@@ -513,6 +558,7 @@ struct ParsedProcess {
     open_nodes: Vec<(String, String)>,
     extension_owner: Option<String>,
     process_properties: Vec<ExtensionProperty>,
+    process_listeners: Vec<LifecycleListener>,
     text_capture: Option<TextCapture>,
     open_sequence_flow: Option<String>,
     gateway_pairs: BTreeMap<String, String>,
@@ -686,13 +732,39 @@ fn inspect_element(
             parsed,
             locations,
         ),
-        "serviceTask" => {
+        "serviceTask" | "sendTask" => {
             let task_type = optional_attribute(element, decoder, b"name")
                 .filter(|value| !value.trim().is_empty());
             insert_node(
                 element,
                 decoder,
                 RawNodeKind::ServiceTask,
+                task_type,
+                offset,
+                parsed,
+                locations,
+            );
+        }
+        "receiveTask" => {
+            let task_type = optional_attribute(element, decoder, b"name")
+                .filter(|value| !value.trim().is_empty());
+            insert_node(
+                element,
+                decoder,
+                RawNodeKind::ReceiveTask,
+                task_type,
+                offset,
+                parsed,
+                locations,
+            );
+        }
+        "manualTask" => {
+            let task_type = optional_attribute(element, decoder, b"name")
+                .filter(|value| !value.trim().is_empty());
+            insert_node(
+                element,
+                decoder,
+                RawNodeKind::ManualTask,
                 task_type,
                 offset,
                 parsed,
@@ -761,6 +833,33 @@ fn inspect_element(
             parsed,
             locations,
         ),
+        "eventBasedGateway" => insert_node(
+            element,
+            decoder,
+            RawNodeKind::EventBasedGateway,
+            None,
+            offset,
+            parsed,
+            locations,
+        ),
+        "intermediateCatchEvent" => insert_node(
+            element,
+            decoder,
+            RawNodeKind::IntermediateCatchEvent,
+            None,
+            offset,
+            parsed,
+            locations,
+        ),
+        "intermediateThrowEvent" => insert_node(
+            element,
+            decoder,
+            RawNodeKind::IntermediateThrowEvent,
+            None,
+            offset,
+            parsed,
+            locations,
+        ),
         "callActivity" => insert_node(
             element,
             decoder,
@@ -772,16 +871,11 @@ fn inspect_element(
         ),
         "subProcess" => {
             let id = optional_non_empty_attribute(element, decoder, b"id");
+            let mut is_event_subprocess = false;
             if let Some(value) = optional_attribute(element, decoder, b"triggeredByEvent") {
                 match value.trim() {
                     "true" | "1" => {
-                        parsed.diagnostics.push(locations.diagnostic(
-                            offset,
-                            DiagnosticKind::UnsupportedElement {
-                                element: "eventSubProcess".into(),
-                            },
-                        ));
-                        return;
+                        is_event_subprocess = true;
                     }
                     "false" | "0" => {}
                     _ => {
@@ -801,7 +895,11 @@ fn inspect_element(
             insert_node(
                 element,
                 decoder,
-                RawNodeKind::SubProcess,
+                if is_event_subprocess {
+                    RawNodeKind::EventSubProcess
+                } else {
+                    RawNodeKind::SubProcess
+                },
                 None,
                 offset,
                 parsed,
@@ -817,13 +915,19 @@ fn inspect_element(
         "loopCardinality" => start_loop_cardinality_capture(parsed),
         "completionCondition" => start_completion_condition_capture(parsed),
         "boundaryEvent" => insert_boundary_event(element, decoder, offset, parsed, locations),
-        "compensateEventDefinition" => mark_compensation_boundary(parsed),
-        "timerEventDefinition" => mark_timer_boundary(parsed),
+        "compensateEventDefinition" => mark_compensation_event(element, decoder, parsed),
+        "timerEventDefinition" => mark_timer_event(parsed),
         "timeDate" => start_timer_capture(parsed, TimerKind::Date),
         "timeDuration" => start_timer_capture(parsed, TimerKind::Duration),
         "timeCycle" => start_timer_capture(parsed, TimerKind::Cycle),
-        "errorEventDefinition" => mark_error_boundary(element, decoder, parsed),
-        "messageEventDefinition" => mark_message_boundary(element, decoder, parsed),
+        "errorEventDefinition" => mark_error_event(element, decoder, parsed),
+        "messageEventDefinition" => mark_message_event(element, decoder, parsed),
+        "signalEventDefinition" => mark_signal_event(element, decoder, parsed),
+        "escalationEventDefinition" => mark_escalation_event(element, decoder, parsed),
+        "conditionalEventDefinition" => mark_conditional_event(parsed),
+        "condition" => start_conditional_capture(parsed),
+        "linkEventDefinition" => mark_link_event(element, decoder, parsed),
+        "terminateEventDefinition" => mark_terminate_event(element, decoder, parsed),
         "association" => insert_association(element, decoder, offset, parsed, locations),
         "endEvent" => insert_node(
             element,
@@ -865,12 +969,18 @@ fn track_open_node(
         local_name.as_str(),
         "startEvent"
             | "serviceTask"
+            | "sendTask"
+            | "receiveTask"
+            | "manualTask"
             | "userTask"
             | "scriptTask"
             | "businessRuleTask"
             | "exclusiveGateway"
             | "inclusiveGateway"
             | "parallelGateway"
+            | "eventBasedGateway"
+            | "intermediateCatchEvent"
+            | "intermediateThrowEvent"
             | "callActivity"
             | "subProcess"
             | "endEvent"
@@ -888,7 +998,8 @@ fn close_element(local_name: &[u8], parsed: &mut ParsedProcess) {
         | b"completionCondition"
         | b"timeDate"
         | b"timeDuration"
-        | b"timeCycle" => {
+        | b"timeCycle"
+        | b"condition" => {
             parsed.text_capture = None;
         }
         b"conditionExpression" => parsed.text_capture = None,
@@ -938,28 +1049,11 @@ fn capture_bpmn_text(text: &quick_xml::events::BytesText<'_>, parsed: &mut Parse
                     .push_str(&value);
             }
         }
-        TextCapture::TimerExpression { boundary_id, kind } => {
-            if let Some(boundary) = parsed
-                .boundary_events
-                .iter_mut()
-                .find(|boundary| boundary.id == boundary_id)
-            {
-                match &mut boundary.trigger {
-                    Some(RawBoundaryTrigger::Timer {
-                        kind: timer_kind,
-                        expression,
-                    }) => {
-                        *timer_kind = kind;
-                        expression.push_str(&value);
-                    }
-                    _ => {
-                        boundary.trigger = Some(RawBoundaryTrigger::Timer {
-                            kind,
-                            expression: value,
-                        });
-                    }
-                }
-            }
+        TextCapture::TimerExpression { owner, kind } => {
+            append_timer_text(parsed, &owner, kind, &value);
+        }
+        TextCapture::ConditionalExpression { owner } => {
+            append_conditional_text(parsed, &owner, &value);
         }
         TextCapture::FlowCondition { flow_id } => {
             if let Some(flow) = parsed.flows.iter_mut().find(|flow| flow.id == flow_id) {
@@ -1025,20 +1119,17 @@ fn capture_bpmn_reference(reference: &[u8], parsed: &mut ParsedProcess) {
                     .push_str(&value);
             }
         }
-        Some(TextCapture::TimerExpression { boundary_id, .. }) => {
-            if let Some(RawBoundaryTrigger::Timer { expression, .. }) = parsed
-                .boundary_events
-                .iter_mut()
-                .find(|boundary| boundary.id == boundary_id)
-                .and_then(|boundary| boundary.trigger.as_mut())
-            {
-                expression.push_str(&value);
-            }
+        Some(TextCapture::TimerExpression { owner, kind }) => {
+            append_timer_text(parsed, &owner, kind, &value);
+        }
+        Some(TextCapture::ConditionalExpression { owner }) => {
+            append_conditional_text(parsed, &owner, &value);
         }
         None => {}
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn collect_extension_property(
     namespace: &ResolveResult<'_>,
     element: &BytesStart<'_>,
@@ -1055,6 +1146,71 @@ fn collect_extension_property(
         ResolveResult::Unbound | ResolveResult::Unknown(_) => String::new(),
     };
     let mut element_name = String::from_utf8_lossy(element.local_name().as_ref()).into_owned();
+    if matches!(element_name.as_str(), "executionListener" | "taskListener") {
+        let event_attr = optional_non_empty_attribute(element, decoder, b"event").unwrap_or_default();
+        let listener_ref = optional_non_empty_attribute(element, decoder, b"ref")
+            .or_else(|| optional_non_empty_attribute(element, decoder, b"implementationRef"))
+            .unwrap_or_default();
+        let version = optional_non_empty_attribute(element, decoder, b"version")
+            .or_else(|| optional_non_empty_attribute(element, decoder, b"implementationVersion"))
+            .unwrap_or_else(|| "1".into());
+        let is_process_owner = parsed.process_id.as_deref() == Some(owner.as_str());
+        let event_kind = match (element_name.as_str(), event_attr.as_str(), is_process_owner) {
+            ("executionListener", "start", _) => Some(ListenerEvent::Start),
+            ("executionListener", "end", _) => Some(ListenerEvent::End),
+            ("taskListener", "create", false) => Some(ListenerEvent::Create),
+            ("taskListener", "complete", false) => Some(ListenerEvent::Complete),
+            ("taskListener", "cancel", false) => Some(ListenerEvent::Cancel),
+            _ => None,
+        };
+        if listener_ref.is_empty() || event_kind.is_none() {
+            parsed.diagnostics.push(locations.diagnostic(
+                offset,
+                DiagnosticKind::InvalidExtensionProperty {
+                    owner,
+                    detail: format!(
+                        "invalid {element_name}: requires valid event and non-empty ref"
+                    ),
+                },
+            ));
+        } else if let Some(event) = event_kind {
+            let listener = LifecycleListener {
+                event: event.into(),
+                listener_ref,
+                implementation_version: version,
+            };
+            if is_process_owner {
+                parsed.process_listeners.push(listener);
+            } else if let Some(node) = parsed.nodes.get_mut(&owner) {
+                node.listeners.push(listener);
+            }
+        }
+        return;
+    }
+    if element_name == "variableAggregation" {
+        let target = optional_non_empty_attribute(element, decoder, b"target").unwrap_or_default();
+        let source = optional_non_empty_attribute(element, decoder, b"source").unwrap_or_default();
+        if target.is_empty() || source.is_empty() {
+            parsed.diagnostics.push(locations.diagnostic(
+                offset,
+                DiagnosticKind::InvalidExtensionProperty {
+                    owner,
+                    detail: "variableAggregation requires non-empty target and source".into(),
+                },
+            ));
+        } else if let Some(spec) = parsed
+            .nodes
+            .get_mut(&owner)
+            .and_then(|node| node.multi_instance.as_mut())
+        {
+            spec.aggregations.push(VariableAggregation {
+                target_variable: target,
+                source_variable: source,
+                fields: Vec::new(),
+            });
+        }
+        return;
+    }
     if matches!(element_name.as_str(), "in" | "out")
         && parsed
             .nodes
@@ -1168,6 +1324,7 @@ fn push_property(parsed: &mut ParsedProcess, owner: &str, property: ExtensionPro
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn insert_node(
     element: &BytesStart<'_>,
     decoder: quick_xml::encoding::Decoder,
@@ -1183,11 +1340,16 @@ fn insert_node(
         RawNodeKind::UserTask => "userTask",
         RawNodeKind::ScriptTask => "scriptTask",
         RawNodeKind::DecisionTask => "businessRuleTask",
+        RawNodeKind::ReceiveTask => "receiveTask",
+        RawNodeKind::ManualTask => "manualTask",
         RawNodeKind::ExclusiveGateway => "exclusiveGateway",
         RawNodeKind::InclusiveGateway => "inclusiveGateway",
         RawNodeKind::ParallelGateway => "parallelGateway",
+        RawNodeKind::EventBasedGateway => "eventBasedGateway",
+        RawNodeKind::IntermediateCatchEvent => "intermediateCatchEvent",
+        RawNodeKind::IntermediateThrowEvent => "intermediateThrowEvent",
         RawNodeKind::CallActivity => "callActivity",
-        RawNodeKind::SubProcess => "subProcess",
+        RawNodeKind::SubProcess | RawNodeKind::EventSubProcess => "subProcess",
         RawNodeKind::End => "endEvent",
     };
     let Some(id) = required_attribute(
@@ -1229,6 +1391,9 @@ fn insert_node(
     let implementation_ref = optional_non_empty_attribute(element, decoder, b"implementationRef");
     let implementation_version =
         optional_non_empty_attribute(element, decoder, b"implementationVersion");
+    let message_ref = optional_non_empty_attribute(element, decoder, b"messageRef");
+    let is_interrupting = optional_attribute(element, decoder, b"isInterrupting")
+        .is_none_or(|value| value != "false" && value != "0");
     let enum_values = optional_non_empty_attribute(element, decoder, b"enumValues")
         .map(|values| {
             values
@@ -1262,11 +1427,17 @@ fn insert_node(
                 result_variable,
                 implementation_ref,
                 implementation_version,
+                message_ref,
+                is_interrupting,
+                event_trigger: None,
+                event_trigger_count: 0,
                 scope_id: parsed.scope_stack.last().cloned(),
                 multi_instance: None,
                 input_mappings: Vec::new(),
                 output_mappings: Vec::new(),
                 properties: Vec::new(),
+                listeners: Vec::new(),
+                ebg_branches: Vec::new(),
                 offset,
             },
         )
@@ -1383,6 +1554,7 @@ fn insert_multi_instance(
             decoder,
             b"completionCondition",
         ),
+        aggregations: Vec::new(),
     });
 }
 
@@ -1398,67 +1570,215 @@ fn start_completion_condition_capture(parsed: &mut ParsedProcess) {
     }
 }
 
-fn mark_timer_boundary(parsed: &mut ParsedProcess) {
-    if let Some(boundary) = current_boundary_mut(parsed) {
-        boundary.trigger_count = boundary.trigger_count.saturating_add(1);
-        boundary.trigger = Some(RawBoundaryTrigger::Timer {
+fn current_event_def_owner(parsed: &ParsedProcess) -> Option<EventDefOwner> {
+    if let Some(boundary_id) = parsed.open_boundary_event.clone() {
+        return Some(EventDefOwner::Boundary(boundary_id));
+    }
+    let (local_name, id) = parsed.open_nodes.last()?;
+    if matches!(
+        local_name.as_str(),
+        "startEvent" | "endEvent" | "intermediateCatchEvent" | "intermediateThrowEvent"
+    ) {
+        Some(EventDefOwner::Node(id.clone()))
+    } else {
+        None
+    }
+}
+
+fn set_event_trigger(parsed: &mut ParsedProcess, trigger: RawBoundaryTrigger) {
+    let Some(owner) = current_event_def_owner(parsed) else {
+        return;
+    };
+    match owner {
+        EventDefOwner::Boundary(boundary_id) => {
+            if let Some(boundary) = parsed
+                .boundary_events
+                .iter_mut()
+                .find(|boundary| boundary.id == boundary_id)
+            {
+                boundary.trigger_count = boundary.trigger_count.saturating_add(1);
+                boundary.trigger = Some(trigger);
+            }
+        }
+        EventDefOwner::Node(node_id) => {
+            if let Some(node) = parsed.nodes.get_mut(&node_id) {
+                node.event_trigger_count = node.event_trigger_count.saturating_add(1);
+                node.event_trigger = Some(trigger);
+            }
+        }
+    }
+}
+
+fn append_timer_text(
+    parsed: &mut ParsedProcess,
+    owner: &EventDefOwner,
+    kind: TimerKind,
+    value: &str,
+) {
+    let slot = match owner {
+        EventDefOwner::Boundary(boundary_id) => parsed
+            .boundary_events
+            .iter_mut()
+            .find(|boundary| boundary.id == *boundary_id)
+            .map(|boundary| &mut boundary.trigger),
+        EventDefOwner::Node(node_id) => parsed
+            .nodes
+            .get_mut(node_id)
+            .map(|node| &mut node.event_trigger),
+    };
+    if let Some(slot) = slot {
+        match slot {
+            Some(RawBoundaryTrigger::Timer {
+                kind: timer_kind,
+                expression,
+            }) => {
+                *timer_kind = kind;
+                expression.push_str(value);
+            }
+            _ => {
+                *slot = Some(RawBoundaryTrigger::Timer {
+                    kind,
+                    expression: value.to_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn append_conditional_text(parsed: &mut ParsedProcess, owner: &EventDefOwner, value: &str) {
+    let slot = match owner {
+        EventDefOwner::Boundary(boundary_id) => parsed
+            .boundary_events
+            .iter_mut()
+            .find(|boundary| boundary.id == *boundary_id)
+            .map(|boundary| &mut boundary.trigger),
+        EventDefOwner::Node(node_id) => parsed
+            .nodes
+            .get_mut(node_id)
+            .map(|node| &mut node.event_trigger),
+    };
+    if let Some(slot) = slot {
+        match slot {
+            Some(RawBoundaryTrigger::Conditional { expression }) => {
+                expression.push_str(value);
+            }
+            _ => {
+                *slot = Some(RawBoundaryTrigger::Conditional {
+                    expression: value.to_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn mark_timer_event(parsed: &mut ParsedProcess) {
+    set_event_trigger(
+        parsed,
+        RawBoundaryTrigger::Timer {
             kind: TimerKind::Unspecified,
             expression: String::new(),
-        });
-    }
+        },
+    );
 }
 
 fn start_timer_capture(parsed: &mut ParsedProcess, kind: TimerKind) {
-    if let Some(boundary_id) = parsed.open_boundary_event.clone() {
-        parsed.text_capture = Some(TextCapture::TimerExpression { boundary_id, kind });
+    if let Some(owner) = current_event_def_owner(parsed) {
+        parsed.text_capture = Some(TextCapture::TimerExpression { owner, kind });
     }
 }
 
-fn mark_error_boundary(
+fn mark_error_event(
     element: &BytesStart<'_>,
     decoder: quick_xml::encoding::Decoder,
     parsed: &mut ParsedProcess,
 ) {
     let error_ref = optional_non_empty_attribute(element, decoder, b"errorRef").unwrap_or_default();
-    if let Some(boundary) = current_boundary_mut(parsed) {
-        boundary.trigger_count = boundary.trigger_count.saturating_add(1);
-        boundary.trigger = Some(RawBoundaryTrigger::Error { error_ref });
-    }
+    set_event_trigger(parsed, RawBoundaryTrigger::Error { error_ref });
 }
 
-fn mark_message_boundary(
+fn mark_message_event(
     element: &BytesStart<'_>,
     decoder: quick_xml::encoding::Decoder,
     parsed: &mut ParsedProcess,
 ) {
     let message_ref =
         optional_non_empty_attribute(element, decoder, b"messageRef").unwrap_or_default();
-    if let Some(boundary) = current_boundary_mut(parsed) {
-        boundary.trigger_count = boundary.trigger_count.saturating_add(1);
-        boundary.trigger = Some(RawBoundaryTrigger::Message { message_ref });
+    set_event_trigger(parsed, RawBoundaryTrigger::Message { message_ref });
+}
+
+fn mark_signal_event(
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    parsed: &mut ParsedProcess,
+) {
+    let signal_ref =
+        optional_non_empty_attribute(element, decoder, b"signalRef").unwrap_or_default();
+    set_event_trigger(parsed, RawBoundaryTrigger::Signal { signal_ref });
+}
+
+fn mark_escalation_event(
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    parsed: &mut ParsedProcess,
+) {
+    let escalation_ref =
+        optional_non_empty_attribute(element, decoder, b"escalationRef").unwrap_or_default();
+    set_event_trigger(parsed, RawBoundaryTrigger::Escalation { escalation_ref });
+}
+
+fn mark_conditional_event(parsed: &mut ParsedProcess) {
+    set_event_trigger(
+        parsed,
+        RawBoundaryTrigger::Conditional {
+            expression: String::new(),
+        },
+    );
+}
+
+fn start_conditional_capture(parsed: &mut ParsedProcess) {
+    if let Some(owner) = current_event_def_owner(parsed) {
+        parsed.text_capture = Some(TextCapture::ConditionalExpression { owner });
     }
 }
 
-fn current_boundary_mut(parsed: &mut ParsedProcess) -> Option<&mut RawBoundaryEvent> {
-    let boundary_id = parsed.open_boundary_event.as_deref()?;
-    parsed
-        .boundary_events
-        .iter_mut()
-        .find(|boundary| boundary.id == boundary_id)
+fn mark_link_event(
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    parsed: &mut ParsedProcess,
+) {
+    let name = optional_non_empty_attribute(element, decoder, b"name").unwrap_or_default();
+    set_event_trigger(parsed, RawBoundaryTrigger::Link { name });
 }
 
-fn mark_compensation_boundary(parsed: &mut ParsedProcess) {
-    let Some(boundary_id) = parsed.open_boundary_event.as_deref() else {
+fn mark_terminate_event(
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    parsed: &mut ParsedProcess,
+) {
+    let terminate_all = optional_attribute(element, decoder, b"terminateAll")
+        .is_some_and(|value| value == "true" || value == "1");
+    set_event_trigger(parsed, RawBoundaryTrigger::Terminate { terminate_all });
+}
+
+fn mark_compensation_event(
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    parsed: &mut ParsedProcess,
+) {
+    if let Some(boundary_id) = parsed.open_boundary_event.as_deref() {
+        if let Some(boundary) = parsed
+            .boundary_events
+            .iter_mut()
+            .find(|boundary| boundary.id == boundary_id)
+        {
+            boundary.is_compensation = true;
+            boundary.trigger_count = boundary.trigger_count.saturating_add(1);
+        }
         return;
-    };
-    if let Some(boundary) = parsed
-        .boundary_events
-        .iter_mut()
-        .find(|boundary| boundary.id == boundary_id)
-    {
-        boundary.is_compensation = true;
-        boundary.trigger_count = boundary.trigger_count.saturating_add(1);
     }
+    let activity_ref =
+        optional_non_empty_attribute(element, decoder, b"activityRef").unwrap_or_default();
+    set_event_trigger(parsed, RawBoundaryTrigger::Compensation { activity_ref });
 }
 
 fn insert_association(
@@ -1743,12 +2063,17 @@ fn validate_graph(
                 !((incoming_count == 1 && outgoing_count >= 2)
                     || (incoming_count >= 2 && outgoing_count == 1))
             }
-            RawNodeKind::End => outgoing_count != 0,
+            RawNodeKind::EventBasedGateway => outgoing_count < 2,
+            RawNodeKind::EventSubProcess | RawNodeKind::End => outgoing_count != 0,
             RawNodeKind::Start
             | RawNodeKind::ServiceTask
             | RawNodeKind::UserTask
             | RawNodeKind::ScriptTask
             | RawNodeKind::DecisionTask
+            | RawNodeKind::ReceiveTask
+            | RawNodeKind::ManualTask
+            | RawNodeKind::IntermediateCatchEvent
+            | RawNodeKind::IntermediateThrowEvent
             | RawNodeKind::CallActivity
             | RawNodeKind::SubProcess => outgoing_count != 1,
         };
@@ -1762,7 +2087,7 @@ fn validate_graph(
             ));
         }
         let valid_incoming = match node.kind {
-            RawNodeKind::Start => incoming_count == 0,
+            RawNodeKind::Start | RawNodeKind::EventSubProcess => incoming_count == 0,
             RawNodeKind::ExclusiveGateway if profile == CompilationProfile::Standard => {
                 incoming_count >= 1
             }
@@ -1830,6 +2155,35 @@ fn validate_graph(
                 DiagnosticKind::MissingAttribute {
                     element: "callActivity".to_owned(),
                     attribute: "calledElement",
+                },
+            ));
+        }
+        if node.kind == RawNodeKind::ReceiveTask && node.message_ref.is_none() {
+            parsed.diagnostics.push(locations.diagnostic(
+                node.offset,
+                DiagnosticKind::MissingAttribute {
+                    element: "receiveTask".to_owned(),
+                    attribute: "messageRef",
+                },
+            ));
+        }
+        if node.kind == RawNodeKind::IntermediateCatchEvent && node.event_trigger.is_none() {
+            parsed.diagnostics.push(locations.diagnostic(
+                node.offset,
+                DiagnosticKind::InvalidBoundaryEvent {
+                    boundary_id: id.clone(),
+                    detail: "intermediateCatchEvent must declare a trigger event definition".into(),
+                },
+            ));
+        }
+        if let Some(RawBoundaryTrigger::Conditional { expression }) = &node.event_trigger
+            && let Err(detail) = parse_feel_expression(expression)
+        {
+            parsed.diagnostics.push(locations.diagnostic(
+                node.offset,
+                DiagnosticKind::InvalidBoundaryEvent {
+                    boundary_id: id.clone(),
+                    detail: format!("invalid conditional expression: {detail}"),
                 },
             ));
         }
@@ -1956,11 +2310,12 @@ fn validate_graph(
     if let Some((start, _)) = starts.first() {
         let mut reachability_outgoing = outgoing.clone();
         let mut reachability_incoming = incoming.clone();
-        for (scope_id, scope) in parsed
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.kind == RawNodeKind::SubProcess)
-        {
+        for (scope_id, scope) in parsed.nodes.iter().filter(|(_, node)| {
+            matches!(
+                node.kind,
+                RawNodeKind::SubProcess | RawNodeKind::EventSubProcess
+            )
+        }) {
             let child_start = parsed.nodes.iter().find_map(|(id, node)| {
                 (node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::Start)
                     .then_some(id.as_str())
@@ -1974,6 +2329,13 @@ fn validate_graph(
                 .iter()
                 .find(|flow| flow.source == *scope_id)
                 .map(|flow| flow.target.as_str());
+            if scope.kind == RawNodeKind::EventSubProcess {
+                let owner = scope.scope_id.as_deref().unwrap_or(start.as_str());
+                reachability_outgoing
+                    .entry(owner)
+                    .or_default()
+                    .push(scope_id.as_str());
+            }
             if let Some(child_start) = child_start {
                 reachability_outgoing
                     .entry(scope_id.as_str())
@@ -1994,7 +2356,6 @@ fn validate_graph(
                     .or_default()
                     .push(child_end);
             }
-            let _ = scope;
         }
         for boundary in parsed
             .boundary_events
@@ -2012,7 +2373,16 @@ fn validate_graph(
         let ends: Vec<_> = parsed
             .nodes
             .iter()
-            .filter(|(_, node)| node.kind == RawNodeKind::End && node.scope_id.is_none())
+            .filter(|(_, node)| {
+                node.kind == RawNodeKind::End
+                    && (node.scope_id.is_none()
+                        || node.scope_id.as_ref().is_some_and(|scope_id| {
+                            parsed
+                                .nodes
+                                .get(scope_id)
+                                .is_some_and(|parent| parent.kind == RawNodeKind::EventSubProcess)
+                        }))
+            })
             .map(|(id, _)| id.as_str())
             .collect();
         let can_reach_end = traverse_many(&ends, &reachability_incoming);
@@ -3090,11 +3460,12 @@ fn lower(
     profile: CompilationProfile,
 ) -> Result<WorkflowIntermediateRepresentation, LoweringError> {
     let mut scope_shapes = BTreeMap::new();
-    for (scope_id, scope) in parsed
-        .nodes
-        .iter()
-        .filter(|(_, node)| node.kind == RawNodeKind::SubProcess)
-    {
+    for (scope_id, scope) in parsed.nodes.iter().filter(|(_, node)| {
+        matches!(
+            node.kind,
+            RawNodeKind::SubProcess | RawNodeKind::EventSubProcess
+        )
+    }) {
         let child = |kind| {
             parsed
                 .nodes
@@ -3391,7 +3762,28 @@ fn lower(
                         unstructured_join: is_unstructured,
                     })
                 }
-                RawNodeKind::End => node::Kind::End(EndNode {}),
+                RawNodeKind::End => {
+                    let (end_kind, code, terminate_all) = match raw.event_trigger.as_ref() {
+                        Some(RawBoundaryTrigger::Terminate { terminate_all }) => {
+                            (EndEventKind::Terminate, String::new(), *terminate_all)
+                        }
+                        Some(RawBoundaryTrigger::Error { error_ref }) => {
+                            (EndEventKind::Error, error_ref.clone(), false)
+                        }
+                        Some(RawBoundaryTrigger::Escalation { escalation_ref }) => {
+                            (EndEventKind::Escalation, escalation_ref.clone(), false)
+                        }
+                        Some(RawBoundaryTrigger::Compensation { activity_ref }) => {
+                            (EndEventKind::Compensation, activity_ref.clone(), false)
+                        }
+                        _ => (EndEventKind::Unspecified, String::new(), false),
+                    };
+                    node::Kind::End(EndNode {
+                        kind: end_kind.into(),
+                        code,
+                        terminate_all,
+                    })
+                }
                 RawNodeKind::SubProcess => {
                     let (start_node_id, end_node_id) = scope_shapes.get(&id).ok_or_else(|| {
                         LoweringError::new(
@@ -3403,8 +3795,78 @@ fn lower(
                         start_node_id: start_node_id.clone(),
                         end_node_id: end_node_id.clone(),
                         next_node_id: next()?,
+                        triggered_by_event: false,
+                        interrupt_parent_scope: false,
+                        start_trigger: None,
                     })
                 }
+                RawNodeKind::EventSubProcess => {
+                    let (start_node_id, end_node_id) = scope_shapes.get(&id).ok_or_else(|| {
+                        LoweringError::new(
+                            raw.offset,
+                            format!("event sub-process {id} has no validated scope shape"),
+                        )
+                    })?;
+                    let trigger = raw.event_trigger.as_ref().ok_or_else(|| {
+                        LoweringError::new(
+                            raw.offset,
+                            format!("event sub-process {id} has no validated start trigger"),
+                        )
+                    })?;
+                    node::Kind::SubProcess(SubProcessNode {
+                        start_node_id: start_node_id.clone(),
+                        end_node_id: end_node_id.clone(),
+                        next_node_id: String::new(),
+                        triggered_by_event: true,
+                        interrupt_parent_scope: raw.is_interrupting,
+                        start_trigger: Some(raw_trigger_to_wire(trigger, raw.offset)?),
+                    })
+                }
+                RawNodeKind::IntermediateCatchEvent => {
+                    let trigger = raw.event_trigger.as_ref().ok_or_else(|| {
+                        LoweringError::new(
+                            raw.offset,
+                            format!("intermediateCatchEvent {id} has no validated trigger"),
+                        )
+                    })?;
+                    node::Kind::IntermediateCatch(IntermediateCatchEventNode {
+                        trigger: Some(raw_trigger_to_wire(trigger, raw.offset)?),
+                        next_node_id: next()?,
+                    })
+                }
+                RawNodeKind::IntermediateThrowEvent => {
+                    let trigger = raw
+                        .event_trigger
+                        .as_ref()
+                        .map(|t| raw_trigger_to_wire(t, raw.offset))
+                        .transpose()?;
+                    node::Kind::IntermediateThrow(IntermediateThrowEventNode {
+                        trigger,
+                        next_node_id: next()?,
+                    })
+                }
+                RawNodeKind::EventBasedGateway => {
+                    let mut branches = raw
+                        .ebg_branches
+                        .iter()
+                        .map(|branch| {
+                            Ok(EventBasedGatewayBranch {
+                                catch_node_id: branch.catch_node_id.clone(),
+                                trigger: Some(raw_trigger_to_wire(&branch.trigger, branch.offset)?),
+                                next_node_id: branch.target.clone(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, LoweringError>>()?;
+                    branches.sort_unstable_by(|a, b| a.catch_node_id.cmp(&b.catch_node_id));
+                    node::Kind::EventBasedGateway(EventBasedGatewayNode { branches })
+                }
+                RawNodeKind::ReceiveTask => node::Kind::ReceiveTask(ReceiveTaskNode {
+                    message_ref: raw.message_ref.clone().unwrap_or_default(),
+                    next_node_id: next()?,
+                }),
+                RawNodeKind::ManualTask => node::Kind::ManualTask(ManualTaskNode {
+                    next_node_id: next()?,
+                }),
             };
             let boundary_events = parsed
                 .boundary_events
@@ -3431,6 +3893,7 @@ fn lower(
                 multi_instance: raw.multi_instance.map(multi_instance_to_wire),
                 boundary_events,
                 owner_scope_id: raw.scope_id.unwrap_or_default(),
+                listeners: raw.listeners,
             })
         })
         .collect::<Result<Vec<_>, LoweringError>>()?;
@@ -3497,6 +3960,7 @@ fn lower(
             CompilationProfile::Strict => WireCompilationProfile::Unspecified.into(),
             CompilationProfile::Standard => WireCompilationProfile::Standard.into(),
         },
+        process_listeners: parsed.process_listeners,
     })
 }
 
@@ -3523,6 +3987,7 @@ fn multi_instance_to_wire(spec: RawMultiInstance) -> MultiInstanceSpec {
         max_parallelism: spec.max_parallelism.unwrap_or_default(),
         completion_condition: legacy_completion,
         completion_feel_expression: feel_completion,
+        aggregations: spec.aggregations,
     }
 }
 
@@ -3546,13 +4011,11 @@ fn lower_complex_guard(condition: Option<&str>) -> Option<BooleanExpression> {
     }
 }
 
-fn boundary_to_wire(boundary: &RawBoundaryEvent) -> Result<BoundaryEvent, LoweringError> {
-    let trigger = match boundary.trigger.as_ref().ok_or_else(|| {
-        LoweringError::new(
-            boundary.offset,
-            format!("boundary event {} has no validated trigger", boundary.id),
-        )
-    })? {
+fn raw_trigger_to_wire(
+    raw: &RawBoundaryTrigger,
+    offset: usize,
+) -> Result<EventTrigger, LoweringError> {
+    let trigger = match raw {
         RawBoundaryTrigger::Timer { kind, expression } => {
             event_trigger::Trigger::Timer(TimerTrigger {
                 expression: expression.clone(),
@@ -3567,7 +4030,55 @@ fn boundary_to_wire(boundary: &RawBoundaryEvent) -> Result<BoundaryEvent, Loweri
                 message_ref: message_ref.clone(),
             })
         }
+        RawBoundaryTrigger::Signal { signal_ref } => {
+            event_trigger::Trigger::Signal(SignalTrigger {
+                signal_ref: signal_ref.clone(),
+            })
+        }
+        RawBoundaryTrigger::Escalation { escalation_ref } => {
+            event_trigger::Trigger::Escalation(EscalationTrigger {
+                escalation_ref: escalation_ref.clone(),
+            })
+        }
+        RawBoundaryTrigger::Conditional { expression } => {
+            let feel = parse_feel_expression(expression).map_err(|detail| {
+                LoweringError::new(offset, format!("invalid conditional expression: {detail}"))
+            })?;
+            event_trigger::Trigger::Conditional(ConditionalTrigger {
+                condition: Some(feel),
+                expression_text: expression.clone(),
+            })
+        }
+        RawBoundaryTrigger::Compensation { activity_ref } => {
+            event_trigger::Trigger::Compensation(CompensationTrigger {
+                activity_ref: activity_ref.clone(),
+            })
+        }
+        RawBoundaryTrigger::Link { name } => {
+            return Err(LoweringError::new(
+                offset,
+                format!("unresolved link event {name}"),
+            ));
+        }
+        RawBoundaryTrigger::Terminate { .. } => {
+            return Err(LoweringError::new(
+                offset,
+                "terminate event definition is only valid on endEvent",
+            ));
+        }
     };
+    Ok(EventTrigger {
+        trigger: Some(trigger),
+    })
+}
+
+fn boundary_to_wire(boundary: &RawBoundaryEvent) -> Result<BoundaryEvent, LoweringError> {
+    let raw = boundary.trigger.as_ref().ok_or_else(|| {
+        LoweringError::new(
+            boundary.offset,
+            format!("boundary event {} has no validated trigger", boundary.id),
+        )
+    })?;
     Ok(BoundaryEvent {
         id: boundary.id.clone(),
         cancel_activity: boundary.cancel_activity,
@@ -3577,9 +4088,7 @@ fn boundary_to_wire(boundary: &RawBoundaryEvent) -> Result<BoundaryEvent, Loweri
                 format!("boundary event {} has no validated target", boundary.id),
             )
         })?,
-        trigger: Some(EventTrigger {
-            trigger: Some(trigger),
-        }),
+        trigger: Some(raw_trigger_to_wire(raw, boundary.offset)?),
     })
 }
 
@@ -4340,15 +4849,22 @@ fn inspect_dmn_start(
         "decisionTable" => {
             let id = optional_non_empty_attribute(element, decoder, b"id")
                 .unwrap_or_else(|| format!("decision-table-{offset}"));
+            let hit_policy =
+                parse_hit_policy(optional_attribute(element, decoder, b"hitPolicy").as_deref());
+            let collect_operator = if hit_policy == HitPolicy::Collect {
+                parse_collect_operator(
+                    optional_attribute(element, decoder, b"aggregation").as_deref(),
+                )
+            } else {
+                CollectOperator::Unspecified
+            };
             *current_table = Some(DecisionTable {
                 id,
-                hit_policy: parse_hit_policy(
-                    optional_attribute(element, decoder, b"hitPolicy").as_deref(),
-                )
-                .into(),
+                hit_policy: hit_policy.into(),
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 rules: Vec::new(),
+                collect_operator: collect_operator.into(),
             });
         }
         "input" => push_dmn_input(
@@ -4697,6 +5213,17 @@ fn parse_hit_policy(value: Option<&str>) -> HitPolicy {
         "FIRST" | "F" => HitPolicy::First,
         "COLLECT" | "C" => HitPolicy::Collect,
         _ => HitPolicy::Unspecified,
+    }
+}
+
+fn parse_collect_operator(value: Option<&str>) -> CollectOperator {
+    match value.map(str::trim) {
+        Some("SUM" | "+") => CollectOperator::Sum,
+        Some("MIN" | "<") => CollectOperator::Min,
+        Some("MAX" | ">") => CollectOperator::Max,
+        Some("COUNT" | "#") => CollectOperator::Count,
+        None | Some("" | "LIST") => CollectOperator::List,
+        Some(_) => CollectOperator::Unspecified,
     }
 }
 

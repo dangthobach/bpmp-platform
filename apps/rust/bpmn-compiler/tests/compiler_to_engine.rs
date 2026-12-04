@@ -1,6 +1,13 @@
-use bpmn_compiler::{BpmnCompiler, CompilerLimits, SourceDocument};
+use bpmn_compiler::{BpmnCompiler, CompilationProfile, CompilerLimits, SourceDocument};
 use bpmp_contracts::{Ed25519Signer, Ed25519Verifier, WirCodec};
-use bpmp_domain_core::{CaseModelId, WorkflowValue};
+use bpmp_domain_core::{
+    BoundaryRuntimePolicy, CaseModelId, Command, ConfigId, ConfigVersion, ConfigurationScope,
+    DEFAULT_HISTORY_LEVEL, DEFAULT_MAX_EXPRESSION_EVAL_STEPS, DEFAULT_MAX_LOOP_ITERATIONS,
+    DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS, DecisionContext, DomainEvent, EnginePolicy,
+    EngineWorkerPolicy, InstanceState, KeyScope, Lifecycle, ListenerEvent, LocalWasmPolicy,
+    NodeId, PolicyVersion, RemoteWorkerPolicy, ResolvedConfigSnapshot, RetryPolicy, ScopeKind,
+    TenantId, WorkflowValue, decide, rehydrate,
+};
 use bpmp_engine::WirLoader;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -186,4 +193,274 @@ proptest! {
             .unwrap();
         prop_assert_eq!(first, second);
     }
+}
+
+fn test_config() -> ResolvedConfigSnapshot {
+    ResolvedConfigSnapshot::new(
+        ConfigId::new("cfg-1").unwrap(),
+        ConfigVersion::new("cfg-v1").unwrap(),
+        PolicyVersion::new("pol-v1").unwrap(),
+        1,
+        vec![ConfigurationScope::new(ScopeKind::Platform, "default").unwrap()],
+        [3; 32],
+        EnginePolicy {
+            snapshot_interval_events: 100,
+            max_events_per_decision: 64,
+            max_multi_instance_cardinality: 100,
+            default_multi_instance_parallelism: 4,
+            boundary_runtime: BoundaryRuntimePolicy {
+                projection_batch_size: 32,
+                dispatch_batch_size: 32,
+                max_dispatch_attempts: 3,
+                retry_delay_ms: 1_000,
+                lease_duration_ms: 30_000,
+                max_timer_horizon_ms: 86_400_000,
+                max_expression_bytes: 1_024,
+                worker_id: "w-1".into(),
+                max_signal_id_bytes: 128,
+                max_reference_bytes: 256,
+                max_subscriptions_per_instance: 64,
+                max_signal_broadcast_targets: DEFAULT_MAX_SIGNAL_BROADCAST_TARGETS,
+            },
+            command_timeout_ms: 1_000,
+            optimistic_conflict_retry: RetryPolicy {
+                max_attempts: 3,
+                initial_backoff_ms: 10,
+                max_backoff_ms: 100,
+                multiplier_millis: 2_000,
+            },
+            local_wasm: LocalWasmPolicy {
+                max_module_bytes: 64 * 1024,
+                max_input_bytes: 32 * 1024,
+                max_output_bytes: 32 * 1024,
+                max_memory_bytes: 128 * 1024,
+                max_wasm_stack_bytes: 512 * 1024,
+                max_table_elements: 1024,
+                max_instances: 1,
+                max_tables: 1,
+                max_memories: 1,
+                fuel: 100_000,
+            },
+            event_payload_key_scope: KeyScope::new("tenant-a/op").unwrap(),
+            authorization_audit_key_scope: KeyScope::new("tenant-a/audit").unwrap(),
+            workers: EngineWorkerPolicy {
+                poll_interval_ms: 100,
+                outbox_batch_size: 64,
+                outbox_retry: RetryPolicy {
+                    max_attempts: 3,
+                    initial_backoff_ms: 10,
+                    max_backoff_ms: 100,
+                    multiplier_millis: 2_000,
+                },
+                local_task_batch_size: 64,
+                local_task_retry: RetryPolicy {
+                    max_attempts: 3,
+                    initial_backoff_ms: 10,
+                    max_backoff_ms: 100,
+                    multiplier_millis: 2_000,
+                },
+                remote: RemoteWorkerPolicy {
+                    dispatch_batch_size: 16,
+                    max_workers: 10,
+                    max_credit_per_worker: 16,
+                    max_capabilities_per_worker: 16,
+                    lease_duration_ms: 30_000,
+                    heartbeat_timeout_ms: 10_000,
+                    max_identifier_bytes: 256,
+                    max_protocol_version_bytes: 32,
+                    stream_channel_capacity: 64,
+                    max_input_bytes: 65_536,
+                    max_output_bytes: 65_536,
+                    max_attempts: 3,
+                    retry_delay_ms: 1_000,
+                },
+            },
+            max_loop_iterations: DEFAULT_MAX_LOOP_ITERATIONS,
+            max_expression_eval_steps: DEFAULT_MAX_EXPRESSION_EVAL_STEPS,
+            history_level: DEFAULT_HISTORY_LEVEL,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn phase2_bpmn_dmn_features_compile_load_and_execute_end_to_end() {
+    let bpmn = r#"<bpmn:definitions
+        xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:bpmp="urn:bpmp:wir:extension:v1">
+      <bpmn:process id="phase2-e2e">
+        <bpmn:extensionElements>
+          <bpmp:executionListener event="start" ref="audit-proc-start" version="1"/>
+          <bpmp:executionListener event="end" ref="audit-proc-end" version="1"/>
+        </bpmn:extensionElements>
+        <bpmn:startEvent id="start"/>
+        <bpmn:businessRuleTask id="score" decisionRef="bonus-sum"/>
+        <bpmn:manualTask id="paper-check"/>
+        <bpmn:intermediateThrowEvent id="jump-out">
+          <bpmn:linkEventDefinition name="to-gateway"/>
+        </bpmn:intermediateThrowEvent>
+        <bpmn:intermediateCatchEvent id="jump-in">
+          <bpmn:linkEventDefinition name="to-gateway"/>
+        </bpmn:intermediateCatchEvent>
+        <bpmn:eventBasedGateway id="wait-either"/>
+        <bpmn:receiveTask id="wait-msg" messageRef="order_paid"/>
+        <bpmn:intermediateCatchEvent id="wait-timer">
+          <bpmn:timerEventDefinition><bpmn:timeDuration>PT1H</bpmn:timeDuration></bpmn:timerEventDefinition>
+        </bpmn:intermediateCatchEvent>
+        <bpmn:sendTask id="notify" name="send-confirmation"/>
+        <bpmn:endEvent id="done"/>
+        <bpmn:endEvent id="expired">
+          <bpmn:terminateEventDefinition terminateAll="true"/>
+        </bpmn:endEvent>
+        <bpmn:subProcess id="abort-sub" triggeredByEvent="true">
+          <bpmn:startEvent id="abort-start" isInterrupting="true">
+            <bpmn:signalEventDefinition signalRef="global_abort"/>
+          </bpmn:startEvent>
+          <bpmn:endEvent id="abort-end"/>
+          <bpmn:sequenceFlow id="af1" sourceRef="abort-start" targetRef="abort-end"/>
+        </bpmn:subProcess>
+        <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="score"/>
+        <bpmn:sequenceFlow id="f2" sourceRef="score" targetRef="paper-check"/>
+        <bpmn:sequenceFlow id="f3" sourceRef="paper-check" targetRef="jump-out"/>
+        <bpmn:sequenceFlow id="f4" sourceRef="jump-in" targetRef="wait-either"/>
+        <bpmn:sequenceFlow id="f5" sourceRef="wait-either" targetRef="wait-msg"/>
+        <bpmn:sequenceFlow id="f6" sourceRef="wait-either" targetRef="wait-timer"/>
+        <bpmn:sequenceFlow id="f7" sourceRef="wait-msg" targetRef="notify"/>
+        <bpmn:sequenceFlow id="f8" sourceRef="wait-timer" targetRef="expired"/>
+        <bpmn:sequenceFlow id="f9" sourceRef="notify" targetRef="done"/>
+      </bpmn:process>
+    </bpmn:definitions>"#;
+    let dmn = r#"<dmn:definitions xmlns:dmn="https://www.omg.org/spec/DMN/20191111/MODEL/">
+      <dmn:decision id="d1">
+        <dmn:decisionTable id="bonus-sum" hitPolicy="COLLECT" aggregation="SUM">
+          <dmn:input name="vip" typeRef="boolean"/>
+          <dmn:output name="points" typeRef="integer"/>
+          <dmn:rule id="r1">
+            <dmn:inputEntry text="-"/>
+            <dmn:outputEntry text="10"/>
+          </dmn:rule>
+          <dmn:rule id="r2">
+            <dmn:inputEntry text="true"/>
+            <dmn:outputEntry text="40"/>
+          </dmn:rule>
+        </dmn:decisionTable>
+      </dmn:decision>
+    </dmn:definitions>"#;
+
+    let compiler = BpmnCompiler::with_profile(
+        CompilerLimits::new(128 * 1024, 32).unwrap(),
+        CompilationProfile::Standard,
+    );
+    let wir = compiler
+        .compile_with_decisions(
+            SourceDocument {
+                name: "phase2.bpmn",
+                bytes: bpmn.as_bytes(),
+            },
+            &[SourceDocument {
+                name: "bonus.dmn",
+                bytes: dmn.as_bytes(),
+            }],
+            TENANT_ID,
+            "1",
+        )
+        .unwrap();
+    // Compile-time Link events are completely eliminated from WIR.
+    assert!(!wir.nodes.iter().any(|n| n.id == "jump-out" || n.id == "jump-in"));
+
+    let signer = Ed25519Signer::from_bytes(&[42; 32]);
+    let verifier = Ed25519Verifier::from_bytes(&signer.verifying_key_bytes()).unwrap();
+    let artifact = WirCodec::seal(wir, &signer).unwrap();
+    let definition = WirLoader::load(&artifact, &verifier).unwrap();
+
+    let cfg = test_config();
+    let init_vars = BTreeMap::from([("vip".into(), WorkflowValue::Boolean(true))]);
+    let started = decide(
+        &definition,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: TenantId::new(TENANT_ID).unwrap(),
+            occurred_at_epoch_ms: 100,
+        },
+        DecisionContext {
+            configuration: &cfg,
+            variables: &init_vars,
+        },
+    )
+    .unwrap();
+    assert!(started.iter().any(|e| matches!(
+        e,
+        DomainEvent::LifecycleListenerTriggered {
+            event_kind: ListenerEvent::ProcessStart,
+            listener_ref,
+            ..
+        } if listener_ref == "audit-proc-start"
+    )));
+    let state = rehydrate(None, &started);
+    // DMN COLLECT SUM produced 10 + 40 = 50.
+    assert_eq!(state.variables.get("points"), Some(&WorkflowValue::Integer(50)));
+    // Event-based gateway armed both branches AND root EventSubProcess is armed.
+    assert!(
+        state
+            .active_boundary_subscriptions
+            .contains_key(&NodeId::new("wait-msg").unwrap())
+    );
+    assert!(
+        state
+            .active_boundary_subscriptions
+            .contains_key(&NodeId::new("wait-timer").unwrap())
+    );
+    assert!(
+        state
+            .active_boundary_subscriptions
+            .contains_key(&NodeId::new("abort-sub").unwrap())
+    );
+
+    // Winning message branch disarms timer branch and activates sendTask (`notify`).
+    let empty = BTreeMap::new();
+    let ctx = DecisionContext {
+        configuration: &cfg,
+        variables: &empty,
+    };
+    let msg_ev = decide(
+        &definition,
+        &state,
+        &Command::TriggerBoundaryEvent {
+            boundary_event_id: NodeId::new("wait-msg").unwrap(),
+            occurred_at_epoch_ms: 200,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &msg_ev);
+    assert!(
+        !state
+            .active_boundary_subscriptions
+            .contains_key(&NodeId::new("wait-timer").unwrap())
+    );
+    assert!(state.active_tokens.contains_key(&NodeId::new("notify").unwrap()));
+
+    // Completing sendTask finishes workflow and triggers ProcessEnd listener.
+    let done_ev = decide(
+        &definition,
+        &state,
+        &Command::CompleteServiceTask {
+            node_id: NodeId::new("notify").unwrap(),
+            outputs: BTreeMap::new(),
+            occurred_at_epoch_ms: 300,
+        },
+        ctx,
+    )
+    .unwrap();
+    assert!(done_ev.iter().any(|e| matches!(
+        e,
+        DomainEvent::LifecycleListenerTriggered {
+            event_kind: ListenerEvent::ProcessEnd,
+            listener_ref,
+            ..
+        } if listener_ref == "audit-proc-end"
+    )));
+    let final_state = rehydrate(Some(state), &done_ev);
+    assert_eq!(final_state.lifecycle, Lifecycle::Completed);
 }

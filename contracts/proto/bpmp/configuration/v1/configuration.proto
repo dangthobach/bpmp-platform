@@ -46,6 +46,15 @@ message RetryPolicy {
   uint32 multiplier_millis = 4;
 }
 
+enum HistoryLevel {
+  HISTORY_LEVEL_UNSPECIFIED = 0;
+  HISTORY_LEVEL_NONE = 1;
+  HISTORY_LEVEL_INSTANCE = 2;
+  HISTORY_LEVEL_ACTIVITY = 3;
+  HISTORY_LEVEL_AUDIT = 4;
+  HISTORY_LEVEL_FULL = 5;
+}
+
 message EnginePolicy {
   uint32 snapshot_interval_events = 1;
   uint32 max_events_per_decision = 2;
@@ -60,6 +69,7 @@ message EnginePolicy {
   EngineWorkerPolicy workers = 11;
   uint32 max_loop_iterations = 12;
   uint32 max_expression_eval_steps = 13;
+  HistoryLevel history_level = 14;
 }
 
 message EngineWorkerPolicy {
@@ -99,6 +109,7 @@ message BoundaryRuntimePolicy {
   uint32 max_signal_id_bytes = 9;
   uint32 max_reference_bytes = 10;
   uint32 max_subscriptions_per_instance = 11;
+  uint32 max_signal_broadcast_targets = 12;
 }
 
 message LocalWasmPolicy {
