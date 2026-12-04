@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use bpmp_domain_core::{
-    ActorId, CommandId, ConfigError, DomainEvent, IdempotencyKey, InstanceId, PolicyVersion,
-    ResolvedConfigSnapshot, TenantId, WorkflowType, WorkflowVersion,
+    ActorId, CommandId, ConfigError, DomainEvent, IdempotencyKey, InstanceId,
+    MigrationValidationReport, PolicyVersion, ProcessMigrationPlan, ResolvedConfigSnapshot,
+    TenantId, WorkflowType, WorkflowVersion,
 };
 use thiserror::Error;
 
@@ -340,4 +341,143 @@ pub enum StoreError {
     InvalidHistoryPageSize,
     #[error("store operation failed: {0}")]
     Unavailable(String),
+}
+
+/// Policy parameters controlling bounded state/memory lifecycle maintenance
+/// (snapshot event pruning, completed-instance archival/TTL, outbox/inbox pruning, compaction).
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct LifecycleMaintenancePolicy {
+    pub now_epoch_ms: u64,
+    pub prune_pre_snapshot_events: bool,
+    pub keep_tail_events_before_snapshot: u64,
+    pub completed_instance_ttl_ms: u64,
+    pub outbox_retain_tail_records: u64,
+    pub idempotency_ttl_ms: u64,
+    pub dedup_ttl_ms: u64,
+    pub boundary_signal_ttl_ms: u64,
+    pub max_records_per_run: u32,
+    pub compact_after_prune: bool,
+}
+
+impl Default for LifecycleMaintenancePolicy {
+    fn default() -> Self {
+        Self {
+            now_epoch_ms: 0,
+            prune_pre_snapshot_events: true,
+            keep_tail_events_before_snapshot: 0,
+            completed_instance_ttl_ms: 7 * 24 * 60 * 60 * 1_000,
+            outbox_retain_tail_records: 1_000,
+            idempotency_ttl_ms: 24 * 60 * 60 * 1_000,
+            dedup_ttl_ms: 24 * 60 * 60 * 1_000,
+            boundary_signal_ttl_ms: 24 * 60 * 60 * 1_000,
+            max_records_per_run: 5_000,
+            compact_after_prune: true,
+        }
+    }
+}
+
+/// Summary report returned after one bounded lifecycle maintenance pass.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct LifecycleMaintenanceReport {
+    pub pruned_pre_snapshot_events: u64,
+    pub archived_completed_instances: u64,
+    pub pruned_completed_events: u64,
+    pub pruned_completed_snapshots: u64,
+    pub pruned_outbox_records: u64,
+    pub pruned_idempotency_records: u64,
+    pub pruned_dedup_records: u64,
+    pub pruned_boundary_signals: u64,
+    pub compacted_column_families: Vec<String>,
+}
+
+/// Durable storage port for bounded state/memory lifecycle maintenance.
+pub trait LifecycleMaintenancePort: Send + Sync {
+    /// Executes one bounded pruning/archival/compaction pass according to `policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when storage inspection, archival, pruning, or compaction fails.
+    fn run_lifecycle_maintenance(
+        &self,
+        policy: &LifecycleMaintenancePolicy,
+    ) -> Result<LifecycleMaintenanceReport, StoreError>;
+}
+
+impl<T: LifecycleMaintenancePort + ?Sized> LifecycleMaintenancePort for Arc<T> {
+    fn run_lifecycle_maintenance(
+        &self,
+        policy: &LifecycleMaintenancePolicy,
+    ) -> Result<LifecycleMaintenanceReport, StoreError> {
+        (**self).run_lifecycle_maintenance(policy)
+    }
+}
+
+/// Input to validate a process instance migration plan via the management API.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ProcessMigrationValidationInput {
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    pub workflow_type: WorkflowType,
+    pub source_workflow_version: WorkflowVersion,
+    pub plan: ProcessMigrationPlan,
+}
+
+/// Input to execute a process instance migration via the management API.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ProcessMigrationExecutionInput {
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    pub workflow_type: WorkflowType,
+    pub source_workflow_version: WorkflowVersion,
+    pub plan: ProcessMigrationPlan,
+    pub command_id: CommandId,
+    pub idempotency_key: IdempotencyKey,
+    pub occurred_at_epoch_ms: u64,
+}
+
+/// Outcome returned after executing a process instance migration.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ProcessMigrationExecutionOutcome {
+    pub migrated: bool,
+    pub committed_sequence: u64,
+    pub target_workflow_version: WorkflowVersion,
+}
+
+/// Management-plane port for deterministic Flowable-parity Process Instance Migration.
+pub trait ProcessMigrationServicePort: Send + Sync {
+    /// Validates a migration plan against the current instance state without mutating storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when definitions cannot be resolved or instance loading fails.
+    fn validate_migration(
+        &self,
+        input: &ProcessMigrationValidationInput,
+    ) -> Result<MigrationValidationReport, String>;
+
+    /// Deterministically migrates a live workflow instance to the target WIR version.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when validation, authorization, or storage commit fails.
+    fn migrate_instance(
+        &self,
+        input: &ProcessMigrationExecutionInput,
+    ) -> Result<ProcessMigrationExecutionOutcome, String>;
+}
+
+impl<T: ProcessMigrationServicePort + ?Sized> ProcessMigrationServicePort for Arc<T> {
+    fn validate_migration(
+        &self,
+        input: &ProcessMigrationValidationInput,
+    ) -> Result<MigrationValidationReport, String> {
+        (**self).validate_migration(input)
+    }
+
+    fn migrate_instance(
+        &self,
+        input: &ProcessMigrationExecutionInput,
+    ) -> Result<ProcessMigrationExecutionOutcome, String> {
+        (**self).migrate_instance(input)
+    }
 }

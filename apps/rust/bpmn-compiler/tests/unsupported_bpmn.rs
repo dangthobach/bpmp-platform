@@ -27,13 +27,6 @@ fn every_known_unsupported_executable_element_fails_closed_with_a_span() {
     let cases = [
         ("task", "<b:task id=\"candidate\"/>"),
         ("complexGateway", "<b:complexGateway id=\"candidate\"/>"),
-        ("transaction", "<b:transaction id=\"candidate\"/>"),
-        ("adHocSubProcess", "<b:adHocSubProcess id=\"candidate\"/>"),
-        (
-            "standardLoopCharacteristics",
-            "<b:standardLoopCharacteristics/>",
-        ),
-        ("cancelEventDefinition", "<b:cancelEventDefinition/>"),
         ("choreographyTask", "<b:choreographyTask id=\"candidate\"/>"),
         ("callChoreography", "<b:callChoreography id=\"candidate\"/>"),
         ("subChoreography", "<b:subChoreography id=\"candidate\"/>"),

@@ -270,11 +270,19 @@ func (h *Handler) actor(r *http.Request) (domain.Actor, error) {
 	tenantID := r.Header.Get("X-BPMP-Tenant-ID")
 	correlationID := r.Header.Get("X-Correlation-ID")
 	authorization := r.Header.Get("Authorization")
-	if !requestmeta.ValidID(tenantID) || !requestmeta.ValidID(correlationID) ||
-		!strings.HasPrefix(authorization, "Bearer ") {
+	signedContext := r.Header.Get("X-BPMP-Signed-Actor-Context")
+	if !requestmeta.ValidID(tenantID) || !requestmeta.ValidID(correlationID) {
 		return domain.Actor{}, domain.ErrUnauthorized
 	}
-	identity, err := h.verifier.Verify(strings.TrimPrefix(authorization, "Bearer "), tenantID, h.now().UTC())
+	var identity Identity
+	var err error
+	if strings.HasPrefix(authorization, "Bearer ") {
+		identity, err = h.verifier.Verify(strings.TrimPrefix(authorization, "Bearer "), tenantID, h.now().UTC())
+	} else if signedContext != "" {
+		identity, err = h.verifier.VerifySignedActorContext(signedContext, tenantID, h.now().UTC())
+	} else {
+		return domain.Actor{}, domain.ErrUnauthorized
+	}
 	if err != nil {
 		return domain.Actor{}, domain.ErrUnauthorized
 	}

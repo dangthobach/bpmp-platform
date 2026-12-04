@@ -50,6 +50,7 @@ message Node {
     EventBasedGatewayNode event_based_gateway = 22;
     ReceiveTaskNode receive_task = 23;
     ManualTaskNode manual_task = 24;
+    AdHocSubProcessNode ad_hoc_sub_process = 26;
   }
   DataContract data_contract = 6;
   uint64 sla_milliseconds = 7;
@@ -59,6 +60,7 @@ message Node {
   repeated BoundaryEvent boundary_events = 14;
   string owner_scope_id = 17;
   repeated LifecycleListener listeners = 25;
+  StandardLoopSpec standard_loop = 27;
 }
 
 message StartNode {
@@ -110,6 +112,29 @@ message SubProcessNode {
   bool triggered_by_event = 4;
   bool interrupt_parent_scope = 5;
   EventTrigger start_trigger = 6;
+  bool is_transaction = 7;
+}
+
+enum AdHocOrdering {
+  AD_HOC_ORDERING_UNSPECIFIED = 0;
+  AD_HOC_ORDERING_PARALLEL = 1;
+  AD_HOC_ORDERING_SEQUENTIAL = 2;
+}
+
+message AdHocSubProcessNode {
+  repeated string activity_node_ids = 1;
+  string next_node_id = 2;
+  AdHocOrdering ordering = 3;
+  bool cancel_remaining_instances = 4;
+  FeelExpr completion_condition = 5;
+  string completion_condition_text = 6;
+}
+
+message StandardLoopSpec {
+  FeelExpr loop_condition = 1;
+  string loop_condition_text = 2;
+  bool test_before = 3;
+  uint32 loop_maximum = 4;
 }
 
 enum EndEventKind {
@@ -118,6 +143,7 @@ enum EndEventKind {
   END_EVENT_KIND_ERROR = 2;
   END_EVENT_KIND_ESCALATION = 3;
   END_EVENT_KIND_COMPENSATION = 4;
+  END_EVENT_KIND_CANCEL = 5;
 }
 
 message EndNode {
@@ -460,8 +486,11 @@ message EventTrigger {
     EscalationTrigger escalation = 5;
     ConditionalTrigger conditional = 6;
     CompensationTrigger compensation = 7;
+    CancelTrigger cancel = 8;
   }
 }
+
+message CancelTrigger {}
 
 message TimerTrigger {
   string expression = 1;

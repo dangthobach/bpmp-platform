@@ -464,3 +464,347 @@ fn phase2_bpmn_dmn_features_compile_load_and_execute_end_to_end() {
     let final_state = rehydrate(Some(state), &done_ev);
     assert_eq!(final_state.lifecycle, Lifecycle::Completed);
 }
+
+fn compile_and_load_standard(bpmn: &str) -> bpmp_domain_core::WorkflowDefinition {
+    let compiler = BpmnCompiler::with_profile(
+        CompilerLimits::new(64 * 1024, 32).unwrap(),
+        CompilationProfile::Standard,
+    );
+    let wir = compiler
+        .compile(
+            SourceDocument {
+                name: "advanced.bpmn",
+                bytes: bpmn.as_bytes(),
+            },
+            TENANT_ID,
+            "1",
+        )
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let signer = Ed25519Signer::from_bytes(&[31; 32]);
+    let verifier = Ed25519Verifier::from_bytes(&signer.verifying_key_bytes()).unwrap();
+    let artifact = WirCodec::seal(wir, &signer).unwrap();
+    WirLoader::load(&artifact, &verifier).unwrap()
+}
+
+#[test]
+fn transaction_with_cancel_end_and_cancel_boundary_compiles_and_compensates_in_reverse_order() {
+    let bpmn = r#"<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <bpmn:process id="booking-tx">
+    <bpmn:startEvent id="start"/>
+    <bpmn:transaction id="tx">
+      <bpmn:startEvent id="tx_start"/>
+      <bpmn:serviceTask id="book_hotel" name="book-hotel" compensationHandler="undo_hotel" requiresCompensation="true"/>
+      <bpmn:serviceTask id="book_flight" name="book-flight" compensationHandler="undo_flight" requiresCompensation="true"/>
+      <bpmn:exclusiveGateway id="check_ok" default="to_cancel"/>
+      <bpmn:endEvent id="tx_end"/>
+      <bpmn:endEvent id="tx_cancel"><bpmn:cancelEventDefinition/></bpmn:endEvent>
+      <bpmn:sequenceFlow id="tf1" sourceRef="tx_start" targetRef="book_hotel"/>
+      <bpmn:sequenceFlow id="tf2" sourceRef="book_hotel" targetRef="book_flight"/>
+      <bpmn:sequenceFlow id="tf3" sourceRef="book_flight" targetRef="check_ok"/>
+      <bpmn:sequenceFlow id="to_ok" sourceRef="check_ok" targetRef="tx_end">
+        <bpmn:conditionExpression>ok == true</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="to_cancel" sourceRef="check_ok" targetRef="tx_cancel"/>
+    </bpmn:transaction>
+    <bpmn:boundaryEvent id="on_cancel" attachedToRef="tx" cancelActivity="true">
+      <bpmn:cancelEventDefinition/>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="notify_cancelled" name="notify-cancelled"/>
+    <bpmn:endEvent id="end_ok"/>
+    <bpmn:endEvent id="end_cancelled"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="tx"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="tx" targetRef="end_ok"/>
+    <bpmn:sequenceFlow id="f3" sourceRef="on_cancel" targetRef="notify_cancelled"/>
+    <bpmn:sequenceFlow id="f4" sourceRef="notify_cancelled" targetRef="end_cancelled"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+
+    let def = compile_and_load_standard(bpmn);
+    let cfg = test_config();
+    let empty = BTreeMap::new();
+    let ctx = DecisionContext {
+        configuration: &cfg,
+        variables: &empty,
+    };
+
+    let ev1 = decide(
+        &def,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: TenantId::new(TENANT_ID).unwrap(),
+            occurred_at_epoch_ms: 100,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(None, &ev1);
+    assert!(state.active_tokens.contains_key(&NodeId::new("book_hotel").unwrap()));
+
+    let ev2 = decide(
+        &def,
+        &state,
+        &Command::CompleteServiceTask {
+            node_id: NodeId::new("book_hotel").unwrap(),
+            outputs: BTreeMap::new(),
+            occurred_at_epoch_ms: 200,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev2);
+
+    let ev3 = decide(
+        &def,
+        &state,
+        &Command::CompleteServiceTask {
+            node_id: NodeId::new("book_flight").unwrap(),
+            outputs: BTreeMap::from([("ok".into(), WorkflowValue::Boolean(false))]),
+            occurred_at_epoch_ms: 300,
+        },
+        ctx,
+    )
+    .unwrap();
+    let cancelled = ev3.iter().find_map(|e| match e {
+        DomainEvent::TransactionCancelled {
+            compensated_activity_ids,
+            handled_by_boundary_event_id,
+            ..
+        } => Some((compensated_activity_ids.clone(), handled_by_boundary_event_id.clone())),
+        _ => None,
+    });
+    let (compensated, handler_boundary) = cancelled.expect("TransactionCancelled must be emitted");
+    assert_eq!(handler_boundary.as_str(), "on_cancel");
+    assert_eq!(
+        compensated.iter().map(NodeId::as_str).collect::<Vec<_>>(),
+        vec!["book_flight", "book_hotel"]
+    );
+    let state = rehydrate(Some(state), &ev3);
+    assert!(state.active_tokens.contains_key(&NodeId::new("notify_cancelled").unwrap()));
+}
+
+#[test]
+fn ad_hoc_subprocess_compiles_activates_dynamically_and_completes_on_feel_condition() {
+    let bpmn = r#"<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <bpmn:process id="case-triage">
+    <bpmn:startEvent id="start"/>
+    <bpmn:adHocSubProcess id="triage" ordering="Parallel" cancelRemainingInstances="true">
+      <bpmn:completionCondition>resolved == true</bpmn:completionCondition>
+      <bpmn:serviceTask id="check_docs" name="check-docs"/>
+      <bpmn:serviceTask id="call_customer" name="call-customer"/>
+    </bpmn:adHocSubProcess>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="triage"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="triage" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+
+    let def = compile_and_load_standard(bpmn);
+    let cfg = test_config();
+    let empty = BTreeMap::new();
+    let ctx = DecisionContext {
+        configuration: &cfg,
+        variables: &empty,
+    };
+
+    let ev1 = decide(
+        &def,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: TenantId::new(TENANT_ID).unwrap(),
+            occurred_at_epoch_ms: 100,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(None, &ev1);
+    assert!(state.active_ad_hoc_subprocesses.contains_key(&NodeId::new("triage").unwrap()));
+
+    // Dynamically activate check_docs and call_customer in parallel.
+    let ev2 = decide(
+        &def,
+        &state,
+        &Command::ActivateAdHocActivity {
+            ad_hoc_node_id: NodeId::new("triage").unwrap(),
+            activity_node_id: NodeId::new("check_docs").unwrap(),
+            input_variables: BTreeMap::new(),
+            occurred_at_epoch_ms: 200,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev2);
+    let ev3 = decide(
+        &def,
+        &state,
+        &Command::ActivateAdHocActivity {
+            ad_hoc_node_id: NodeId::new("triage").unwrap(),
+            activity_node_id: NodeId::new("call_customer").unwrap(),
+            input_variables: BTreeMap::new(),
+            occurred_at_epoch_ms: 250,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev3);
+
+    // Completing check_docs with resolved=true triggers completionCondition and cancels call_customer!
+    let ev4 = decide(
+        &def,
+        &state,
+        &Command::CompleteServiceTask {
+            node_id: NodeId::new("check_docs").unwrap(),
+            outputs: BTreeMap::from([("resolved".into(), WorkflowValue::Boolean(true))]),
+            occurred_at_epoch_ms: 300,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev4);
+    assert_eq!(state.lifecycle, Lifecycle::Completed);
+}
+
+#[test]
+fn standard_loop_characteristics_compiles_and_loops_until_feel_condition_is_false() {
+    let bpmn = r#"<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <bpmn:process id="retry-poll">
+    <bpmn:startEvent id="start"/>
+    <bpmn:serviceTask id="poll" name="poll-status">
+      <bpmn:standardLoopCharacteristics testBefore="false" loopMaximum="5">
+        <bpmn:loopCondition>ready == false</bpmn:loopCondition>
+      </bpmn:standardLoopCharacteristics>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="poll"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="poll" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+
+    let def = compile_and_load_standard(bpmn);
+    let cfg = test_config();
+    let empty = BTreeMap::new();
+    let ctx = DecisionContext {
+        configuration: &cfg,
+        variables: &empty,
+    };
+
+    let ev1 = decide(
+        &def,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: TenantId::new(TENANT_ID).unwrap(),
+            occurred_at_epoch_ms: 100,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(None, &ev1);
+
+    // Iteration 1: ready=false -> re-activates poll!
+    let ev2 = decide(
+        &def,
+        &state,
+        &Command::CompleteServiceTask {
+            node_id: NodeId::new("poll").unwrap(),
+            outputs: BTreeMap::from([("ready".into(), WorkflowValue::Boolean(false))]),
+            occurred_at_epoch_ms: 200,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev2);
+    assert!(state.active_tokens.contains_key(&NodeId::new("poll").unwrap()));
+
+    // Iteration 2: ready=true -> exits loop and completes workflow!
+    let ev3 = decide(
+        &def,
+        &state,
+        &Command::CompleteServiceTask {
+            node_id: NodeId::new("poll").unwrap(),
+            outputs: BTreeMap::from([("ready".into(), WorkflowValue::Boolean(true))]),
+            occurred_at_epoch_ms: 300,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev3);
+    assert_eq!(state.lifecycle, Lifecycle::Completed);
+}
+
+#[test]
+fn concurrent_multi_instance_retained_subprocess_compiles_and_isolates_iteration_scopes() {
+    let bpmn = r#"<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+  <bpmn:process id="mi-retained-sub">
+    <bpmn:startEvent id="start"/>
+    <bpmn:subProcess id="review_batch">
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false" collection="items" elementVariable="item" maxParallelism="2"/>
+      <bpmn:startEvent id="sub_start"/>
+      <bpmn:serviceTask id="sub_work" name="work"/>
+      <bpmn:endEvent id="sub_end"/>
+      <bpmn:sequenceFlow id="sf1" sourceRef="sub_start" targetRef="sub_work"/>
+      <bpmn:sequenceFlow id="sf2" sourceRef="sub_work" targetRef="sub_end"/>
+    </bpmn:subProcess>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="review_batch"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="review_batch" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+
+    let def = compile_and_load_standard(bpmn);
+    let cfg = test_config();
+    let vars = BTreeMap::from([(
+        "items".into(),
+        WorkflowValue::List(vec![
+            WorkflowValue::String("A".into()),
+            WorkflowValue::String("B".into()),
+        ]),
+    )]);
+    let ctx = DecisionContext {
+        configuration: &cfg,
+        variables: &vars,
+    };
+
+    let ev1 = decide(
+        &def,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: TenantId::new(TENANT_ID).unwrap(),
+            occurred_at_epoch_ms: 100,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(None, &ev1);
+    let mi = state
+        .active_multi_instances
+        .get(&NodeId::new("review_batch").unwrap())
+        .expect("multi-instance subprocess must be active");
+    assert_eq!(mi.iteration_scopes.len(), 2);
+
+    let ev2 = decide(
+        &def,
+        &state,
+        &Command::CompleteMultiInstanceIteration {
+            node_id: NodeId::new("review_batch").unwrap(),
+            iteration: 0,
+            outputs: BTreeMap::from([("res".into(), WorkflowValue::String("done-0".into()))]),
+            occurred_at_epoch_ms: 200,
+        },
+        ctx,
+    )
+    .unwrap();
+    let state = rehydrate(Some(state), &ev2);
+    let ev3 = decide(
+        &def,
+        &state,
+        &Command::CompleteMultiInstanceIteration {
+            node_id: NodeId::new("review_batch").unwrap(),
+            iteration: 1,
+            outputs: BTreeMap::from([("res".into(), WorkflowValue::String("done-1".into()))]),
+            occurred_at_epoch_ms: 300,
+        },
+        ctx,
+    )
+    .unwrap();
+    let final_state = rehydrate(Some(state), &ev3);
+    assert_eq!(final_state.lifecycle, Lifecycle::Completed);
+}

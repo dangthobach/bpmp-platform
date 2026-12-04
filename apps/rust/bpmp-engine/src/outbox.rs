@@ -20,6 +20,7 @@ pub const fn should_publish_for_history_level(level: HistoryLevel, event: &Domai
                 | DomainEvent::WorkflowSuspended { .. }
                 | DomainEvent::WorkflowResumed { .. }
                 | DomainEvent::WorkflowTerminatedForCompliance { .. }
+                | DomainEvent::ProcessInstanceMigrated { .. }
                 | DomainEvent::CaseActivated { .. }
                 | DomainEvent::CaseCompleted { .. }
         ),

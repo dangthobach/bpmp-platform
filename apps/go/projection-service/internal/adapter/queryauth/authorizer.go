@@ -1,12 +1,18 @@
 package queryauth
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
+	authv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1"
 	"github.com/dangthobach/bpmp-platform/go/platform/jwtauth"
+	"google.golang.org/protobuf/proto"
 )
 
 type Config struct {
@@ -22,10 +28,26 @@ type Authorizer struct {
 	bundles         *BundleStore
 	ownerID         string
 	branchScopes    BranchScopeResolver
+	internalKeys    map[string]ed25519.PublicKey
+	workloadID      string
+	clockSkew       time.Duration
 }
 
 func (a *Authorizer) WithBranchScopeResolver(resolver BranchScopeResolver) *Authorizer {
 	a.branchScopes = resolver
+	return a
+}
+
+func (a *Authorizer) WithInternalActorProof(workloadID string, keys map[string]ed25519.PublicKey, clockSkew time.Duration) *Authorizer {
+	copied := make(map[string]ed25519.PublicKey, len(keys))
+	for id, key := range keys {
+		if id != "" && len(key) == ed25519.PublicKeySize {
+			copied[id] = append(ed25519.PublicKey(nil), key...)
+		}
+	}
+	a.workloadID = workloadID
+	a.internalKeys = copied
+	a.clockSkew = clockSkew
 	return a
 }
 
@@ -83,15 +105,23 @@ func (a *Authorizer) AuthorizeQuery(
 	ctx context.Context,
 	request application.QueryAuthorizationRequest,
 ) (application.QueryAuthorization, error) {
-	if request.Credential.Type != application.ActorProofOriginalJWT ||
-		len(request.Credential.SignedProof) == 0 || request.TenantID == "" ||
+	if len(request.Credential.SignedProof) == 0 || request.TenantID == "" ||
 		request.Policy.PolicyVersion == "" {
 		return application.QueryAuthorization{}, application.ErrQueryForbidden
 	}
 	now := a.now()
-	identity, err := a.verifier.Verify(
-		string(request.Credential.SignedProof), request.TenantID, now,
-	)
+	var identity jwtauth.Identity
+	var err error
+	switch request.Credential.Type {
+	case application.ActorProofOriginalJWT:
+		identity, err = a.verifier.Verify(
+			string(request.Credential.SignedProof), request.TenantID, now,
+		)
+	case application.ActorProofSignedInternalContext:
+		identity, err = a.verifyInternalContext(request.Credential.SignedProof, request.TenantID, now)
+	default:
+		return application.QueryAuthorization{}, application.ErrQueryForbidden
+	}
 	if err != nil || len(identity.Capabilities) > a.maxCapabilities {
 		return application.QueryAuthorization{}, application.ErrQueryForbidden
 	}
@@ -151,6 +181,51 @@ func (a *Authorizer) AuthorizeQuery(
 		},
 	}
 	return authorization, nil
+}
+
+func (a *Authorizer) verifyInternalContext(raw []byte, tenantID string, now time.Time) (jwtauth.Identity, error) {
+	if len(a.internalKeys) == 0 || a.workloadID == "" {
+		return jwtauth.Identity{}, errors.New("signed internal actor context is not enabled")
+	}
+	var proof authv1.SignedActorContext
+	if proto.Unmarshal(raw, &proof) != nil {
+		return jwtauth.Identity{}, errors.New("malformed signed actor context")
+	}
+	canonical, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&proof)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return jwtauth.Identity{}, errors.New("noncanonical signed actor context")
+	}
+	if proof.GetSchemaVersion() != 1 || proof.GetTenantId() != tenantID || proof.GetActorId() == "" ||
+		proof.GetAudienceWorkloadId() != a.workloadID || proof.GetSigningKeyId() == "" ||
+		!sort.StringsAreSorted(proof.GetRoles()) || !sort.StringsAreSorted(proof.GetCapabilities()) {
+		return jwtauth.Identity{}, errors.New("signed actor context scope is invalid")
+	}
+	nowMS := uint64(now.UnixMilli())
+	skewMS := uint64(a.clockSkew.Milliseconds())
+	if proof.GetIssuedAtEpochMs() > nowMS+skewMS || nowMS >= proof.GetExpiresAtEpochMs()+skewMS ||
+		proof.GetIssuedAtEpochMs() >= proof.GetExpiresAtEpochMs() {
+		return jwtauth.Identity{}, errors.New("signed actor context expired")
+	}
+	contentHash := append([]byte(nil), proof.GetContentHash()...)
+	signature := append([]byte(nil), proof.GetSignature()...)
+	proof.ContentHash, proof.Signature = nil, nil
+	unsigned, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&proof)
+	if err != nil {
+		return jwtauth.Identity{}, err
+	}
+	digest := sha256.Sum256(unsigned)
+	key := a.internalKeys[proof.GetSigningKeyId()]
+	if !bytes.Equal(contentHash, digest[:]) || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, digest[:], signature) {
+		return jwtauth.Identity{}, errors.New("signed actor context signature is invalid")
+	}
+	return jwtauth.Identity{
+		Subject:      proof.GetActorId(),
+		TenantID:     proof.GetTenantId(),
+		Roles:        append([]string(nil), proof.GetRoles()...),
+		Capabilities: append([]string(nil), proof.GetCapabilities()...),
+		RevokeEpoch:  proof.GetRevokeEpoch(),
+		IssuedAt:     time.UnixMilli(int64(proof.GetIssuedAtEpochMs())).UTC(),
+	}, nil
 }
 
 func validSet(values []string) bool {

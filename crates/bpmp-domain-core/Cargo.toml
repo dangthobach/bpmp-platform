@@ -9,7 +9,12 @@ rust-version.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "engine_hot_path"
+harness = false
 
 [lints]
 workspace = true

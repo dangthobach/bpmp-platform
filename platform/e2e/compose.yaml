@@ -436,7 +436,8 @@ services:
         --set ON_ERROR_STOP=1 --command "CREATE TABLE IF NOT EXISTS case_schema_migrations
         (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())";
         for migration in /migrations/001_case_foundation.sql /migrations/002_outbox_delivery.sql
-        /migrations/003_case_search.sql /migrations/004_engine_event_inbox.sql; do
+        /migrations/003_case_search.sql /migrations/004_engine_event_inbox.sql
+        /migrations/005_service_offerings.sql; do
         version=$${migration##*/};
         if ! PGPASSWORD=case-e2e psql -h case-postgres -U case_user -d case_db -Atc
         "SELECT 1 FROM case_schema_migrations WHERE version='$$version'" | grep -q 1; then
@@ -1010,7 +1011,7 @@ services:
       BPMP_COMPILER_TLS_CERT: "/runtime/secrets/tls.pem"
       BPMP_COMPILER_TLS_KEY: "/runtime/secrets/tls-key.pem"
       BPMP_COMPILER_CLIENT_CA: "/runtime/secrets/ca.pem"
-      BPMP_COMPILER_AUTHORIZED_CLIENT_CERTIFICATE_SHA256: "f7b3c46185caebfe3647ac348f59d04ab693b51c3ed45c241d2f651ac61bc117"
+      BPMP_COMPILER_AUTHORIZED_CLIENT_CERTIFICATE_SHA256: "39702df778f3dcf029d2d880bb525b49de3bf7ebdc36c00e152cb88bdf0509fe"
       BPMP_COMPILER_WIR_SIGNING_KEY: "/runtime/secrets/wir-private.key"
       BPMP_COMPILER_ARTIFACT_DIRECTORY: "/tmp/wir-artifacts"
     volumes:

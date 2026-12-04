@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -83,6 +84,9 @@ func (h *Handler) configuration(w http.ResponseWriter, r *http.Request) {
 				return configurationResponse{}, requestErr
 			}
 			copyConfigurationHeaders(upstreamRequest.Header, r.Header)
+			if len(scope.signedActorProof) > 0 && upstreamRequest.Header.Get("Authorization") == "" {
+				upstreamRequest.Header.Set("X-BPMP-Signed-Actor-Context", base64.StdEncoding.EncodeToString(scope.signedActorProof))
+			}
 			requestmeta.InjectHTTP(ctx, upstreamRequest.Header)
 			upstreamResponse, requestErr := h.configurationProxy.client.Do(upstreamRequest)
 			if requestErr != nil {

@@ -14,10 +14,6 @@ pub(crate) enum BpmnElementDisposition {
 pub(crate) const UNSUPPORTED_EXECUTABLE_ELEMENTS: &[&str] = &[
     "task",
     "complexGateway",
-    "transaction",
-    "adHocSubProcess",
-    "standardLoopCharacteristics",
-    "cancelEventDefinition",
     "choreographyTask",
     "callChoreography",
     "subChoreography",
@@ -51,8 +47,11 @@ pub(crate) const SUPPORTED_ELEMENTS: &[&str] = &[
     "intermediateThrowEvent",
     "boundaryEvent",
     "compensateEventDefinition",
+    "cancelEventDefinition",
     "association",
     "multiInstanceLoopCharacteristics",
+    "standardLoopCharacteristics",
+    "loopCondition",
     "loopCardinality",
     "completionCondition",
     "timerEventDefinition",
@@ -71,6 +70,8 @@ pub(crate) const SUPPORTED_ELEMENTS: &[&str] = &[
     "conditionExpression",
     "callActivity",
     "subProcess",
+    "transaction",
+    "adHocSubProcess",
 ];
 
 pub(crate) fn classify_element(local_name: &str) -> BpmnElementDisposition {

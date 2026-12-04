@@ -170,6 +170,9 @@ fn canonicalize(wir: &mut WorkflowIntermediateRepresentation) {
                 call.output_mappings
                     .sort_unstable_by(|left, right| left.target_variable.cmp(&right.target_variable));
             }
+            Some(crate::wir::v1::node::Kind::AdHocSubProcess(adhoc)) => {
+                adhoc.activity_node_ids.sort_unstable();
+            }
             _ => {}
         }
     }
@@ -256,6 +259,7 @@ mod tests {
                 boundary_events: Vec::new(),
                 owner_scope_id: String::new(),
                 listeners: Vec::new(),
+                standard_loop: None,
             }],
             content_hash: Vec::new(),
             signature: Vec::new(),

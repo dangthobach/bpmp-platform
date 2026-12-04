@@ -35,7 +35,7 @@ pub(crate) fn generate_rust(
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub enum GatewayKind { Exclusive, Inclusive, Parallel }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
-         pub enum NodeKind { Start, ServiceTask, UserTask, ScriptTask, DecisionTask, CallActivity, SubProcess, IntermediateCatch, IntermediateThrow, ReceiveTask, ManualTask, EventBasedGateway, Split(GatewayKind), Join(GatewayKind), End }\n\
+         pub enum NodeKind { Start, ServiceTask, UserTask, ScriptTask, DecisionTask, CallActivity, SubProcess, Transaction, AdHocSubProcess, IntermediateCatch, IntermediateThrow, ReceiveTask, ManualTask, EventBasedGateway, Split(GatewayKind), Join(GatewayKind), End }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub enum Operator { Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
@@ -53,7 +53,7 @@ pub(crate) fn generate_rust(
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub struct MultiInstance { pub mode: MultiMode, pub collection: &'static str, pub item_variable: &'static str, pub cardinality: &'static str, pub max_parallelism: Option<u32>, pub completion_condition: Option<BooleanExpr> }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
-         pub enum BoundaryTrigger { TimerDate(&'static str), TimerDuration(&'static str), TimerCycle(&'static str), Error(Option<&'static str>), Message(&'static str), Signal(&'static str), Escalation(Option<&'static str>), Conditional(&'static str), Compensation(Option<&'static str>) }\n\
+         pub enum BoundaryTrigger { TimerDate(&'static str), TimerDuration(&'static str), TimerCycle(&'static str), Error(Option<&'static str>), Message(&'static str), Signal(&'static str), Escalation(Option<&'static str>), Conditional(&'static str), Compensation(Option<&'static str>), Cancel }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
          pub struct BoundaryEvent { pub id: &'static str, pub cancel_activity: bool, pub target: &'static str, pub trigger: BoundaryTrigger }\n\
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n\
@@ -289,6 +289,7 @@ fn render_boundaries(node: &bpmp_contracts::wir::v1::Node) -> Result<String, Cod
                         format!("Some({:?})", comp.activity_ref)
                     }
                 ),
+                event_trigger::Trigger::Cancel(_) => "BoundaryTrigger::Cancel".into(),
             };
             Ok(format!(
                 "BoundaryEvent {{ id: {:?}, cancel_activity: {}, target: {:?}, trigger: {trigger} }}",
@@ -477,6 +478,7 @@ fn render_transitions(encoded: &bpmp_contracts::wir::v1::Node) -> Result<String,
         node::Kind::DecisionTask(node) => vec![unconditional(&node.next_node_id)],
         node::Kind::CallActivity(node) => vec![unconditional(&node.next_node_id)],
         node::Kind::SubProcess(node) => vec![unconditional(&node.start_node_id)],
+        node::Kind::AdHocSubProcess(node) => vec![unconditional(&node.next_node_id)],
         node::Kind::ExclusiveGateway(node) => node
             .transitions
             .iter()
@@ -646,9 +648,18 @@ fn render_node(
             "None".into(),
         ),
         node::Kind::SubProcess(scope) => (
-            "NodeKind::SubProcess".into(),
+            if scope.is_transaction {
+                "NodeKind::Transaction".into()
+            } else {
+                "NodeKind::SubProcess".into()
+            },
             format!("[{:?}]", scope.start_node_id),
             format!("Some({:?})", scope.end_node_id),
+        ),
+        node::Kind::AdHocSubProcess(ad_hoc) => (
+            "NodeKind::AdHocSubProcess".into(),
+            format!("[{:?}]", ad_hoc.next_node_id),
+            "None".into(),
         ),
         node::Kind::ExclusiveGateway(gateway) => {
             validate_guards(&encoded.id, &gateway.transitions)?;

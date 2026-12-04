@@ -312,7 +312,8 @@ func actorContextAudience(path, gatewayWorkloadID string) (string, bool) {
 	case strings.HasPrefix(path, "/v1/work-items"),
 		strings.HasPrefix(path, "/v1/cases/"),
 		path == "/v1/audit-records",
-		path == "/v1/assignment-policies":
+		path == "/v1/assignment-policies",
+		path == "/v1/access/queues":
 		return "human-runtime", true
 	case strings.HasPrefix(path, "/v1/authoring/"):
 		return "authoring-service", true

@@ -79,7 +79,9 @@ pub use local_task_runtime::{
     LocalTaskRunOutcome, LocalTaskRuntime, LocalTaskRuntimeError, LocalTaskRuntimeStorePort,
     RetryingLocalTaskExecutor,
 };
-pub use management_transport::{GrpcEngineManagementService, ManagementTransportError};
+pub use management_transport::{
+    EngineProcessMigrationService, GrpcEngineManagementService, ManagementTransportError,
+};
 pub use outbox::{
     IntegrationEventPublisherPort, OutboxError, OutboxPublisher, OutboxPublisherConfig,
     OutboxRecord, OutboxStorePort, PublishAcknowledgement, PublishBatchOutcome, RetryDelayPort,
@@ -88,8 +90,10 @@ pub use outbox::{
 pub use ports::{
     ActorProofKind, AuthorizationError, AuthorizationProviderPort, AuthorizationRequest,
     AuthorizedPrincipal, CommitOutcome, CommitRequest, ConfigurationLookup,
-    ConfigurationProviderPort, HistoryPage, HistoryReadPort, LoadedInstance,
-    ResourceAuthorizationContext, StoreError, WorkflowStorePort,
+    ConfigurationProviderPort, HistoryPage, HistoryReadPort, LifecycleMaintenancePolicy,
+    LifecycleMaintenancePort, LifecycleMaintenanceReport, LoadedInstance,
+    ProcessMigrationExecutionInput, ProcessMigrationExecutionOutcome, ProcessMigrationServicePort,
+    ProcessMigrationValidationInput, ResourceAuthorizationContext, StoreError, WorkflowStorePort,
 };
 pub use remote_task::{
     RemoteTask, RemoteTaskClaim, RemoteTaskClaimRequest, RemoteTaskCompletionPort,

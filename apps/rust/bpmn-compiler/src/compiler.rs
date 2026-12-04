@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bpmp_contracts::WIR_SCHEMA_VERSION;
 use bpmp_contracts::wir::v1::{
-    BooleanExpression, BooleanJunction, BoundaryEvent, CallActivityNode, CaseMilestone, CaseModel,
-    CaseSentry, CaseStage, CollectOperator, ComparisonOperator, CompensationTrigger,
+    AdHocOrdering, AdHocSubProcessNode, BooleanExpression, BooleanJunction, BoundaryEvent,
+    CallActivityNode, CancelTrigger, CaseMilestone, CaseModel, CaseSentry, CaseStage,
+    CollectOperator, ComparisonOperator, CompensationTrigger,
     CompilationProfile as WireCompilationProfile, ConditionalTransition, ConditionalTrigger,
     DataContract, DecisionInput, DecisionOutput, DecisionRule, DecisionTable, DecisionTaskNode,
     EndEventKind, EndNode, ErrorTrigger, EscalationTrigger, EventBasedGatewayBranch,
@@ -12,10 +13,10 @@ use bpmp_contracts::wir::v1::{
     IntegerInterval, IntermediateCatchEventNode, IntermediateThrowEventNode, LifecycleListener,
     ListenerEvent, ManualTaskNode, MessageTrigger, MultiInstanceMode, MultiInstanceSpec, Node,
     ParallelGatewayNode, PropertyValue, ReceiveTaskNode, ScriptTaskNode, ServiceTaskNode,
-    SignalTrigger, StartNode, SubProcessNode, TimerKind, TimerTrigger, UnaryTest, UserTaskNode,
-    ValueType, VariableAggregation, VariableMapping, WorkflowIntermediateRepresentation,
-    WorkflowLiteral, boolean_expression, event_trigger, guard_expression, node, property_value,
-    unary_test, workflow_literal,
+    SignalTrigger, StandardLoopSpec, StartNode, SubProcessNode, TimerKind, TimerTrigger,
+    UnaryTest, UserTaskNode, ValueType, VariableAggregation, VariableMapping,
+    WorkflowIntermediateRepresentation, WorkflowLiteral, boolean_expression, event_trigger,
+    guard_expression, node, property_value, unary_test, workflow_literal,
 };
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -404,6 +405,8 @@ enum RawNodeKind {
     CallActivity,
     SubProcess,
     EventSubProcess,
+    Transaction,
+    AdHocSubProcess,
     End,
 }
 
@@ -431,6 +434,13 @@ struct RawMultiInstance {
     max_parallelism: Option<u32>,
     completion_condition: Option<String>,
     aggregations: Vec<VariableAggregation>,
+}
+
+#[derive(Debug, Clone)]
+struct RawStandardLoop {
+    test_before: bool,
+    loop_maximum: Option<u32>,
+    loop_condition: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -467,6 +477,10 @@ struct RawNode {
     event_trigger_count: u8,
     scope_id: Option<String>,
     multi_instance: Option<RawMultiInstance>,
+    standard_loop: Option<RawStandardLoop>,
+    ad_hoc_ordering_sequential: bool,
+    ad_hoc_cancel_remaining: bool,
+    ad_hoc_completion_condition: Option<String>,
     input_mappings: Vec<VariableMapping>,
     output_mappings: Vec<VariableMapping>,
     properties: Vec<ExtensionProperty>,
@@ -508,6 +522,7 @@ enum RawBoundaryTrigger {
     Compensation { activity_ref: String },
     Link { name: String },
     Terminate { terminate_all: bool },
+    Cancel,
 }
 
 #[derive(Debug, Clone)]
@@ -519,6 +534,9 @@ enum EventDefOwner {
 #[derive(Debug, Clone)]
 enum TextCapture {
     LoopCardinality {
+        owner_id: String,
+    },
+    LoopCondition {
         owner_id: String,
     },
     CompletionCondition {
@@ -909,13 +927,59 @@ fn inspect_element(
                 parsed.scope_stack.push(id);
             }
         }
+        "transaction" => {
+            let id = optional_non_empty_attribute(element, decoder, b"id");
+            insert_node(
+                element,
+                decoder,
+                RawNodeKind::Transaction,
+                None,
+                offset,
+                parsed,
+                locations,
+            );
+            if !is_empty && let Some(id) = id {
+                parsed.scope_stack.push(id);
+            }
+        }
+        "adHocSubProcess" => {
+            let id = optional_non_empty_attribute(element, decoder, b"id");
+            let ordering_sequential = optional_attribute(element, decoder, b"ordering")
+                .is_some_and(|value| value.eq_ignore_ascii_case("sequential"));
+            let cancel_remaining =
+                optional_attribute(element, decoder, b"cancelRemainingInstances")
+                    .is_none_or(|value| value != "false" && value != "0");
+            insert_node(
+                element,
+                decoder,
+                RawNodeKind::AdHocSubProcess,
+                None,
+                offset,
+                parsed,
+                locations,
+            );
+            if let Some(id) = id {
+                if let Some(node) = parsed.nodes.get_mut(&id) {
+                    node.ad_hoc_ordering_sequential = ordering_sequential;
+                    node.ad_hoc_cancel_remaining = cancel_remaining;
+                }
+                if !is_empty {
+                    parsed.scope_stack.push(id);
+                }
+            }
+        }
         "multiInstanceLoopCharacteristics" => {
             insert_multi_instance(element, decoder, offset, parsed, locations);
         }
+        "standardLoopCharacteristics" => {
+            insert_standard_loop(element, decoder, offset, parsed, locations);
+        }
         "loopCardinality" => start_loop_cardinality_capture(parsed),
+        "loopCondition" => start_loop_condition_capture(parsed),
         "completionCondition" => start_completion_condition_capture(parsed),
         "boundaryEvent" => insert_boundary_event(element, decoder, offset, parsed, locations),
         "compensateEventDefinition" => mark_compensation_event(element, decoder, parsed),
+        "cancelEventDefinition" => set_event_trigger(parsed, RawBoundaryTrigger::Cancel),
         "timerEventDefinition" => mark_timer_event(parsed),
         "timeDate" => start_timer_capture(parsed, TimerKind::Date),
         "timeDuration" => start_timer_capture(parsed, TimerKind::Duration),
@@ -983,6 +1047,8 @@ fn track_open_node(
             | "intermediateThrowEvent"
             | "callActivity"
             | "subProcess"
+            | "transaction"
+            | "adHocSubProcess"
             | "endEvent"
     ) && let Some(id) = optional_non_empty_attribute(element, decoder, b"id")
     {
@@ -995,6 +1061,7 @@ fn close_element(local_name: &[u8], parsed: &mut ParsedProcess) {
         b"boundaryEvent" => parsed.open_boundary_event = None,
         b"extensionElements" => parsed.extension_owner = None,
         b"loopCardinality"
+        | b"loopCondition"
         | b"completionCondition"
         | b"timeDate"
         | b"timeDuration"
@@ -1004,7 +1071,7 @@ fn close_element(local_name: &[u8], parsed: &mut ParsedProcess) {
         }
         b"conditionExpression" => parsed.text_capture = None,
         b"sequenceFlow" => parsed.open_sequence_flow = None,
-        b"subProcess" => {
+        b"subProcess" | b"transaction" | b"adHocSubProcess" => {
             parsed.scope_stack.pop();
         }
         _ => {}
@@ -1038,15 +1105,28 @@ fn capture_bpmn_text(text: &quick_xml::events::BytesText<'_>, parsed: &mut Parse
                     .push_str(&value);
             }
         }
-        TextCapture::CompletionCondition { owner_id } => {
+        TextCapture::LoopCondition { owner_id } => {
             if let Some(spec) = parsed
                 .nodes
                 .get_mut(&owner_id)
-                .and_then(|node| node.multi_instance.as_mut())
+                .and_then(|node| node.standard_loop.as_mut())
             {
-                spec.completion_condition
+                spec.loop_condition
                     .get_or_insert_with(String::new)
                     .push_str(&value);
+            }
+        }
+        TextCapture::CompletionCondition { owner_id } => {
+            if let Some(node) = parsed.nodes.get_mut(&owner_id) {
+                if let Some(spec) = node.multi_instance.as_mut() {
+                    spec.completion_condition
+                        .get_or_insert_with(String::new)
+                        .push_str(&value);
+                } else if node.kind == RawNodeKind::AdHocSubProcess {
+                    node.ad_hoc_completion_condition
+                        .get_or_insert_with(String::new)
+                        .push_str(&value);
+                }
             }
         }
         TextCapture::TimerExpression { owner, kind } => {
@@ -1108,15 +1188,28 @@ fn capture_bpmn_reference(reference: &[u8], parsed: &mut ParsedProcess) {
                     .push_str(&value);
             }
         }
-        Some(TextCapture::CompletionCondition { owner_id }) => {
+        Some(TextCapture::LoopCondition { owner_id }) => {
             if let Some(spec) = parsed
                 .nodes
                 .get_mut(&owner_id)
-                .and_then(|node| node.multi_instance.as_mut())
+                .and_then(|node| node.standard_loop.as_mut())
             {
-                spec.completion_condition
+                spec.loop_condition
                     .get_or_insert_with(String::new)
                     .push_str(&value);
+            }
+        }
+        Some(TextCapture::CompletionCondition { owner_id }) => {
+            if let Some(node) = parsed.nodes.get_mut(&owner_id) {
+                if let Some(spec) = node.multi_instance.as_mut() {
+                    spec.completion_condition
+                        .get_or_insert_with(String::new)
+                        .push_str(&value);
+                } else if node.kind == RawNodeKind::AdHocSubProcess {
+                    node.ad_hoc_completion_condition
+                        .get_or_insert_with(String::new)
+                        .push_str(&value);
+                }
             }
         }
         Some(TextCapture::TimerExpression { owner, kind }) => {
@@ -1350,6 +1443,8 @@ fn insert_node(
         RawNodeKind::IntermediateThrowEvent => "intermediateThrowEvent",
         RawNodeKind::CallActivity => "callActivity",
         RawNodeKind::SubProcess | RawNodeKind::EventSubProcess => "subProcess",
+        RawNodeKind::Transaction => "transaction",
+        RawNodeKind::AdHocSubProcess => "adHocSubProcess",
         RawNodeKind::End => "endEvent",
     };
     let Some(id) = required_attribute(
@@ -1433,6 +1528,10 @@ fn insert_node(
                 event_trigger_count: 0,
                 scope_id: parsed.scope_stack.last().cloned(),
                 multi_instance: None,
+                standard_loop: None,
+                ad_hoc_ordering_sequential: false,
+                ad_hoc_cancel_remaining: true,
+                ad_hoc_completion_condition: None,
                 input_mappings: Vec::new(),
                 output_mappings: Vec::new(),
                 properties: Vec::new(),
@@ -1558,9 +1657,66 @@ fn insert_multi_instance(
     });
 }
 
+fn insert_standard_loop(
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    offset: usize,
+    parsed: &mut ParsedProcess,
+    locations: &SourceLocations,
+) {
+    let Some(owner_id) = parsed.open_nodes.last().map(|(_, id)| id.clone()) else {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidMultiInstance {
+                activity_id: "<unknown>".into(),
+                detail: "standardLoopCharacteristics must be nested in an activity".into(),
+            },
+        ));
+        return;
+    };
+    let loop_maximum = optional_non_empty_attribute(element, decoder, b"loopMaximum")
+        .map(|value| value.parse::<u32>())
+        .transpose();
+    let Ok(loop_maximum) = loop_maximum else {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidMultiInstance {
+                activity_id: owner_id,
+                detail: "loopMaximum must be an unsigned integer".into(),
+            },
+        ));
+        return;
+    };
+    let Some(node) = parsed.nodes.get_mut(&owner_id) else {
+        return;
+    };
+    if node.standard_loop.is_some() || node.multi_instance.is_some() {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidMultiInstance {
+                activity_id: owner_id,
+                detail: "activity cannot combine standardLoopCharacteristics with another loop characteristic".into(),
+            },
+        ));
+        return;
+    }
+    node.standard_loop = Some(RawStandardLoop {
+        test_before: optional_attribute(element, decoder, b"testBefore")
+            .is_some_and(|value| value == "true" || value == "1"),
+        loop_maximum,
+        loop_condition: optional_non_empty_attribute(element, decoder, b"loopCondition"),
+    });
+}
+
 fn start_loop_cardinality_capture(parsed: &mut ParsedProcess) {
     if let Some(owner_id) = parsed.open_nodes.last().map(|(_, id)| id.clone()) {
         parsed.text_capture = Some(TextCapture::LoopCardinality { owner_id });
+    }
+}
+
+fn start_loop_condition_capture(parsed: &mut ParsedProcess) {
+    if let Some(owner_id) = parsed.open_nodes.last().map(|(_, id)| id.clone()) {
+        parsed.text_capture = Some(TextCapture::LoopCondition { owner_id });
     }
 }
 
@@ -2042,40 +2198,52 @@ fn validate_graph(
             }
             continue;
         }
-        let invalid_outgoing = match node.kind {
-            RawNodeKind::ExclusiveGateway => {
-                if profile == CompilationProfile::Standard {
-                    outgoing_count == 0
-                } else {
-                    outgoing_count < 2
+        let inside_ad_hoc = node.scope_id.as_ref().is_some_and(|scope_id| {
+            parsed
+                .nodes
+                .get(scope_id)
+                .is_some_and(|parent| parent.kind == RawNodeKind::AdHocSubProcess)
+        });
+        let invalid_outgoing = if inside_ad_hoc && outgoing_count == 0 {
+            false
+        } else {
+            match node.kind {
+                RawNodeKind::ExclusiveGateway => {
+                    if profile == CompilationProfile::Standard {
+                        outgoing_count == 0
+                    } else {
+                        outgoing_count < 2
+                    }
                 }
-            }
-            RawNodeKind::InclusiveGateway => {
-                if profile == CompilationProfile::Standard {
-                    !((incoming_count >= 1 && outgoing_count >= 2)
-                        || (incoming_count >= 2 && outgoing_count == 1))
-                } else {
+                RawNodeKind::InclusiveGateway => {
+                    if profile == CompilationProfile::Standard {
+                        !((incoming_count >= 1 && outgoing_count >= 2)
+                            || (incoming_count >= 2 && outgoing_count == 1))
+                    } else {
+                        !((incoming_count == 1 && outgoing_count >= 2)
+                            || (incoming_count >= 2 && outgoing_count == 1))
+                    }
+                }
+                RawNodeKind::ParallelGateway => {
                     !((incoming_count == 1 && outgoing_count >= 2)
                         || (incoming_count >= 2 && outgoing_count == 1))
                 }
+                RawNodeKind::EventBasedGateway => outgoing_count < 2,
+                RawNodeKind::EventSubProcess | RawNodeKind::End => outgoing_count != 0,
+                RawNodeKind::Start
+                | RawNodeKind::ServiceTask
+                | RawNodeKind::UserTask
+                | RawNodeKind::ScriptTask
+                | RawNodeKind::DecisionTask
+                | RawNodeKind::ReceiveTask
+                | RawNodeKind::ManualTask
+                | RawNodeKind::IntermediateCatchEvent
+                | RawNodeKind::IntermediateThrowEvent
+                | RawNodeKind::CallActivity
+                | RawNodeKind::SubProcess
+                | RawNodeKind::Transaction
+                | RawNodeKind::AdHocSubProcess => outgoing_count != 1,
             }
-            RawNodeKind::ParallelGateway => {
-                !((incoming_count == 1 && outgoing_count >= 2)
-                    || (incoming_count >= 2 && outgoing_count == 1))
-            }
-            RawNodeKind::EventBasedGateway => outgoing_count < 2,
-            RawNodeKind::EventSubProcess | RawNodeKind::End => outgoing_count != 0,
-            RawNodeKind::Start
-            | RawNodeKind::ServiceTask
-            | RawNodeKind::UserTask
-            | RawNodeKind::ScriptTask
-            | RawNodeKind::DecisionTask
-            | RawNodeKind::ReceiveTask
-            | RawNodeKind::ManualTask
-            | RawNodeKind::IntermediateCatchEvent
-            | RawNodeKind::IntermediateThrowEvent
-            | RawNodeKind::CallActivity
-            | RawNodeKind::SubProcess => outgoing_count != 1,
         };
         if invalid_outgoing {
             parsed.diagnostics.push(locations.diagnostic(
@@ -2086,21 +2254,25 @@ fn validate_graph(
                 },
             ));
         }
-        let valid_incoming = match node.kind {
-            RawNodeKind::Start | RawNodeKind::EventSubProcess => incoming_count == 0,
-            RawNodeKind::ExclusiveGateway if profile == CompilationProfile::Standard => {
-                incoming_count >= 1
+        let valid_incoming = if inside_ad_hoc && incoming_count == 0 {
+            true
+        } else {
+            match node.kind {
+                RawNodeKind::Start | RawNodeKind::EventSubProcess => incoming_count == 0,
+                RawNodeKind::ExclusiveGateway if profile == CompilationProfile::Standard => {
+                    incoming_count >= 1
+                }
+                RawNodeKind::End if profile == CompilationProfile::Standard => incoming_count >= 1,
+                RawNodeKind::InclusiveGateway if profile == CompilationProfile::Standard => {
+                    (incoming_count >= 1 && outgoing_count >= 2)
+                        || (incoming_count >= 2 && outgoing_count == 1)
+                }
+                RawNodeKind::InclusiveGateway | RawNodeKind::ParallelGateway => {
+                    (incoming_count == 1 && outgoing_count >= 2)
+                        || (incoming_count >= 2 && outgoing_count == 1)
+                }
+                _ => incoming_count == 1,
             }
-            RawNodeKind::End if profile == CompilationProfile::Standard => incoming_count >= 1,
-            RawNodeKind::InclusiveGateway if profile == CompilationProfile::Standard => {
-                (incoming_count >= 1 && outgoing_count >= 2)
-                    || (incoming_count >= 2 && outgoing_count == 1)
-            }
-            RawNodeKind::InclusiveGateway | RawNodeKind::ParallelGateway => {
-                (incoming_count == 1 && outgoing_count >= 2)
-                    || (incoming_count >= 2 && outgoing_count == 1)
-            }
-            _ => incoming_count == 1,
         };
         if !valid_incoming {
             parsed.diagnostics.push(locations.diagnostic(
@@ -2188,6 +2360,33 @@ fn validate_graph(
             ));
         }
         validate_multi_instance(id, node, locations, &mut parsed.diagnostics);
+        validate_standard_loop(id, node, locations, &mut parsed.diagnostics);
+        if node.kind == RawNodeKind::End
+            && matches!(node.event_trigger, Some(RawBoundaryTrigger::Cancel))
+        {
+            let mut cursor = node.scope_id.as_deref();
+            let mut inside_transaction = false;
+            while let Some(scope_id) = cursor {
+                if let Some(scope_node) = parsed.nodes.get(scope_id) {
+                    if scope_node.kind == RawNodeKind::Transaction {
+                        inside_transaction = true;
+                        break;
+                    }
+                    cursor = scope_node.scope_id.as_deref();
+                } else {
+                    break;
+                }
+            }
+            if !inside_transaction {
+                parsed.diagnostics.push(locations.diagnostic(
+                    node.offset,
+                    DiagnosticKind::InvalidBoundaryEvent {
+                        boundary_id: id.clone(),
+                        detail: "cancel endEvent may only appear inside a transaction".into(),
+                    },
+                ));
+            }
+        }
 
         let is_xor_merge = profile == CompilationProfile::Standard
             && node.kind == RawNodeKind::ExclusiveGateway
@@ -2313,22 +2512,54 @@ fn validate_graph(
         for (scope_id, scope) in parsed.nodes.iter().filter(|(_, node)| {
             matches!(
                 node.kind,
-                RawNodeKind::SubProcess | RawNodeKind::EventSubProcess
+                RawNodeKind::SubProcess
+                    | RawNodeKind::EventSubProcess
+                    | RawNodeKind::Transaction
+                    | RawNodeKind::AdHocSubProcess
             )
         }) {
-            let child_start = parsed.nodes.iter().find_map(|(id, node)| {
-                (node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::Start)
-                    .then_some(id.as_str())
-            });
-            let child_end = parsed.nodes.iter().find_map(|(id, node)| {
-                (node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::End)
-                    .then_some(id.as_str())
-            });
             let outer_next = parsed
                 .flows
                 .iter()
                 .find(|flow| flow.source == *scope_id)
                 .map(|flow| flow.target.as_str());
+            if scope.kind == RawNodeKind::AdHocSubProcess {
+                for (child_id, child_node) in &parsed.nodes {
+                    if child_node.scope_id.as_ref() == Some(scope_id) {
+                        reachability_outgoing
+                            .entry(scope_id.as_str())
+                            .or_default()
+                            .push(child_id.as_str());
+                        reachability_incoming
+                            .entry(child_id.as_str())
+                            .or_default()
+                            .push(scope_id.as_str());
+                        if let Some(outer_next) = outer_next {
+                            reachability_outgoing
+                                .entry(child_id.as_str())
+                                .or_default()
+                                .push(outer_next);
+                            reachability_incoming
+                                .entry(outer_next)
+                                .or_default()
+                                .push(child_id.as_str());
+                        }
+                    }
+                }
+                continue;
+            }
+            let child_start = parsed.nodes.iter().find_map(|(id, node)| {
+                (node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::Start)
+                    .then_some(id.as_str())
+            });
+            let child_ends: Vec<&str> = parsed
+                .nodes
+                .iter()
+                .filter_map(|(id, node)| {
+                    (node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::End)
+                        .then_some(id.as_str())
+                })
+                .collect();
             if scope.kind == RawNodeKind::EventSubProcess {
                 let owner = scope.scope_id.as_deref().unwrap_or(start.as_str());
                 reachability_outgoing
@@ -2346,15 +2577,17 @@ fn validate_graph(
                     .or_default()
                     .push(scope_id.as_str());
             }
-            if let (Some(child_end), Some(outer_next)) = (child_end, outer_next) {
-                reachability_outgoing
-                    .entry(child_end)
-                    .or_default()
-                    .push(outer_next);
-                reachability_incoming
-                    .entry(outer_next)
-                    .or_default()
-                    .push(child_end);
+            if let Some(outer_next) = outer_next {
+                for child_end in child_ends {
+                    reachability_outgoing
+                        .entry(child_end)
+                        .or_default()
+                        .push(outer_next);
+                    reachability_incoming
+                        .entry(outer_next)
+                        .or_default()
+                        .push(child_end);
+                }
             }
         }
         for boundary in parsed
@@ -2415,6 +2648,48 @@ fn validate_graph(
     validate_sla_paths(parsed, locations);
 }
 
+fn validate_standard_loop(
+    node_id: &str,
+    node: &RawNode,
+    locations: &SourceLocations,
+    diagnostics: &mut Vec<CompileDiagnostic>,
+) {
+    let Some(spec) = &node.standard_loop else {
+        return;
+    };
+    if !matches!(
+        node.kind,
+        RawNodeKind::ServiceTask
+            | RawNodeKind::UserTask
+            | RawNodeKind::ScriptTask
+            | RawNodeKind::DecisionTask
+            | RawNodeKind::CallActivity
+            | RawNodeKind::ReceiveTask
+            | RawNodeKind::ManualTask
+            | RawNodeKind::SubProcess
+            | RawNodeKind::Transaction
+    ) {
+        diagnostics.push(locations.diagnostic(
+            node.offset,
+            DiagnosticKind::InvalidMultiInstance {
+                activity_id: node_id.to_owned(),
+                detail: "standardLoopCharacteristics is only valid on executable activities".into(),
+            },
+        ));
+    }
+    if let Some(cond) = spec.loop_condition.as_deref()
+        && let Err(detail) = parse_feel_expression(cond)
+    {
+        diagnostics.push(locations.diagnostic(
+            node.offset,
+            DiagnosticKind::InvalidMultiInstance {
+                activity_id: node_id.to_owned(),
+                detail: format!("invalid standardLoopCharacteristics loopCondition: {detail}"),
+            },
+        ));
+    }
+}
+
 fn validate_multi_instance(
     node_id: &str,
     node: &RawNode,
@@ -2430,6 +2705,8 @@ fn validate_multi_instance(
             | RawNodeKind::UserTask
             | RawNodeKind::ScriptTask
             | RawNodeKind::CallActivity
+            | RawNodeKind::SubProcess
+            | RawNodeKind::Transaction
     ) {
         diagnostics.push(locations.diagnostic(
             node.offset,
@@ -3460,30 +3737,64 @@ fn lower(
     profile: CompilationProfile,
 ) -> Result<WorkflowIntermediateRepresentation, LoweringError> {
     let mut scope_shapes = BTreeMap::new();
+    let mut ad_hoc_children: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (scope_id, scope) in parsed.nodes.iter().filter(|(_, node)| {
         matches!(
             node.kind,
-            RawNodeKind::SubProcess | RawNodeKind::EventSubProcess
+            RawNodeKind::SubProcess
+                | RawNodeKind::EventSubProcess
+                | RawNodeKind::Transaction
+                | RawNodeKind::AdHocSubProcess
         )
     }) {
-        let child = |kind| {
-            parsed
+        if scope.kind == RawNodeKind::AdHocSubProcess {
+            let mut members: Vec<String> = parsed
                 .nodes
                 .iter()
-                .find(|(_, node)| node.scope_id.as_ref() == Some(scope_id) && node.kind == kind)
-                .map(|(id, _)| id.clone())
-                .ok_or_else(|| {
-                    LoweringError::new(
-                        scope.offset,
-                        format!("retained sub-process {scope_id} has no {kind:?} child"),
-                    )
+                .filter(|(_, node)| {
+                    node.scope_id.as_ref() == Some(scope_id) && !node.is_compensation_handler
                 })
-        };
-        scope_shapes.insert(
-            scope_id.clone(),
-            (child(RawNodeKind::Start)?, child(RawNodeKind::End)?),
-        );
+                .map(|(id, _)| id.clone())
+                .collect();
+            members.sort_unstable();
+            ad_hoc_children.insert(scope_id.clone(), members);
+            continue;
+        }
+        let start_child = parsed
+            .nodes
+            .iter()
+            .find(|(_, node)| node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::Start)
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| {
+                LoweringError::new(
+                    scope.offset,
+                    format!("retained sub-process {scope_id} has no Start child"),
+                )
+            })?;
+        // Prefer a normal (non-cancel) EndEvent as the scope's primary completion end.
+        let end_child = parsed
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.scope_id.as_ref() == Some(scope_id)
+                    && node.kind == RawNodeKind::End
+                    && !matches!(node.event_trigger, Some(RawBoundaryTrigger::Cancel))
+            })
+            .or_else(|| {
+                parsed.nodes.iter().find(|(_, node)| {
+                    node.scope_id.as_ref() == Some(scope_id) && node.kind == RawNodeKind::End
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| {
+                LoweringError::new(
+                    scope.offset,
+                    format!("retained sub-process {scope_id} has no End child"),
+                )
+            })?;
+        scope_shapes.insert(scope_id.clone(), (start_child, end_child));
     }
+    let ad_hoc_scope_ids: BTreeSet<String> = ad_hoc_children.keys().cloned().collect();
     let next_by_source: BTreeMap<_, _> = parsed
         .flows
         .iter()
@@ -3499,10 +3810,16 @@ fn lower(
         .into_iter()
         .filter(|(_, node)| !node.is_compensation_handler)
         .map(|(id, raw)| {
+            let ad_hoc_fallback_next = raw
+                .scope_id
+                .as_ref()
+                .filter(|scope_id| ad_hoc_scope_ids.contains(*scope_id))
+                .cloned();
             let next = || {
                 next_by_source
                     .get(id.as_str())
                     .map(|value| (*value).to_owned())
+                    .or_else(|| ad_hoc_fallback_next.clone())
                     .ok_or_else(|| {
                         LoweringError::new(
                             raw.offset,
@@ -3776,6 +4093,9 @@ fn lower(
                         Some(RawBoundaryTrigger::Compensation { activity_ref }) => {
                             (EndEventKind::Compensation, activity_ref.clone(), false)
                         }
+                        Some(RawBoundaryTrigger::Cancel) => {
+                            (EndEventKind::Cancel, String::new(), false)
+                        }
                         _ => (EndEventKind::Unspecified, String::new(), false),
                     };
                     node::Kind::End(EndNode {
@@ -3784,7 +4104,7 @@ fn lower(
                         terminate_all,
                     })
                 }
-                RawNodeKind::SubProcess => {
+                RawNodeKind::SubProcess | RawNodeKind::Transaction => {
                     let (start_node_id, end_node_id) = scope_shapes.get(&id).ok_or_else(|| {
                         LoweringError::new(
                             raw.offset,
@@ -3798,6 +4118,38 @@ fn lower(
                         triggered_by_event: false,
                         interrupt_parent_scope: false,
                         start_trigger: None,
+                        is_transaction: raw.kind == RawNodeKind::Transaction,
+                    })
+                }
+                RawNodeKind::AdHocSubProcess => {
+                    let activity_node_ids = ad_hoc_children.get(&id).cloned().unwrap_or_default();
+                    let completion_condition_text =
+                        raw.ad_hoc_completion_condition.clone().unwrap_or_default();
+                    let completion_condition = if completion_condition_text.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            parse_feel_expression(&completion_condition_text).map_err(
+                                |detail| {
+                                    LoweringError::new(
+                                        raw.offset,
+                                        format!("invalid adHocSubProcess completionCondition: {detail}"),
+                                    )
+                                },
+                            )?,
+                        )
+                    };
+                    node::Kind::AdHocSubProcess(AdHocSubProcessNode {
+                        activity_node_ids,
+                        next_node_id: next()?,
+                        ordering: if raw.ad_hoc_ordering_sequential {
+                            AdHocOrdering::Sequential.into()
+                        } else {
+                            AdHocOrdering::Parallel.into()
+                        },
+                        cancel_remaining_instances: raw.ad_hoc_cancel_remaining,
+                        completion_condition,
+                        completion_condition_text,
                     })
                 }
                 RawNodeKind::EventSubProcess => {
@@ -3820,6 +4172,7 @@ fn lower(
                         triggered_by_event: true,
                         interrupt_parent_scope: raw.is_interrupting,
                         start_trigger: Some(raw_trigger_to_wire(trigger, raw.offset)?),
+                        is_transaction: false,
                     })
                 }
                 RawNodeKind::IntermediateCatchEvent => {
@@ -3878,6 +4231,28 @@ fn lower(
                 })
                 .map(boundary_to_wire)
                 .collect::<Result<Vec<_>, _>>()?;
+            let standard_loop = raw
+                .standard_loop
+                .map(|spec| -> Result<StandardLoopSpec, LoweringError> {
+                    let cond_text = spec.loop_condition.unwrap_or_default();
+                    let loop_condition = if cond_text.is_empty() {
+                        None
+                    } else {
+                        Some(parse_feel_expression(&cond_text).map_err(|detail| {
+                            LoweringError::new(
+                                raw.offset,
+                                format!("invalid standardLoopCharacteristics loopCondition: {detail}"),
+                            )
+                        })?)
+                    };
+                    Ok(StandardLoopSpec {
+                        loop_condition,
+                        loop_condition_text: cond_text,
+                        test_before: spec.test_before,
+                        loop_maximum: spec.loop_maximum.unwrap_or_default(),
+                    })
+                })
+                .transpose()?;
             Ok(Node {
                 id,
                 kind: Some(kind),
@@ -3894,6 +4269,7 @@ fn lower(
                 boundary_events,
                 owner_scope_id: raw.scope_id.unwrap_or_default(),
                 listeners: raw.listeners,
+                standard_loop,
             })
         })
         .collect::<Result<Vec<_>, LoweringError>>()?;
@@ -4054,6 +4430,7 @@ fn raw_trigger_to_wire(
                 activity_ref: activity_ref.clone(),
             })
         }
+        RawBoundaryTrigger::Cancel => event_trigger::Trigger::Cancel(CancelTrigger {}),
         RawBoundaryTrigger::Link { name } => {
             return Err(LoweringError::new(
                 offset,

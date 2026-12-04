@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use bpmp_contracts::engine::v1 as wire;
 use bpmp_domain_core::{
-    ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow, ActiveExecutionScope,
-    ActiveMultiInstance, BoundaryTimerKind, BoundaryTrigger, CaseId, CaseLifecycle, CaseModelId,
-    CasePlanItemKind, CasePlanItemState, CasePlanItemStatus, ConfigVersion, IdentifierError,
-    InstanceId, InstanceState, KeyScope, Lifecycle, MultiInstanceMode, NodeId, PendingGatewayJoin,
-    PlanItemId, PolicyVersion, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType,
-    WorkflowValue, WorkflowVersion,
+    ActiveAdHocSubProcess, ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow,
+    ActiveExecutionScope, ActiveMultiInstance, BoundaryTimerKind, BoundaryTrigger, CaseId,
+    CaseLifecycle, CaseModelId, CasePlanItemKind, CasePlanItemState, CasePlanItemStatus,
+    ConfigVersion, IdentifierError, InstanceId, InstanceState, KeyScope, Lifecycle,
+    MultiInstanceMode, NodeId, PendingGatewayJoin, PlanItemId, PolicyVersion, ScopeInstanceId,
+    SentryId, TaskType, TenantId, WorkflowType, WorkflowValue, WorkflowVersion,
 };
 use prost::Message;
 use thiserror::Error;
@@ -155,6 +155,14 @@ fn to_wire(snapshot: &SnapshotEnvelope) -> wire::WorkflowSnapshot {
                         outputs: workflow_variables_to_wire(outputs),
                     })
                     .collect(),
+                iteration_scopes: active
+                    .iteration_scopes
+                    .iter()
+                    .map(|(iteration, scope_id)| wire::MultiInstanceIterationScope {
+                        iteration: *iteration,
+                        scope_instance_id: scope_id.to_string(),
+                    })
+                    .collect(),
             })
             .collect(),
         active_boundary_subscriptions: snapshot
@@ -236,6 +244,25 @@ fn to_wire(snapshot: &SnapshotEnvelope) -> wire::WorkflowSnapshot {
                 iterations: *iterations,
             })
             .collect(),
+        active_ad_hoc_sub_processes: snapshot
+            .state
+            .active_ad_hoc_subprocesses
+            .iter()
+            .map(|(node_id, ad_hoc)| wire::ActiveAdHocSubProcess {
+                node_id: node_id.to_string(),
+                scope_instance_id: ad_hoc.scope_instance_id.to_string(),
+                active_activity_ids: ad_hoc
+                    .active_activities
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                completed_activity_ids: ad_hoc
+                    .completed_activities
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -274,6 +301,13 @@ fn active_execution_scope_to_wire(
             .map(ToString::to_string),
         invocation: scope.invocation,
         local_variables: workflow_variables_to_wire(&scope.local_variables),
+        iteration: scope.iteration,
+        retained_for_compensation: scope.retained_for_compensation,
+        completed_activities: scope
+            .completed_activities
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     }
 }
 
@@ -408,18 +442,46 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
             ))
         })
         .collect::<Result<_, _>>()?;
+    let active_ad_hoc_subprocesses = snapshot
+        .active_ad_hoc_sub_processes
+        .into_iter()
+        .map(|ad_hoc| {
+            Ok((
+                identifier(NodeId::new, ad_hoc.node_id, "ad_hoc.node_id")?,
+                ActiveAdHocSubProcess {
+                    scope_instance_id: identifier(
+                        ScopeInstanceId::new,
+                        ad_hoc.scope_instance_id,
+                        "ad_hoc.scope_instance_id",
+                    )?,
+                    active_activities: ad_hoc
+                        .active_activity_ids
+                        .into_iter()
+                        .map(|id| identifier(NodeId::new, id, "ad_hoc.active_activity_id"))
+                        .collect::<Result<_, _>>()?,
+                    completed_activities: ad_hoc
+                        .completed_activity_ids
+                        .into_iter()
+                        .map(|id| identifier(NodeId::new, id, "ad_hoc.completed_activity_id"))
+                        .collect::<Result<_, _>>()?,
+                },
+            ))
+        })
+        .collect::<Result<_, SnapshotCodecError>>()?;
+    let workflow_version = identifier(
+        WorkflowVersion::new,
+        snapshot.workflow_version,
+        "workflow_version",
+    )?;
     Ok(SnapshotEnvelope {
         tenant_id: identifier(TenantId::new, snapshot.tenant_id, "tenant_id")?,
         instance_id: identifier(InstanceId::new, snapshot.instance_id, "instance_id")?,
         workflow_type: identifier(WorkflowType::new, snapshot.workflow_type, "workflow_type")?,
-        workflow_version: identifier(
-            WorkflowVersion::new,
-            snapshot.workflow_version,
-            "workflow_version",
-        )?,
+        workflow_version: workflow_version.clone(),
         state: InstanceState {
             lifecycle,
             sequence: snapshot.sequence,
+            current_workflow_version: Some(workflow_version),
             resource_branch_id,
             resource_branch_ancestry: snapshot.resource_branch_ancestry,
             organization_version: snapshot.organization_version,
@@ -446,6 +508,7 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
             active_child_workflows,
             node_loop_counts,
             active_cases,
+            active_ad_hoc_subprocesses,
         },
         config_version: identifier(
             ConfigVersion::new,
@@ -588,6 +651,13 @@ fn active_execution_scope_from_wire(
                 .local_variables
                 .into_iter()
                 .map(workflow_variable_from_wire)
+                .collect::<Result<_, _>>()?,
+            iteration: scope.iteration,
+            retained_for_compensation: scope.retained_for_compensation,
+            completed_activities: scope
+                .completed_activities
+                .into_iter()
+                .map(|id| identifier(NodeId::new, id, "active_scope.completed_activity"))
                 .collect::<Result<_, _>>()?,
         },
     ))
@@ -761,6 +831,20 @@ fn active_multi_instance_from_wire(
                 ))
             })
             .collect::<Result<BTreeMap<_, _>, SnapshotCodecError>>()?,
+        iteration_scopes: active
+            .iteration_scopes
+            .into_iter()
+            .map(|entry| {
+                Ok((
+                    entry.iteration,
+                    identifier(
+                        ScopeInstanceId::new,
+                        entry.scope_instance_id,
+                        "multi_instance.iteration_scope_id",
+                    )?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, SnapshotCodecError>>()?,
     };
     validate_active_multi_instance(&decoded)?;
     Ok((
@@ -921,6 +1005,7 @@ fn boundary_trigger_to_wire(trigger: &BoundaryTrigger) -> (wire::BoundaryTrigger
         BoundaryTrigger::Conditional { expression } => {
             (wire::BoundaryTriggerKind::Conditional, expression.clone())
         }
+        BoundaryTrigger::Cancel => (wire::BoundaryTriggerKind::Cancel, String::new()),
     }
 }
 
@@ -956,6 +1041,7 @@ fn boundary_trigger_from_wire(
         Ok(wire::BoundaryTriggerKind::Conditional) => Ok(BoundaryTrigger::Conditional {
             expression: non_empty(reference, "boundary_subscription.trigger_reference")?,
         }),
+        Ok(wire::BoundaryTriggerKind::Cancel) => Ok(BoundaryTrigger::Cancel),
         _ => Err(SnapshotCodecError::InvalidBoundaryTriggerKind(kind)),
     }
 }
@@ -1031,6 +1117,7 @@ mod tests {
                     active_node: NodeId::new("charge").unwrap(),
                 },
                 sequence: 100,
+                current_workflow_version: Some(WorkflowVersion::new("1").unwrap()),
                 resource_branch_id: Some("branch-17".into()),
                 resource_branch_ancestry: Vec::new(),
                 organization_version: 0,
@@ -1058,6 +1145,7 @@ mod tests {
                         active_iterations: std::collections::BTreeSet::from([1]),
                         completed_iterations: std::collections::BTreeSet::from([0]),
                         iteration_outputs: BTreeMap::new(),
+                        iteration_scopes: BTreeMap::new(),
                     },
                 )]
                 .into(),
@@ -1083,6 +1171,9 @@ mod tests {
                         parent_scope_instance_id: None,
                         invocation: 1,
                         local_variables: std::collections::BTreeMap::new(),
+                        iteration: None,
+                        retained_for_compensation: false,
+                        completed_activities: Vec::new(),
                     },
                 )]
                 .into(),
@@ -1109,6 +1200,7 @@ mod tests {
                     },
                 )]
                 .into(),
+                active_ad_hoc_subprocesses: std::collections::BTreeMap::new(),
             },
             config_version: ConfigVersion::new("config-7").unwrap(),
             policy_version: PolicyVersion::new("policy-3").unwrap(),
@@ -1133,6 +1225,7 @@ mod tests {
                     active_node: NodeId::new("charge").unwrap(),
                 },
                 sequence: 12,
+                current_workflow_version: Some(WorkflowVersion::new("1").unwrap()),
                 resource_branch_id: None,
                 resource_branch_ancestry: Vec::new(),
                 organization_version: 0,
@@ -1163,6 +1256,9 @@ mod tests {
                         parent_scope_instance_id: None,
                         invocation: 1,
                         local_variables: [("scoped".into(), WorkflowValue::Integer(7))].into(),
+                        iteration: None,
+                        retained_for_compensation: false,
+                        completed_activities: Vec::new(),
                     },
                 )]
                 .into(),
@@ -1181,6 +1277,7 @@ mod tests {
                 .into(),
                 node_loop_counts: [(NodeId::new("retry_task").unwrap(), 4)].into(),
                 active_cases: std::collections::BTreeMap::new(),
+                active_ad_hoc_subprocesses: std::collections::BTreeMap::new(),
             },
             config_version: ConfigVersion::new("config-7").unwrap(),
             policy_version: PolicyVersion::new("policy-3").unwrap(),

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,7 +44,27 @@ func main() {
 	if err := json.Unmarshal(rawManifest, &m); err != nil {
 		panic(err)
 	}
-	manifestDigest := sha256.Sum256(rawManifest)
+	var rawDoc struct {
+		Entries []json.RawMessage `json:"entries"`
+	}
+	if err := json.Unmarshal(rawManifest, &rawDoc); err != nil {
+		panic(err)
+	}
+	rawEntries, err := json.Marshal(rawDoc.Entries)
+	if err != nil {
+		panic(err)
+	}
+	var canonicalEntries any
+	if err := json.Unmarshal(rawEntries, &canonicalEntries); err != nil {
+		panic(err)
+	}
+	var canonicalBuf bytes.Buffer
+	enc := json.NewEncoder(&canonicalBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(canonicalEntries); err != nil {
+		panic(err)
+	}
+	manifestDigest := sha256.Sum256(bytes.TrimSuffix(canonicalBuf.Bytes(), []byte("\n")))
 
 	seed, err := os.ReadFile(*keyPath)
 	if err != nil {

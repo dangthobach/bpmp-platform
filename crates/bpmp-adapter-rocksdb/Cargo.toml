@@ -23,8 +23,13 @@ openraft.workspace = true
 rocksdb = { version = "0.24.0", default-features = false, features = ["bindgen-runtime", "lz4"] }
 
 [dev-dependencies]
+criterion.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+
+[[bench]]
+name = "rocksdb_indices"
+harness = false
 
 [lints]
 workspace = true

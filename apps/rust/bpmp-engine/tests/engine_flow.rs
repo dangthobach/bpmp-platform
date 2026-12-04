@@ -1391,3 +1391,158 @@ fn authoritative_command_handler_loads_instance_once_per_non_start_command() {
         "AuthoritativeCommandHandler must reuse the single preloaded instance instead of rehydrating twice"
     );
 }
+
+#[test]
+fn process_instance_migration_atomically_transitions_version_and_continues_on_v2() {
+    let v1 = user_task_definition();
+    let start = NodeId::new("start").unwrap();
+    let review_v2 = NodeId::new("review_v2").unwrap();
+    let end = NodeId::new("end").unwrap();
+    let v2 = WorkflowDefinition::new(
+        TenantId::new("tenant-a").unwrap(),
+        WorkflowType::new("order").unwrap(),
+        WorkflowVersion::new("2").unwrap(),
+        start.clone(),
+        [
+            (
+                start,
+                Node::Start {
+                    next: review_v2.clone(),
+                },
+            ),
+            (
+                review_v2.clone(),
+                Node::UserTask {
+                    task_type: TaskType::new("manual-review").unwrap(),
+                    assignment_policy_ref: "approvers".into(),
+                    form_key: Some("review-form-v2".into()),
+                    result_variable: "decision".into(),
+                    next: end.clone(),
+                },
+            ),
+            (end, Node::End),
+        ],
+    )
+    .unwrap();
+
+    let mut provider = InMemoryConfigurationProvider::default();
+    provider.insert(
+        ConfigurationLookup {
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            workflow_type: v1.workflow_type.clone(),
+            workflow_version: v1.workflow_version.clone(),
+        },
+        configuration(100),
+    );
+    provider.insert(
+        ConfigurationLookup {
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            workflow_type: v2.workflow_type.clone(),
+            workflow_version: v2.workflow_version.clone(),
+        },
+        configuration(100),
+    );
+    let engine = Engine::new(
+        provider,
+        InMemoryWorkflowStore::default(),
+        AllowCaseAuthorization,
+    );
+
+    // 1. Start on v1 -> active at "review".
+    let start_cmd = case_request(
+        "cmd-start-v1",
+        "idem-start-v1",
+        Command::StartWorkflow {
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            occurred_at_epoch_ms: 100,
+        },
+    );
+    engine.handle(&v1, start_cmd).unwrap();
+
+    // 2. Validate migration plan v1("review") -> v2("review_v2").
+    let mut mappings = BTreeMap::new();
+    mappings.insert(NodeId::new("review").unwrap(), review_v2.clone());
+    let mut additional_variables = BTreeMap::new();
+    additional_variables.insert(
+        "migrated_reason".into(),
+        WorkflowValue::String("schema-v2".into()),
+    );
+    let plan = bpmp_domain_core::ProcessMigrationPlan {
+        target_workflow_version: WorkflowVersion::new("2").unwrap(),
+        activity_mappings: mappings,
+        additional_variables,
+        update_boundary_subscriptions: true,
+    };
+    let instance_id = InstanceId::new("case-stream-1").unwrap();
+    let report = engine
+        .validate_migration(
+            &v1,
+            &v2,
+            &TenantId::new("tenant-a").unwrap(),
+            &instance_id,
+            &plan,
+        )
+        .unwrap();
+    assert!(report.valid, "migration report issues: {:?}", report.issues);
+
+    // 3. Execute atomic migration to v2.
+    let mut migrate_req = case_request(
+        "cmd-migrate-1",
+        "idem-migrate-1",
+        Command::MigrateProcessInstance {
+            plan: plan.clone(),
+            occurred_at_epoch_ms: 200,
+        },
+    );
+    migrate_req.evaluated_at_epoch_ms = 200;
+    let outcome = engine
+        .migrate_instance(&v1, &v2, migrate_req, &plan, None)
+        .unwrap();
+    assert!(matches!(outcome, HandleOutcome::Committed(_)));
+
+    // Verify atomic post-migration snapshot was persisted at version "2".
+    let loaded = engine
+        .store()
+        .load(&TenantId::new("tenant-a").unwrap(), &instance_id)
+        .unwrap();
+    let snapshot = loaded
+        .snapshot
+        .expect("migration must write post-migration snapshot");
+    assert_eq!(snapshot.workflow_version.as_str(), "2");
+    assert_eq!(
+        snapshot
+            .state
+            .current_workflow_version
+            .as_ref()
+            .map(WorkflowVersion::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        snapshot.state.variables.get("migrated_reason"),
+        Some(&WorkflowValue::String("schema-v2".into()))
+    );
+
+    // 4. Continue and complete the migrated instance on v2!
+    let mut complete_req = case_request(
+        "cmd-complete-v2",
+        "idem-complete-v2",
+        Command::CompleteUserTask {
+            node_id: review_v2,
+            decision: "approved".into(),
+            form_version_id: "v2".into(),
+            outputs: BTreeMap::new(),
+            occurred_at_epoch_ms: 300,
+        },
+    );
+    complete_req.evaluated_at_epoch_ms = 300;
+    let done = engine.handle(&v2, complete_req).unwrap();
+    assert!(matches!(done, HandleOutcome::Committed(_)));
+
+    let final_loaded = engine
+        .store()
+        .load(&TenantId::new("tenant-a").unwrap(), &instance_id)
+        .unwrap();
+    let events: Vec<_> = final_loaded.events.iter().map(|e| e.event.clone()).collect();
+    let final_state = rehydrate(final_loaded.snapshot.map(|s| s.state), &events);
+    assert_eq!(final_state.lifecycle, bpmp_domain_core::Lifecycle::Completed);
+}

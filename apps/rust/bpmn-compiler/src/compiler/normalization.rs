@@ -240,6 +240,28 @@ pub(super) fn normalize_sub_processes(parsed: &mut ParsedProcess, locations: &So
         validate_event_sub_process_shape(parsed, &event_sub_id, offset, locations);
     }
 
+    // Validate Transaction scopes (always retained, never inlined).
+    let transaction_ids: Vec<(String, usize)> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.kind == RawNodeKind::Transaction)
+        .map(|(id, node)| (id.clone(), node.offset))
+        .collect();
+    for (tx_id, offset) in transaction_ids {
+        validate_transaction_shape(parsed, &tx_id, offset, locations);
+    }
+
+    // Validate AdHocSubProcess scopes (always retained, never inlined).
+    let ad_hoc_ids: Vec<(String, usize)> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.kind == RawNodeKind::AdHocSubProcess)
+        .map(|(id, node)| (id.clone(), node.offset))
+        .collect();
+    for (ad_hoc_id, offset) in ad_hoc_ids {
+        validate_ad_hoc_sub_process_shape(parsed, &ad_hoc_id, offset, locations);
+    }
+
     let mut subprocess_ids = parsed
         .nodes
         .iter()
@@ -473,6 +495,101 @@ fn validate_event_sub_process_shape(
     }
 }
 
+fn validate_transaction_shape(
+    parsed: &mut ParsedProcess,
+    tx_id: &str,
+    offset: usize,
+    locations: &SourceLocations,
+) {
+    let starts: Vec<String> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.scope_id.as_deref() == Some(tx_id) && node.kind == RawNodeKind::Start
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let ends: Vec<String> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.scope_id.as_deref() == Some(tx_id) && node.kind == RawNodeKind::End
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let incoming = parsed
+        .flows
+        .iter()
+        .filter(|flow| flow.target == tx_id)
+        .count();
+    let outgoing = parsed
+        .flows
+        .iter()
+        .filter(|flow| flow.source == tx_id)
+        .count();
+    if starts.len() != 1 || ends.is_empty() || incoming != 1 || outgoing != 1 {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidSubProcess {
+                subprocess_id: tx_id.to_owned(),
+                detail: format!(
+                    "transaction requires one outer entry/exit, one inner start, and at least one inner end; found starts={}, ends={}, incoming={incoming}, outgoing={outgoing}",
+                    starts.len(),
+                    ends.len()
+                ),
+            },
+        ));
+    }
+}
+
+fn validate_ad_hoc_sub_process_shape(
+    parsed: &mut ParsedProcess,
+    ad_hoc_id: &str,
+    offset: usize,
+    locations: &SourceLocations,
+) {
+    let incoming = parsed
+        .flows
+        .iter()
+        .filter(|flow| flow.target == ad_hoc_id)
+        .count();
+    let outgoing = parsed
+        .flows
+        .iter()
+        .filter(|flow| flow.source == ad_hoc_id)
+        .count();
+    let children_count = parsed
+        .nodes
+        .values()
+        .filter(|node| node.scope_id.as_deref() == Some(ad_hoc_id))
+        .count();
+    if incoming != 1 || outgoing != 1 || children_count == 0 {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidSubProcess {
+                subprocess_id: ad_hoc_id.to_owned(),
+                detail: format!(
+                    "adHocSubProcess requires one incoming flow, one outgoing flow, and at least one contained activity; found incoming={incoming}, outgoing={outgoing}, children={children_count}"
+                ),
+            },
+        ));
+    }
+    if let Some(cond) = parsed
+        .nodes
+        .get(ad_hoc_id)
+        .and_then(|node| node.ad_hoc_completion_condition.as_deref())
+        && let Err(detail) = parse_feel_expression(cond)
+    {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::InvalidSubProcess {
+                subprocess_id: ad_hoc_id.to_owned(),
+                detail: format!("invalid adHocSubProcess completionCondition: {detail}"),
+            },
+        ));
+    }
+}
+
 fn should_retain_sub_process(
     parsed: &ParsedProcess,
     subprocess_id: &str,
@@ -608,6 +725,33 @@ pub(super) fn resolve_boundary_targets(parsed: &mut ParsedProcess, locations: &S
                         DiagnosticKind::InvalidBoundaryEvent {
                             boundary_id: boundary.id.clone(),
                             detail: format!("invalid conditional expression: {detail}"),
+                        },
+                    ));
+                    continue;
+                }
+            }
+            Some(RawBoundaryTrigger::Cancel) => {
+                let attached_is_tx = parsed
+                    .nodes
+                    .get(&boundary.attached_to)
+                    .is_some_and(|node| node.kind == RawNodeKind::Transaction);
+                if !attached_is_tx {
+                    parsed.diagnostics.push(locations.diagnostic(
+                        boundary.offset,
+                        DiagnosticKind::InvalidBoundaryEvent {
+                            boundary_id: boundary.id.clone(),
+                            detail: "cancel boundaryEvent may only attach to a transaction".into(),
+                        },
+                    ));
+                    continue;
+                }
+                if !boundary.cancel_activity {
+                    parsed.diagnostics.push(locations.diagnostic(
+                        boundary.offset,
+                        DiagnosticKind::InvalidBoundaryEvent {
+                            boundary_id: boundary.id.clone(),
+                            detail: "cancel boundaryEvent must be interrupting (cancelActivity=true)"
+                                .into(),
                         },
                     ));
                     continue;

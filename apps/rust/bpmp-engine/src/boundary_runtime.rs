@@ -734,9 +734,7 @@ where
         validate_projection_records(&records, checkpoint, limit)?;
         let mut mutations = Vec::new();
         for record in &records {
-            if let Some(mutation) = projection_mutation(record, &policy)? {
-                mutations.push(mutation);
-            }
+            projection_mutations(record, &policy, &mut mutations)?;
         }
         let committed = records.last().map_or(checkpoint, |record| record.cursor);
         if committed != checkpoint {
@@ -885,12 +883,14 @@ fn validate_projection_records(
     Ok(())
 }
 
-fn projection_mutation(
+#[allow(clippy::too_many_lines)]
+fn projection_mutations(
     record: &BoundaryProjectionRecord,
     policy: &BoundaryRuntimePolicy,
-) -> Result<Option<BoundaryProjectionMutation>, BoundaryRuntimeError> {
+    out: &mut Vec<BoundaryProjectionMutation>,
+) -> Result<(), BoundaryRuntimeError> {
     let metadata = &record.envelope.metadata;
-    let mutation = match &record.envelope.event {
+    match &record.envelope.event {
         DomainEvent::BoundaryEventArmed {
             boundary_event_id,
             attached_node_id,
@@ -898,30 +898,75 @@ fn projection_mutation(
             cancel_activity,
             trigger,
             occurred_at_epoch_ms,
-        } => BoundaryProjectionMutation::Upsert(ProjectedBoundarySubscription {
-            key: BoundarySubscriptionKey {
-                tenant_id: metadata.tenant_id.clone(),
-                instance_id: metadata.instance_id.clone(),
-                boundary_event_id: boundary_event_id.clone(),
+        } => out.push(BoundaryProjectionMutation::Upsert(
+            ProjectedBoundarySubscription {
+                key: BoundarySubscriptionKey {
+                    tenant_id: metadata.tenant_id.clone(),
+                    instance_id: metadata.instance_id.clone(),
+                    boundary_event_id: boundary_event_id.clone(),
+                },
+                attached_node_id: attached_node_id.clone(),
+                target_node_id: target_node_id.clone(),
+                cancel_activity: *cancel_activity,
+                trigger: trigger.clone(),
+                armed_at_epoch_ms: *occurred_at_epoch_ms,
+                armed_event_id: metadata.event_id.clone(),
+                timer_schedule: timer_schedule(trigger, *occurred_at_epoch_ms, policy)?,
+                workflow_type: metadata.workflow_type.clone(),
+                workflow_version: metadata.workflow_version.clone(),
             },
-            attached_node_id: attached_node_id.clone(),
-            target_node_id: target_node_id.clone(),
-            cancel_activity: *cancel_activity,
-            trigger: trigger.clone(),
-            armed_at_epoch_ms: *occurred_at_epoch_ms,
-            armed_event_id: metadata.event_id.clone(),
-            timer_schedule: timer_schedule(trigger, *occurred_at_epoch_ms, policy)?,
-            workflow_type: metadata.workflow_type.clone(),
-            workflow_version: metadata.workflow_version.clone(),
-        }),
+        )),
+        DomainEvent::ProcessInstanceMigrated {
+            to_workflow_version,
+            disarmed_boundary_event_ids,
+            armed_boundary_events,
+            occurred_at_epoch_ms,
+            ..
+        } => {
+            for boundary_event_id in disarmed_boundary_event_ids {
+                out.push(BoundaryProjectionMutation::DisarmBoundary(
+                    BoundarySubscriptionKey {
+                        tenant_id: metadata.tenant_id.clone(),
+                        instance_id: metadata.instance_id.clone(),
+                        boundary_event_id: boundary_event_id.clone(),
+                    },
+                ));
+            }
+            for subscription in armed_boundary_events {
+                out.push(BoundaryProjectionMutation::Upsert(
+                    ProjectedBoundarySubscription {
+                        key: BoundarySubscriptionKey {
+                            tenant_id: metadata.tenant_id.clone(),
+                            instance_id: metadata.instance_id.clone(),
+                            boundary_event_id: subscription.boundary_event_id.clone(),
+                        },
+                        attached_node_id: subscription.attached_node_id.clone(),
+                        target_node_id: subscription.target_node_id.clone(),
+                        cancel_activity: subscription.cancel_activity,
+                        trigger: subscription.trigger.clone(),
+                        armed_at_epoch_ms: *occurred_at_epoch_ms,
+                        armed_event_id: metadata.event_id.clone(),
+                        timer_schedule: timer_schedule(
+                            &subscription.trigger,
+                            *occurred_at_epoch_ms,
+                            policy,
+                        )?,
+                        workflow_type: metadata.workflow_type.clone(),
+                        workflow_version: to_workflow_version.clone(),
+                    },
+                ));
+            }
+        }
         DomainEvent::BoundaryEventsDisarmed {
             boundary_event_ids, ..
         } if boundary_event_ids.len() == 1 => {
-            BoundaryProjectionMutation::DisarmBoundary(BoundarySubscriptionKey {
-                tenant_id: metadata.tenant_id.clone(),
-                instance_id: metadata.instance_id.clone(),
-                boundary_event_id: boundary_event_ids[0].clone(),
-            })
+            out.push(BoundaryProjectionMutation::DisarmBoundary(
+                BoundarySubscriptionKey {
+                    tenant_id: metadata.tenant_id.clone(),
+                    instance_id: metadata.instance_id.clone(),
+                    boundary_event_id: boundary_event_ids[0].clone(),
+                },
+            ));
         }
         DomainEvent::BoundaryEventsDisarmed {
             attached_node_id, ..
@@ -946,26 +991,34 @@ fn projection_mutation(
             scope_node_id: attached_node_id,
             ..
         }
+        | DomainEvent::TransactionCancelled {
+            transaction_node_id: attached_node_id,
+            ..
+        }
+        | DomainEvent::AdHocSubProcessCompleted {
+            ad_hoc_node_id: attached_node_id,
+            ..
+        }
         | DomainEvent::BoundaryEventTriggered {
             attached_node_id,
             cancel_activity: true,
             ..
-        } => BoundaryProjectionMutation::DisarmAttached {
+        } => out.push(BoundaryProjectionMutation::DisarmAttached {
             tenant_id: metadata.tenant_id.clone(),
             instance_id: metadata.instance_id.clone(),
             attached_node_id: attached_node_id.clone(),
-        },
+        }),
         DomainEvent::WorkflowCompleted { .. }
         | DomainEvent::WorkflowCancelled { .. }
         | DomainEvent::WorkflowTerminatedForCompliance { .. } => {
-            BoundaryProjectionMutation::RemoveInstance {
+            out.push(BoundaryProjectionMutation::RemoveInstance {
                 tenant_id: metadata.tenant_id.clone(),
                 instance_id: metadata.instance_id.clone(),
-            }
+            });
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(mutation))
+        _ => {}
+    }
+    Ok(())
 }
 
 fn timer_schedule(

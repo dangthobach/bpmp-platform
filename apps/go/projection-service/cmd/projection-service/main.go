@@ -257,6 +257,24 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
+	if len(value.Identity.InternalKeys) > 0 && value.Identity.WorkloadID != "" {
+		internalKeys := make(map[string]ed25519.PublicKey, len(value.Identity.InternalKeys))
+		for id, keyPath := range value.Identity.InternalKeys {
+			raw, readErr := os.ReadFile(keyPath)
+			if readErr != nil {
+				return fmt.Errorf("read internal actor key %s: %w", id, readErr)
+			}
+			if len(raw) != ed25519.PublicKeySize {
+				return fmt.Errorf("internal actor key %s must contain 32 bytes", id)
+			}
+			internalKeys[id] = ed25519.PublicKey(raw)
+		}
+		queryAuthorizer = queryAuthorizer.WithInternalActorProof(
+			value.Identity.WorkloadID,
+			internalKeys,
+			time.Duration(value.Identity.ClockSkewSeconds)*time.Second,
+		)
+	}
 	branchScopeIdentity, err := tls.LoadX509KeyPair(value.TLS.ClientCertificate, value.TLS.ClientPrivateKey)
 	if err != nil {
 		return fmt.Errorf("load projection client identity for branch scope resolver: %w", err)

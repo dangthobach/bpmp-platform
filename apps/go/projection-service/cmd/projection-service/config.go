@@ -101,14 +101,16 @@ type dynamicConfigurationConfig struct {
 }
 
 type identityConfig struct {
-	JWKSPath         string   `json:"jwks_path"`
-	Issuers          []string `json:"issuers"`
-	Audiences        []string `json:"audiences"`
-	Algorithms       []string `json:"algorithms"`
-	MaxTokenBytes    int      `json:"max_token_bytes"`
-	MaxJWKSKeys      int      `json:"max_jwks_keys"`
-	MaxCapabilities  int      `json:"max_capabilities"`
-	ClockSkewSeconds int64    `json:"clock_skew_seconds"`
+	JWKSPath         string            `json:"jwks_path"`
+	Issuers          []string          `json:"issuers"`
+	Audiences        []string          `json:"audiences"`
+	Algorithms       []string          `json:"algorithms"`
+	MaxTokenBytes    int               `json:"max_token_bytes"`
+	MaxJWKSKeys      int               `json:"max_jwks_keys"`
+	MaxCapabilities  int               `json:"max_capabilities"`
+	ClockSkewSeconds int64             `json:"clock_skew_seconds"`
+	WorkloadID       string            `json:"workload_id,omitempty"`
+	InternalKeys     map[string]string `json:"internal_keys,omitempty"`
 }
 
 type cursorSigningConfig struct {

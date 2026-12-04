@@ -1,26 +1,40 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bpmp_contracts::engine::v1::engine_management_service_server::{
     EngineManagementService, EngineManagementServiceServer,
 };
 use bpmp_contracts::engine::v1::{
-    ActiveTimerView, BroadcastSignalRequest, BroadcastSignalResponse, EnqueueBoundarySignalRequest,
+    ActiveTimerView, ActivityMigrationMapping as WireActivityMigrationMapping,
+    BroadcastSignalRequest, BroadcastSignalResponse, EnqueueBoundarySignalRequest,
     EnqueueBoundarySignalResponse, ListActiveTimersRequest, ListActiveTimersResponse,
-    ManagementSignalKind, ReplayDeadLetterRequest, ReplayDeadLetterResponse,
-    RescheduleTimerRequest, RescheduleTimerResponse, RunCompensationRequest,
-    RunCompensationResponse,
+    ManagementSignalKind, MigrateProcessInstanceRequest, MigrateProcessInstanceResponse,
+    MigrationValidationIssue as WireMigrationValidationIssue, ReplayDeadLetterRequest,
+    ReplayDeadLetterResponse, RescheduleTimerRequest, RescheduleTimerResponse,
+    RunCompensationRequest, RunCompensationResponse, RunLifecycleMaintenanceRequest,
+    RunLifecycleMaintenanceResponse, ValidateProcessMigrationRequest,
+    ValidateProcessMigrationResponse,
 };
-use bpmp_domain_core::{InstanceId, NodeId, TenantId};
+use bpmp_domain_core::{
+    Command, CommandId, CorrelationId, IdempotencyKey, InstanceId, MigrationValidationReport,
+    NodeId, ProcessMigrationPlan, TenantId, WorkflowType, WorkflowVersion, rehydrate,
+};
 use bpmp_transport_observability::WorkloadAuthorization;
 use thiserror::Error;
 use tonic::{Request, Response, Status};
 
+use crate::transport::map_workflow_variables;
 use crate::{
-    BoundaryPolicyHandle, BoundaryRuntimeError, BoundaryRuntimeStorePort, BoundarySignal,
-    BoundarySignalKind, BoundarySubscriptionKey, CompensationExecutorPort, CompensationRunOutcome,
-    CompensationRuntime, CompensationRuntimeError, CompensationStorePort, DeadLetterReplayError,
-    DeadLetterReplayExecutorPort, DeadLetterReplayOutcome, DeadLetterReplayRuntime,
-    DeadLetterReplayStorePort, SignalEnqueueOutcome,
+    ActorProofKind, AuthorizationProviderPort, AuthorizedCommand, BoundaryDispatchCredentialsPort,
+    BoundaryDispatchRequest, BoundaryDispatchSource, BoundaryPolicyHandle, BoundaryRuntimeError,
+    BoundaryRuntimeStorePort, BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey,
+    BranchScopeResolverPort, CommandDefinitionProviderPort, CompensationExecutorPort,
+    CompensationRunOutcome, CompensationRuntime, CompensationRuntimeError, CompensationStorePort,
+    ConfigurationProviderPort, DeadLetterReplayError, DeadLetterReplayExecutorPort,
+    DeadLetterReplayOutcome, DeadLetterReplayRuntime, DeadLetterReplayStorePort, Engine,
+    HandleOutcome, LifecycleMaintenancePolicy, LifecycleMaintenancePort,
+    ProcessMigrationExecutionInput, ProcessMigrationExecutionOutcome, ProcessMigrationServicePort,
+    ProcessMigrationValidationInput, SignalEnqueueOutcome, WorkflowStorePort,
 };
 
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
@@ -55,6 +69,8 @@ pub struct GrpcEngineManagementService<B, D, DE, C, CE> {
     dead_letter_runtime: Arc<DeadLetterReplayRuntime<D, DE>>,
     compensation_runtime: Arc<CompensationRuntime<C, CE>>,
     workload_authorization: Option<WorkloadAuthorization>,
+    migration_service: Option<Arc<dyn ProcessMigrationServicePort>>,
+    lifecycle_maintenance: Option<Arc<dyn LifecycleMaintenancePort>>,
 }
 
 impl<B, D, DE, C, CE> Clone for GrpcEngineManagementService<B, D, DE, C, CE> {
@@ -65,6 +81,8 @@ impl<B, D, DE, C, CE> Clone for GrpcEngineManagementService<B, D, DE, C, CE> {
             dead_letter_runtime: Arc::clone(&self.dead_letter_runtime),
             compensation_runtime: Arc::clone(&self.compensation_runtime),
             workload_authorization: self.workload_authorization.clone(),
+            migration_service: self.migration_service.clone(),
+            lifecycle_maintenance: self.lifecycle_maintenance.clone(),
         }
     }
 }
@@ -89,12 +107,32 @@ where
             dead_letter_runtime,
             compensation_runtime,
             workload_authorization: None,
+            migration_service: None,
+            lifecycle_maintenance: None,
         }
     }
 
     #[must_use]
     pub fn with_workload_authorization(mut self, authorization: WorkloadAuthorization) -> Self {
         self.workload_authorization = Some(authorization);
+        self
+    }
+
+    #[must_use]
+    pub fn with_migration_service(
+        mut self,
+        migration_service: Arc<dyn ProcessMigrationServicePort>,
+    ) -> Self {
+        self.migration_service = Some(migration_service);
+        self
+    }
+
+    #[must_use]
+    pub fn with_lifecycle_maintenance(
+        mut self,
+        lifecycle_maintenance: Arc<dyn LifecycleMaintenancePort>,
+    ) -> Self {
+        self.lifecycle_maintenance = Some(lifecycle_maintenance);
         self
     }
 
@@ -412,6 +450,365 @@ where
         .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
         .map(Response::new)
         .map_err(Status::from)
+    }
+
+    async fn validate_process_migration(
+        &self,
+        request: Request<ValidateProcessMigrationRequest>,
+    ) -> Result<Response<ValidateProcessMigrationResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/ValidateProcessMigration",
+        )?;
+        let Some(service) = self.migration_service.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented(
+                "process migration service is not configured on this node",
+            ));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let tenant_id = TenantId::new(payload.tenant_id)
+                .map_err(|_| ManagementTransportError::InvalidField("tenant_id"))?;
+            let instance_id = InstanceId::new(payload.instance_id)
+                .map_err(|_| ManagementTransportError::InvalidField("instance_id"))?;
+            let workflow_type = WorkflowType::new(payload.workflow_type)
+                .map_err(|_| ManagementTransportError::InvalidField("workflow_type"))?;
+            let source_workflow_version = WorkflowVersion::new(payload.source_workflow_version)
+                .map_err(|_| ManagementTransportError::InvalidField("source_workflow_version"))?;
+            let target_workflow_version = WorkflowVersion::new(payload.target_workflow_version)
+                .map_err(|_| ManagementTransportError::InvalidField("target_workflow_version"))?;
+            let activity_mappings = parse_activity_mappings(&payload.activity_mappings)?;
+            let report = service
+                .validate_migration(&ProcessMigrationValidationInput {
+                    tenant_id,
+                    instance_id,
+                    workflow_type,
+                    source_workflow_version,
+                    plan: ProcessMigrationPlan {
+                        target_workflow_version,
+                        activity_mappings,
+                        additional_variables: BTreeMap::new(),
+                        update_boundary_subscriptions: payload.update_boundary_subscriptions,
+                    },
+                })
+                .map_err(ManagementTransportError::Unavailable)?;
+            Ok::<_, ManagementTransportError>(ValidateProcessMigrationResponse {
+                valid: report.valid,
+                issues: report
+                    .issues
+                    .into_iter()
+                    .map(|issue| WireMigrationValidationIssue {
+                        code: issue.code,
+                        node_id: issue.node_id.map_or_else(String::new, |id| id.to_string()),
+                        detail: issue.detail,
+                    })
+                    .collect(),
+                resolved_mappings: report
+                    .resolved_mappings
+                    .into_iter()
+                    .map(|(from, to)| WireActivityMigrationMapping {
+                        from_node_id: from.to_string(),
+                        to_node_id: to.to_string(),
+                    })
+                    .collect(),
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+
+    async fn migrate_process_instance(
+        &self,
+        request: Request<MigrateProcessInstanceRequest>,
+    ) -> Result<Response<MigrateProcessInstanceResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/MigrateProcessInstance",
+        )?;
+        let Some(service) = self.migration_service.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented(
+                "process migration service is not configured on this node",
+            ));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            if payload.occurred_at_epoch_ms == 0 {
+                return Err(ManagementTransportError::InvalidField(
+                    "occurred_at_epoch_ms",
+                ));
+            }
+            let tenant_id = TenantId::new(payload.tenant_id)
+                .map_err(|_| ManagementTransportError::InvalidField("tenant_id"))?;
+            let instance_id = InstanceId::new(payload.instance_id)
+                .map_err(|_| ManagementTransportError::InvalidField("instance_id"))?;
+            let workflow_type = WorkflowType::new(payload.workflow_type)
+                .map_err(|_| ManagementTransportError::InvalidField("workflow_type"))?;
+            let source_workflow_version = WorkflowVersion::new(payload.source_workflow_version)
+                .map_err(|_| ManagementTransportError::InvalidField("source_workflow_version"))?;
+            let target_workflow_version = WorkflowVersion::new(payload.target_workflow_version)
+                .map_err(|_| ManagementTransportError::InvalidField("target_workflow_version"))?;
+            let command_id = CommandId::new(payload.command_id)
+                .map_err(|_| ManagementTransportError::InvalidField("command_id"))?;
+            let idempotency_key = IdempotencyKey::new(payload.idempotency_key)
+                .map_err(|_| ManagementTransportError::InvalidField("idempotency_key"))?;
+            let activity_mappings = parse_activity_mappings(&payload.activity_mappings)?;
+            let additional_variables = map_workflow_variables(&payload.additional_variables)
+                .map_err(|_| ManagementTransportError::InvalidField("additional_variables"))?;
+            let outcome = service
+                .migrate_instance(&ProcessMigrationExecutionInput {
+                    tenant_id,
+                    instance_id,
+                    workflow_type,
+                    source_workflow_version,
+                    plan: ProcessMigrationPlan {
+                        target_workflow_version,
+                        activity_mappings,
+                        additional_variables,
+                        update_boundary_subscriptions: payload.update_boundary_subscriptions,
+                    },
+                    command_id,
+                    idempotency_key,
+                    occurred_at_epoch_ms: payload.occurred_at_epoch_ms,
+                })
+                .map_err(ManagementTransportError::Conflict)?;
+            Ok::<_, ManagementTransportError>(MigrateProcessInstanceResponse {
+                migrated: outcome.migrated,
+                committed_sequence: outcome.committed_sequence,
+                target_workflow_version: outcome.target_workflow_version.to_string(),
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+
+    async fn run_lifecycle_maintenance(
+        &self,
+        request: Request<RunLifecycleMaintenanceRequest>,
+    ) -> Result<Response<RunLifecycleMaintenanceResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/RunLifecycleMaintenance",
+        )?;
+        let Some(maintenance) = self.lifecycle_maintenance.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented(
+                "lifecycle maintenance is not configured on this node",
+            ));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            if payload.now_epoch_ms == 0 {
+                return Err(ManagementTransportError::InvalidField("now_epoch_ms"));
+            }
+            let policy = LifecycleMaintenancePolicy {
+                now_epoch_ms: payload.now_epoch_ms,
+                prune_pre_snapshot_events: payload.prune_pre_snapshot_events,
+                keep_tail_events_before_snapshot: payload.keep_tail_events_before_snapshot,
+                completed_instance_ttl_ms: payload.completed_instance_ttl_ms,
+                outbox_retain_tail_records: payload.outbox_retain_tail_records,
+                idempotency_ttl_ms: payload.idempotency_ttl_ms,
+                dedup_ttl_ms: payload.dedup_ttl_ms,
+                boundary_signal_ttl_ms: payload.boundary_signal_ttl_ms,
+                max_records_per_run: if payload.max_records_per_run == 0 {
+                    5_000
+                } else {
+                    payload.max_records_per_run
+                },
+                compact_after_prune: payload.compact_after_prune,
+            };
+            let report = maintenance
+                .run_lifecycle_maintenance(&policy)
+                .map_err(|error| ManagementTransportError::Unavailable(error.to_string()))?;
+            Ok::<_, ManagementTransportError>(RunLifecycleMaintenanceResponse {
+                pruned_pre_snapshot_events: report.pruned_pre_snapshot_events,
+                archived_completed_instances: report.archived_completed_instances,
+                pruned_completed_events: report.pruned_completed_events,
+                pruned_completed_snapshots: report.pruned_completed_snapshots,
+                pruned_outbox_records: report.pruned_outbox_records,
+                pruned_idempotency_records: report.pruned_idempotency_records,
+                pruned_dedup_records: report.pruned_dedup_records,
+                pruned_boundary_signals: report.pruned_boundary_signals,
+                compacted_column_families: report.compacted_column_families,
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+}
+
+fn parse_activity_mappings(
+    mappings: &[WireActivityMigrationMapping],
+) -> Result<BTreeMap<NodeId, NodeId>, ManagementTransportError> {
+    let mut parsed = BTreeMap::new();
+    for mapping in mappings {
+        let from_node_id = NodeId::new(mapping.from_node_id.clone())
+            .map_err(|_| ManagementTransportError::InvalidField("from_node_id"))?;
+        let to_node_id = NodeId::new(mapping.to_node_id.clone())
+            .map_err(|_| ManagementTransportError::InvalidField("to_node_id"))?;
+        if parsed.insert(from_node_id, to_node_id).is_some() {
+            return Err(ManagementTransportError::InvalidField("activity_mappings"));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Engine-backed adapter implementing [`ProcessMigrationServicePort`] for the management plane.
+pub struct EngineProcessMigrationService<C, S, A, D, P> {
+    engine: Engine<C, S, A>,
+    definitions: D,
+    credentials: P,
+    branch_scope_resolver: Option<Arc<dyn BranchScopeResolverPort>>,
+}
+
+impl<C, S, A, D, P> EngineProcessMigrationService<C, S, A, D, P> {
+    pub const fn new(engine: Engine<C, S, A>, definitions: D, credentials: P) -> Self {
+        Self {
+            engine,
+            definitions,
+            credentials,
+            branch_scope_resolver: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_branch_scope_resolver(
+        mut self,
+        resolver: Option<Arc<dyn BranchScopeResolverPort>>,
+    ) -> Self {
+        self.branch_scope_resolver = resolver;
+        self
+    }
+}
+
+impl<C, S, A, D, P> ProcessMigrationServicePort for EngineProcessMigrationService<C, S, A, D, P>
+where
+    C: ConfigurationProviderPort,
+    S: WorkflowStorePort,
+    A: AuthorizationProviderPort,
+    D: CommandDefinitionProviderPort,
+    P: BoundaryDispatchCredentialsPort,
+{
+    fn validate_migration(
+        &self,
+        input: &ProcessMigrationValidationInput,
+    ) -> Result<MigrationValidationReport, String> {
+        let source = self.definitions.resolve(
+            &input.tenant_id,
+            &input.workflow_type,
+            &input.source_workflow_version,
+        )?;
+        let target = self.definitions.resolve(
+            &input.tenant_id,
+            &input.workflow_type,
+            &input.plan.target_workflow_version,
+        )?;
+        self.engine
+            .validate_migration(
+                &source,
+                &target,
+                &input.tenant_id,
+                &input.instance_id,
+                &input.plan,
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    fn migrate_instance(
+        &self,
+        input: &ProcessMigrationExecutionInput,
+    ) -> Result<ProcessMigrationExecutionOutcome, String> {
+        let source = self.definitions.resolve(
+            &input.tenant_id,
+            &input.workflow_type,
+            &input.source_workflow_version,
+        )?;
+        let target = self.definitions.resolve(
+            &input.tenant_id,
+            &input.workflow_type,
+            &input.plan.target_workflow_version,
+        )?;
+        let correlation_id =
+            CorrelationId::new(format!("migrate:{}", input.command_id)).map_err(|e| e.to_string())?;
+        let dispatch_request = BoundaryDispatchRequest {
+            tenant_id: input.tenant_id.clone(),
+            instance_id: input.instance_id.clone(),
+            command_id: input.command_id.clone(),
+            idempotency_key: input.idempotency_key.clone(),
+            correlation_id: correlation_id.clone(),
+            command: Command::MigrateProcessInstance {
+                plan: input.plan.clone(),
+                occurred_at_epoch_ms: input.occurred_at_epoch_ms,
+            },
+            source: BoundaryDispatchSource::ExternalWorker,
+            occurred_at_epoch_ms: input.occurred_at_epoch_ms,
+            workflow_type: input.workflow_type.clone(),
+            workflow_version: input.plan.target_workflow_version.clone(),
+            authorization_context_ref: Some("management-grpc-migration".into()),
+        };
+        let credentials = self
+            .credentials
+            .resolve(&dispatch_request)
+            .map_err(|error| error.to_string())?;
+        let loaded = self
+            .engine
+            .store()
+            .load(&input.tenant_id, &input.instance_id)
+            .map_err(|error| error.to_string())?;
+        let history: Vec<_> = loaded.events.iter().map(|e| e.event.clone()).collect();
+        let state = rehydrate(
+            loaded.snapshot.as_ref().map(|s| s.state.clone()),
+            &history,
+        );
+        let resolved_branch_scope = match state.resource_branch_id {
+            Some(branch_id) => Some(
+                self.branch_scope_resolver
+                    .as_ref()
+                    .ok_or_else(|| "branch scope resolver is unavailable".to_owned())?
+                    .resolve(
+                        &input.tenant_id,
+                        &branch_id,
+                        &input.command_id,
+                        &credentials.workload_proof,
+                    )?,
+            ),
+            None => None,
+        };
+        let authorized = AuthorizedCommand {
+            tenant_id: input.tenant_id.clone(),
+            instance_id: input.instance_id.clone(),
+            command_id: input.command_id.clone(),
+            idempotency_key: input.idempotency_key.clone(),
+            correlation_id,
+            evaluated_at_epoch_ms: input.occurred_at_epoch_ms,
+            actor_proof: credentials.actor_proof,
+            actor_proof_kind: ActorProofKind::SignedInternalContext,
+            workload_proof: credentials.workload_proof,
+            encryption_key_scope: credentials.encryption_key_scope,
+            variables: BTreeMap::new(),
+            command: Command::MigrateProcessInstance {
+                plan: input.plan.clone(),
+                occurred_at_epoch_ms: input.occurred_at_epoch_ms,
+            },
+            resolved_branch_scope,
+        };
+        let outcome = self
+            .engine
+            .migrate_instance(&source, &target, authorized, &input.plan, Some(loaded))
+            .map_err(|error| error.to_string())?;
+        let (migrated, committed_sequence) = match outcome {
+            HandleOutcome::Committed(res) => (true, res.version),
+            HandleOutcome::Duplicate(res) => (false, res.version),
+        };
+        Ok(ProcessMigrationExecutionOutcome {
+            migrated,
+            committed_sequence,
+            target_workflow_version: input.plan.target_workflow_version.clone(),
+        })
     }
 }
 

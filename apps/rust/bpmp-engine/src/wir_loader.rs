@@ -1,27 +1,27 @@
 use std::collections::BTreeMap;
 
 use bpmp_contracts::wir::v1::{
-    CollectOperator as WireCollectOperator, ComparisonOperator as WireComparisonOperator,
-    CompilationProfile as WireCompilationProfile, EndEventKind as WireEndEventKind,
-    FeelBinaryOperator as WireFeelBinaryOp, FeelUnaryOperator as WireFeelUnaryOp,
-    GatewayDirection as WireGatewayDirection, HitPolicy as WireHitPolicy,
-    ListenerEvent as WireListenerEvent, TimerKind as WireTimerKind, ValueType as WireValueType,
-    WorkflowIntermediateRepresentation, event_trigger, feel_expr, feel_literal, guard_expression,
-    node, unary_test, workflow_literal,
+    AdHocOrdering as WireAdHocOrdering, CollectOperator as WireCollectOperator,
+    ComparisonOperator as WireComparisonOperator, CompilationProfile as WireCompilationProfile,
+    EndEventKind as WireEndEventKind, FeelBinaryOperator as WireFeelBinaryOp,
+    FeelUnaryOperator as WireFeelUnaryOp, GatewayDirection as WireGatewayDirection,
+    HitPolicy as WireHitPolicy, ListenerEvent as WireListenerEvent, TimerKind as WireTimerKind,
+    ValueType as WireValueType, WorkflowIntermediateRepresentation, event_trigger, feel_expr,
+    feel_literal, guard_expression, node, unary_test, workflow_literal,
 };
 use bpmp_contracts::{ArtifactError, WirArtifactVerifier, WirCodec};
 use bpmp_domain_core::{
-    BooleanExpression, BoundaryEventDefinition, BoundaryTimerKind, BoundaryTrigger, CaseDefinition,
-    CaseMilestoneDefinition, CaseModelId, CaseSentryDefinition, CaseStageDefinition,
-    CollectOperator, ComparisonOperator, CompilationProfile, DecisionInput, DecisionOutput,
-    DecisionRule, DecisionTable, DomainError, EndEventKind, EventBasedGatewayBranch,
-    ExtensionProperty, ExtensionPropertyValue, FeelBinaryOperator, FeelExpr, FeelUnaryOperator,
-    GatewayCoverage, GatewayCoverageDomain, GuardExpression, GuardedTransition, HitPolicy,
-    IdentifierError, IntegerInterval, LifecycleListener, ListenerEvent, MultiInstanceDefinition,
-    MultiInstanceMode, Node, NodeExecutionMetadata, NodeId, PlanItemId, SentryId, TaskType,
-    TenantId, ThrowEventTrigger, UnaryTest, VariableAggregation, VariableMapping,
-    WorkflowDefinition, WorkflowExecutionContracts, WorkflowType, WorkflowValue, WorkflowValueType,
-    WorkflowVersion,
+    AdHocOrdering, BooleanExpression, BoundaryEventDefinition, BoundaryTimerKind, BoundaryTrigger,
+    CaseDefinition, CaseMilestoneDefinition, CaseModelId, CaseSentryDefinition,
+    CaseStageDefinition, CollectOperator, ComparisonOperator, CompilationProfile, DecisionInput,
+    DecisionOutput, DecisionRule, DecisionTable, DomainError, EndEventKind,
+    EventBasedGatewayBranch, ExtensionProperty, ExtensionPropertyValue, FeelBinaryOperator,
+    FeelExpr, FeelUnaryOperator, GatewayCoverage, GatewayCoverageDomain, GuardExpression,
+    GuardedTransition, HitPolicy, IdentifierError, IntegerInterval, LifecycleListener,
+    ListenerEvent, MultiInstanceDefinition, MultiInstanceMode, Node, NodeExecutionMetadata, NodeId,
+    PlanItemId, SentryId, StandardLoopDefinition, TaskType, TenantId, ThrowEventTrigger, UnaryTest,
+    VariableAggregation, VariableMapping, WorkflowDefinition, WorkflowExecutionContracts,
+    WorkflowType, WorkflowValue, WorkflowValueType, WorkflowVersion,
 };
 use thiserror::Error;
 
@@ -105,6 +105,26 @@ fn map_definition(
         }
         let metadata = NodeExecutionMetadata {
             multi_instance: encoded.multi_instance.map(map_multi_instance).transpose()?,
+            standard_loop: encoded
+                .standard_loop
+                .map(|spec| {
+                    Ok::<_, WirLoadError>(StandardLoopDefinition {
+                        loop_condition: spec.loop_condition.map(map_feel_expr).transpose()?,
+                        loop_condition_text: (!spec.loop_condition_text.is_empty())
+                            .then_some(spec.loop_condition_text),
+                        test_before: spec.test_before,
+                        loop_maximum: (spec.loop_maximum > 0).then_some(spec.loop_maximum),
+                    })
+                })
+                .transpose()?,
+            compensation_handler_id: if encoded.compensation_handler_id.is_empty() {
+                None
+            } else {
+                Some(node_id_value(
+                    encoded.compensation_handler_id,
+                    "node.compensation_handler_id",
+                )?)
+            },
             properties: map_properties(encoded.properties)?,
             owner_scope_id: if encoded.owner_scope_id.is_empty() {
                 None
@@ -121,6 +141,8 @@ fn map_definition(
                 .collect::<Result<Vec<_>, _>>()?,
         };
         if metadata.multi_instance.is_some()
+            || metadata.standard_loop.is_some()
+            || metadata.compensation_handler_id.is_some()
             || !metadata.properties.is_empty()
             || metadata.owner_scope_id.is_some()
             || !metadata.listeners.is_empty()
@@ -224,12 +246,43 @@ fn map_definition(
                         interrupt_parent_scope: scope.interrupt_parent_scope,
                         trigger,
                     }
+                } else if scope.is_transaction {
+                    Node::Transaction {
+                        start: node_id_value(scope.start_node_id, "transaction.start_node_id")?,
+                        end: node_id_value(scope.end_node_id, "transaction.end_node_id")?,
+                        next: node_id_value(scope.next_node_id, "transaction.next_node_id")?,
+                    }
                 } else {
                     Node::SubProcess {
                         start: node_id_value(scope.start_node_id, "sub_process.start_node_id")?,
                         end: node_id_value(scope.end_node_id, "sub_process.end_node_id")?,
                         next: node_id_value(scope.next_node_id, "sub_process.next_node_id")?,
                     }
+                }
+            }
+            node::Kind::AdHocSubProcess(adhoc) => {
+                let ordering = match WireAdHocOrdering::try_from(adhoc.ordering) {
+                    Ok(WireAdHocOrdering::Unspecified | WireAdHocOrdering::Parallel) => {
+                        AdHocOrdering::Parallel
+                    }
+                    Ok(WireAdHocOrdering::Sequential) => AdHocOrdering::Sequential,
+                    Err(_) => return Err(WirLoadError::InvalidGatewayDirection(adhoc.ordering)),
+                };
+                Node::AdHocSubProcess {
+                    activities: adhoc
+                        .activity_node_ids
+                        .into_iter()
+                        .map(|id| node_id_value(id, "ad_hoc.activity_node_id"))
+                        .collect::<Result<_, _>>()?,
+                    next: node_id_value(adhoc.next_node_id, "ad_hoc.next_node_id")?,
+                    ordering,
+                    cancel_remaining_instances: adhoc.cancel_remaining_instances,
+                    completion_condition: adhoc
+                        .completion_condition
+                        .map(map_feel_expr)
+                        .transpose()?,
+                    completion_condition_text: (!adhoc.completion_condition_text.is_empty())
+                        .then_some(adhoc.completion_condition_text),
                 }
             }
             node::Kind::End(end) => {
@@ -239,6 +292,7 @@ fn map_definition(
                     Ok(WireEndEventKind::Error) => EndEventKind::Error,
                     Ok(WireEndEventKind::Escalation) => EndEventKind::Escalation,
                     Ok(WireEndEventKind::Compensation) => EndEventKind::Compensation,
+                    Ok(WireEndEventKind::Cancel) => EndEventKind::Cancel,
                     Err(_) => return Err(WirLoadError::InvalidGatewayDirection(end.kind)),
                 };
                 if kind == EndEventKind::None && end.code.is_empty() && !end.terminate_all {
@@ -631,6 +685,7 @@ fn map_event_trigger(
             Ok(BoundaryTrigger::Conditional { expression })
         }
         event_trigger::Trigger::Compensation(_) => Err(WirLoadError::MissingBoundaryTrigger),
+        event_trigger::Trigger::Cancel(_) => Ok(BoundaryTrigger::Cancel),
     }
 }
 

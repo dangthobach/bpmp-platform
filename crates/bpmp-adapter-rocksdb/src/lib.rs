@@ -10,6 +10,6 @@ mod rocks;
 pub use raft_log::RocksDbRaftLogStorage;
 #[cfg(target_os = "linux")]
 pub use rocks::{
-    RocksDbAtomicStateStorage, RocksDbConfig, RocksDbDiagnostics, RocksDbWorkflowStore,
-    WorkflowCommitPreparation,
+    ArchivedInstanceMeta, RocksDbAtomicStateStorage, RocksDbConfig, RocksDbDiagnostics,
+    RocksDbWorkflowStore, WorkflowCommitPreparation,
 };

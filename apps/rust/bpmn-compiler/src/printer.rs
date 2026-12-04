@@ -128,7 +128,12 @@ fn write_scope_nodes(
                 flows.push(flow(&encoded.id, &call.next_node_id, None, false));
             }
             node::Kind::SubProcess(scope) => {
-                let mut element = BytesStart::new("bpmn:subProcess");
+                let tag = if scope.is_transaction {
+                    "bpmn:transaction"
+                } else {
+                    "bpmn:subProcess"
+                };
+                let mut element = BytesStart::new(tag);
                 element.push_attribute(("id", encoded.id.as_str()));
                 if scope.triggered_by_event {
                     element.push_attribute(("triggeredByEvent", "true"));
@@ -141,9 +146,35 @@ fn write_scope_nodes(
                 let mut child_flows = Vec::new();
                 write_scope_nodes(writer, wir, &encoded.id, &mut child_flows)?;
                 write_flow_elements(writer, &encoded.id, child_flows)?;
-                writer.write_event(Event::End(BytesEnd::new("bpmn:subProcess")))?;
+                writer.write_event(Event::End(BytesEnd::new(tag)))?;
                 if !scope.next_node_id.is_empty() {
                     flows.push(flow(&encoded.id, &scope.next_node_id, None, false));
+                }
+            }
+            node::Kind::AdHocSubProcess(ad_hoc) => {
+                let mut element = BytesStart::new("bpmn:adHocSubProcess");
+                element.push_attribute(("id", encoded.id.as_str()));
+                if ad_hoc.ordering == i32::from(bpmp_contracts::wir::v1::AdHocOrdering::Sequential) {
+                    element.push_attribute(("ordering", "Sequential"));
+                }
+                if !ad_hoc.cancel_remaining_instances {
+                    element.push_attribute(("cancelRemainingInstances", "false"));
+                }
+                writer.write_event(Event::Start(element))?;
+                write_properties(writer, &encoded.properties)?;
+                if !ad_hoc.completion_condition_text.is_empty() {
+                    writer.write_event(Event::Start(BytesStart::new("bpmn:completionCondition")))?;
+                    writer.write_event(Event::Text(quick_xml::events::BytesText::new(
+                        &ad_hoc.completion_condition_text,
+                    )))?;
+                    writer.write_event(Event::End(BytesEnd::new("bpmn:completionCondition")))?;
+                }
+                let mut child_flows = Vec::new();
+                write_scope_nodes(writer, wir, &encoded.id, &mut child_flows)?;
+                write_flow_elements(writer, &encoded.id, child_flows)?;
+                writer.write_event(Event::End(BytesEnd::new("bpmn:adHocSubProcess")))?;
+                if !ad_hoc.next_node_id.is_empty() {
+                    flows.push(flow(&encoded.id, &ad_hoc.next_node_id, None, false));
                 }
             }
             node::Kind::ExclusiveGateway(gateway) => {
@@ -410,6 +441,9 @@ fn write_boundary_event(
             }
             writer.write_event(Event::Empty(definition))?;
         }
+        event_trigger::Trigger::Cancel(_) => {
+            writer.write_event(Event::Empty(BytesStart::new("bpmn:cancelEventDefinition")))?;
+        }
     }
     writer.write_event(Event::End(BytesEnd::new("bpmn:boundaryEvent")))?;
     Ok(())
@@ -526,7 +560,7 @@ fn write_activity_element(
     element: BytesStart<'_>,
     node: &bpmp_contracts::wir::v1::Node,
 ) -> Result<(), PrintError> {
-    if node.properties.is_empty() && node.multi_instance.is_none() {
+    if node.properties.is_empty() && node.multi_instance.is_none() && node.standard_loop.is_none() {
         writer.write_event(Event::Empty(element))?;
         return Ok(());
     }
@@ -535,6 +569,29 @@ fn write_activity_element(
     write_properties(writer, &node.properties)?;
     if let Some(spec) = &node.multi_instance {
         write_multi_instance(writer, spec)?;
+    }
+    if let Some(loop_spec) = &node.standard_loop {
+        let mut loop_el = BytesStart::new("bpmn:standardLoopCharacteristics");
+        if loop_spec.test_before {
+            loop_el.push_attribute(("testBefore", "true"));
+        }
+        let max_str = loop_spec.loop_maximum.to_string();
+        if loop_spec.loop_maximum > 0 {
+            loop_el.push_attribute(("loopMaximum", max_str.as_str()));
+        }
+        if loop_spec.loop_condition_text.is_empty() {
+            writer.write_event(Event::Empty(loop_el))?;
+        } else {
+            writer.write_event(Event::Start(loop_el))?;
+            writer.write_event(Event::Start(BytesStart::new("bpmn:loopCondition")))?;
+            writer.write_event(Event::Text(quick_xml::events::BytesText::new(
+                &loop_spec.loop_condition_text,
+            )))?;
+            writer.write_event(Event::End(BytesEnd::new("bpmn:loopCondition")))?;
+            writer.write_event(Event::End(BytesEnd::new(
+                "bpmn:standardLoopCharacteristics",
+            )))?;
+        }
     }
     writer.write_event(Event::End(BytesEnd::new(name)))?;
     Ok(())

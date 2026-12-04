@@ -9,7 +9,8 @@ use bpmp_contracts::engine::v1::engine_command_service_server::{
 use bpmp_contracts::engine::v1::{CommandEnvelope, CommandReceipt};
 use bpmp_domain_core::{
     CaseId, CaseModelId, Command, CommandId, CorrelationId, IdempotencyKey, InstanceId, KeyScope,
-    NodeId, TenantId, WorkflowDefinition, WorkflowType, WorkflowValue, WorkflowVersion, rehydrate,
+    NodeId, ProcessMigrationPlan, TenantId, WorkflowDefinition, WorkflowType, WorkflowValue,
+    WorkflowVersion, rehydrate,
 };
 use thiserror::Error;
 use tonic::{Request, Response, Status};
@@ -253,10 +254,30 @@ where
                 .map_err(TransportError::BranchScope)?;
             request.resolved_branch_scope = Some(resolved);
         }
-        let outcome = self
-            .engine
-            .handle_preloaded(&definition, request, preloaded)
-            .map_err(TransportError::Engine)?;
+        let outcome = if let Command::MigrateProcessInstance { plan, .. } = &request.command {
+            let plan = plan.clone();
+            let target = self
+                .definitions
+                .resolve(
+                    &definition.tenant_id,
+                    &definition.workflow_type,
+                    &plan.target_workflow_version,
+                )
+                .map_err(TransportError::Definition)?;
+            if target.tenant_id != definition.tenant_id
+                || target.workflow_type != definition.workflow_type
+                || target.workflow_version != plan.target_workflow_version
+            {
+                return Err(TransportError::DefinitionScopeMismatch);
+            }
+            self.engine
+                .migrate_instance(&definition, &target, request, &plan, preloaded)
+                .map_err(TransportError::Engine)?
+        } else {
+            self.engine
+                .handle_preloaded(&definition, request, preloaded)
+                .map_err(TransportError::Engine)?
+        };
         let (result, duplicate) = match outcome {
             HandleOutcome::Committed(result) => (result, false),
             HandleOutcome::Duplicate(result) => (result, true),
@@ -538,6 +559,39 @@ fn map_command(
             error_code: (!value.error_code.is_empty()).then(|| value.error_code.clone()),
             occurred_at_epoch_ms,
         },
+        WireCommand::ActivateAdHocActivity(value) => Command::ActivateAdHocActivity {
+            ad_hoc_node_id: node_id(&value.ad_hoc_node_id)?,
+            activity_node_id: node_id(&value.activity_node_id)?,
+            input_variables: map_workflow_variables(&value.input_variables)?,
+            occurred_at_epoch_ms,
+        },
+        WireCommand::CompleteAdHocSubProcess(value) => Command::CompleteAdHocSubProcess {
+            ad_hoc_node_id: node_id(&value.ad_hoc_node_id)?,
+            occurred_at_epoch_ms,
+        },
+        WireCommand::MigrateProcessInstance(value) => {
+            let target_workflow_version =
+                WorkflowVersion::new(value.target_workflow_version.clone())
+                    .map_err(invalid("target_workflow_version"))?;
+            let mut activity_mappings = BTreeMap::new();
+            for m in &value.activity_mappings {
+                let from = node_id(&m.from_node_id)?;
+                let to = node_id(&m.to_node_id)?;
+                if activity_mappings.insert(from, to).is_some() {
+                    return Err(TransportError::InvalidField("activity_mappings"));
+                }
+            }
+            let additional_variables = map_workflow_variables(&value.additional_variables)?;
+            Command::MigrateProcessInstance {
+                plan: ProcessMigrationPlan {
+                    target_workflow_version,
+                    activity_mappings,
+                    additional_variables,
+                    update_boundary_subscriptions: value.update_boundary_subscriptions,
+                },
+                occurred_at_epoch_ms,
+            }
+        }
     };
     Ok((command, variables))
 }
@@ -569,6 +623,15 @@ fn command_resource<'a>(
         Command::SetVariables { .. } => (definition.start_node.as_str(), "SET_VARIABLES"),
         Command::CompleteCallActivity { node_id, .. } => {
             (node_id.as_str(), "COMPLETE_CALL_ACTIVITY")
+        }
+        Command::ActivateAdHocActivity {
+            activity_node_id, ..
+        } => (activity_node_id.as_str(), "ACTIVATE_AD_HOC_ACTIVITY"),
+        Command::CompleteAdHocSubProcess { ad_hoc_node_id, .. } => {
+            (ad_hoc_node_id.as_str(), "COMPLETE_AD_HOC_SUB_PROCESS")
+        }
+        Command::MigrateProcessInstance { .. } => {
+            (definition.start_node.as_str(), "MIGRATE_PROCESS_INSTANCE")
         }
     }
 }
@@ -662,7 +725,7 @@ fn map_case_facts(
     Ok(mapped)
 }
 
-fn map_workflow_variables(
+pub(crate) fn map_workflow_variables(
     variables: &[bpmp_contracts::engine::v1::WorkflowVariable],
 ) -> Result<BTreeMap<String, WorkflowValue>, TransportError> {
     if variables.len() > 128 {

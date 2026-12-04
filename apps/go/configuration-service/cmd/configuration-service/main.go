@@ -152,6 +152,7 @@ func run(path string) error {
 		Audiences: config.Identity.Audiences, Algorithms: config.Identity.Algorithms,
 		MaxTokenBytes: config.Identity.MaxTokenBytes, MaxJWKSKeys: config.Identity.MaxJWKSKeys,
 		ClockSkew: milliseconds(config.Identity.ClockSkewMS),
+		WorkloadID: config.Identity.WorkloadID, InternalKeys: config.Identity.InternalKeys,
 	})
 	if err != nil {
 		return err

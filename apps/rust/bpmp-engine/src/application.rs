@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use bpmp_domain_core::{
     ActorId, Command, CommandId, ConfigError, ConfigVersion, CorrelationId, DecisionContext,
     DomainError, DomainEvent, ExtensionPropertyValue, IdempotencyKey, InstanceId, InstanceState,
-    KeyScope, PolicyVersion, ResolvedConfigSnapshot, TenantId, WorkflowDefinition, WorkflowType,
-    WorkflowValue, WorkflowVersion, decide, evolve, rehydrate,
+    KeyScope, MigrationValidationReport, PolicyVersion, ProcessMigrationPlan,
+    ResolvedConfigSnapshot, TenantId, WorkflowDefinition, WorkflowType, WorkflowValue,
+    WorkflowVersion, decide, decide_migration, evolve, rehydrate, validate_migration_plan,
 };
 use thiserror::Error;
 
@@ -124,7 +125,7 @@ pub struct Engine<C, S, A> {
     configuration: C,
     store: S,
     authorization: A,
-    registry: Option<crate::RuntimeRegistry>,
+    registry: Option<std::sync::Arc<crate::RuntimeRegistry>>,
 }
 
 impl<C, S, A> Engine<C, S, A>
@@ -142,10 +143,18 @@ where
         }
     }
 
-    #[must_use]
-    pub fn with_runtime_registry(mut self, registry: crate::RuntimeRegistry) -> Self {
-        self.registry = Some(registry);
-        self
+    pub const fn with_runtime_registry(
+        configuration: C,
+        store: S,
+        authorization: A,
+        registry: std::sync::Arc<crate::RuntimeRegistry>,
+    ) -> Self {
+        Self {
+            configuration,
+            store,
+            authorization,
+            registry: Some(registry),
+        }
     }
 
     pub const fn store(&self) -> &S {
@@ -250,16 +259,18 @@ where
             Some(existing) => existing,
             None => self.load_instance(&request)?,
         };
-        if loaded.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.workflow_type != definition.workflow_type
-                || snapshot.workflow_version != definition.workflow_version
-        }) {
+        if loaded
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.workflow_type != definition.workflow_type)
+        {
             return Err(EngineError::SnapshotWorkflowMismatch);
         }
-        if loaded.events.iter().any(|event| {
-            event.metadata.workflow_type != definition.workflow_type
-                || event.metadata.workflow_version != definition.workflow_version
-        }) {
+        if loaded
+            .events
+            .iter()
+            .any(|event| event.metadata.workflow_type != definition.workflow_type)
+        {
             return Err(EngineError::PersistedWorkflowMismatch);
         }
         let history: Vec<_> = loaded
@@ -274,6 +285,21 @@ where
                 .map(|snapshot| snapshot.state.clone()),
             &history,
         );
+        // Verify effective workflow version (accounting for ProcessInstanceMigrated events).
+        let effective_version = state
+            .current_workflow_version
+            .as_ref()
+            .or_else(|| loaded.events.last().map(|e| &e.metadata.workflow_version))
+            .or_else(|| loaded.snapshot.as_ref().map(|s| &s.workflow_version));
+        if let Some(version) = effective_version
+            && version != &definition.workflow_version
+        {
+            return Err(if loaded.events.is_empty() {
+                EngineError::SnapshotWorkflowMismatch
+            } else {
+                EngineError::PersistedWorkflowMismatch
+            });
+        }
         let branch_id = if is_start {
             start_branch_id.clone()
         } else {
@@ -461,6 +487,233 @@ where
         })
     }
 
+    /// Validates a migration plan against the live state of one instance without mutating storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] when the instance cannot be loaded or definitions mismatch.
+    pub fn validate_migration(
+        &self,
+        source: &WorkflowDefinition,
+        target: &WorkflowDefinition,
+        tenant_id: &TenantId,
+        instance_id: &InstanceId,
+        plan: &ProcessMigrationPlan,
+    ) -> Result<MigrationValidationReport, EngineError> {
+        if *tenant_id != source.tenant_id || *tenant_id != target.tenant_id {
+            return Err(EngineError::DefinitionTenantMismatch);
+        }
+        let loaded = self
+            .store
+            .load(tenant_id, instance_id)
+            .map_err(EngineError::from_store_load)?;
+        let history: Vec<_> = loaded
+            .events
+            .iter()
+            .map(|envelope| envelope.event.clone())
+            .collect();
+        let state = rehydrate(
+            loaded
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.state.clone()),
+            &history,
+        );
+        Ok(validate_migration_plan(source, target, &state, plan))
+    }
+
+    /// Deterministically migrates a live workflow instance from `source` WIR version to
+    /// `target` WIR version, committing `ProcessInstanceMigrated` and an atomic post-migration
+    /// snapshot bound to `target.workflow_version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] on authorization failure, validation mismatch, or commit conflict.
+    #[allow(clippy::too_many_lines)]
+    pub fn migrate_instance(
+        &self,
+        source: &WorkflowDefinition,
+        target: &WorkflowDefinition,
+        request: AuthorizedCommand,
+        plan: &ProcessMigrationPlan,
+        preloaded: Option<LoadedInstance>,
+    ) -> Result<HandleOutcome, EngineError> {
+        if request.tenant_id != source.tenant_id || request.tenant_id != target.tenant_id {
+            return Err(EngineError::DefinitionTenantMismatch);
+        }
+        self.verify_command_proofs(source, &request)?;
+        let configuration = self.configuration.resolve(&ConfigurationLookup {
+            tenant_id: request.tenant_id.clone(),
+            workflow_type: target.workflow_type.clone(),
+            workflow_version: target.workflow_version.clone(),
+        })?;
+        let loaded = match preloaded {
+            Some(existing) => existing,
+            None => self.load_instance(&request)?,
+        };
+        if loaded
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.workflow_type != source.workflow_type)
+        {
+            return Err(EngineError::SnapshotWorkflowMismatch);
+        }
+        if loaded
+            .events
+            .iter()
+            .any(|event| event.metadata.workflow_type != source.workflow_type)
+        {
+            return Err(EngineError::PersistedWorkflowMismatch);
+        }
+        let history: Vec<_> = loaded
+            .events
+            .iter()
+            .map(|envelope| envelope.event.clone())
+            .collect();
+        let state = rehydrate(
+            loaded
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.state.clone()),
+            &history,
+        );
+        let effective_version = state
+            .current_workflow_version
+            .as_ref()
+            .or_else(|| loaded.events.last().map(|e| &e.metadata.workflow_version))
+            .or_else(|| loaded.snapshot.as_ref().map(|s| &s.workflow_version));
+        if let Some(version) = effective_version
+            && version != &source.workflow_version
+        {
+            return Err(EngineError::PersistedWorkflowMismatch);
+        }
+        let branch_id = state.resource_branch_id.clone();
+        let resource_branch_path = request.resolved_branch_scope.as_ref().map_or_else(
+            || {
+                let state_path_is_canonical = state.organization_version > 0
+                    && branch_id.as_deref()
+                        == state.resource_branch_ancestry.last().map(String::as_str);
+                if state_path_is_canonical {
+                    state.resource_branch_ancestry.clone()
+                } else {
+                    Vec::new()
+                }
+            },
+            |scope| scope.ancestry.clone(),
+        );
+        let resource = Some(ResourceAuthorizationContext {
+            owner_id: "bpmp-engine",
+            resource_type: "workflow_instance",
+            action: "workflow.migrate",
+            resource_id: request.instance_id.as_str(),
+            resource_owned_by_actor: false,
+            branch_path: &resource_branch_path,
+            queue_id: None,
+        });
+        let principal = self.authorization.authorize(&AuthorizationRequest {
+            tenant_id: &request.tenant_id,
+            command_id: &request.command_id,
+            evaluated_at_epoch_ms: request.evaluated_at_epoch_ms,
+            actor_proof: &request.actor_proof,
+            actor_proof_kind: request.actor_proof_kind,
+            workload_proof: &request.workload_proof,
+            workflow_type: &target.workflow_type,
+            workflow_version: &target.workflow_version,
+            active_node_id: target.start_node.as_str(),
+            action: "MIGRATE_PROCESS_INSTANCE",
+            resource,
+        })?;
+        if let Some(result) = self.store.lookup_idempotency(
+            &request.tenant_id,
+            &principal.actor_id,
+            &request.idempotency_key,
+            &request.command_id,
+        )? {
+            return Ok(HandleOutcome::Duplicate(result));
+        }
+        validate_configuration_binding(&request, &configuration, &principal)?;
+        let domain_events = decide_migration(
+            source,
+            target,
+            &state,
+            plan,
+            request.evaluated_at_epoch_ms,
+        )?;
+        let envelopes = attach_metadata(
+            target,
+            &request,
+            &principal.actor_id,
+            &configuration,
+            loaded.version,
+            domain_events,
+        )?;
+        let result = committed_result(loaded.version, &envelopes, &configuration)?;
+        let migrated_state = envelopes
+            .iter()
+            .fold(state.clone(), |acc, env| evolve(acc, &env.event));
+        // Always write an atomic post-migration snapshot bound to the target WIR version.
+        let snapshot = Some(SnapshotEnvelope {
+            tenant_id: request.tenant_id.clone(),
+            instance_id: request.instance_id.clone(),
+            workflow_type: target.workflow_type.clone(),
+            workflow_version: target.workflow_version.clone(),
+            state: migrated_state,
+            config_version: configuration.config_version.clone(),
+            policy_version: configuration.policy_version.clone(),
+            encryption_key_scope: request.encryption_key_scope.clone(),
+        });
+        let organization_version = request
+            .resolved_branch_scope
+            .as_ref()
+            .map_or(state.organization_version, |scope| {
+                scope.organization_version
+            });
+        let authorization_audit = build_authorization_audit(
+            target,
+            &request,
+            &configuration,
+            &principal,
+            target.start_node.as_str(),
+            "MIGRATE_PROCESS_INSTANCE",
+            branch_id.as_deref(),
+            &resource_branch_path,
+            organization_version,
+        );
+        let tenant_for_ref = request.tenant_id.clone();
+        let commit = self.store.commit(CommitRequest {
+            tenant_id: request.tenant_id,
+            instance_id: request.instance_id,
+            actor_id: principal.actor_id,
+            idempotency_key: request.idempotency_key,
+            command_id: request.command_id,
+            expected_version: loaded.version,
+            events: envelopes,
+            snapshot,
+            authorization_audit,
+            result,
+        })?;
+        if let CommitOutcome::Committed(_) = &commit
+            && let Some(registry) = &self.registry
+        {
+            let _ = registry.release_reference(
+                &tenant_for_ref,
+                &source.workflow_type,
+                &source.workflow_version,
+                crate::RuntimeReferenceKind::ActiveInstance,
+            );
+            let _ = registry.acquire_reference(
+                &tenant_for_ref,
+                &target.workflow_type,
+                &target.workflow_version,
+                crate::RuntimeReferenceKind::ActiveInstance,
+            );
+        }
+        Ok(match commit {
+            CommitOutcome::Committed(result) => HandleOutcome::Committed(result),
+            CommitOutcome::Duplicate(result) => HandleOutcome::Duplicate(result),
+        })
+    }
+
     fn load_instance(&self, request: &AuthorizedCommand) -> Result<LoadedInstance, EngineError> {
         self.store
             .load(&request.tenant_id, &request.instance_id)
@@ -508,6 +761,9 @@ fn workflow_resource_action(command: &Command) -> Option<&'static str> {
         Command::CancelWorkflow { .. } => Some("workflow.cancel"),
         Command::SetVariables { .. } => Some("workflow.variables.set"),
         Command::CompleteCallActivity { .. } => Some("task.call_activity.complete"),
+        Command::ActivateAdHocActivity { .. } => Some("workflow.adhoc.activate"),
+        Command::CompleteAdHocSubProcess { .. } => Some("workflow.adhoc.complete"),
+        Command::MigrateProcessInstance { .. } => Some("workflow.migrate"),
         Command::ActivateCase { .. } | Command::EvaluateCaseSentries { .. } => None,
     }
 }
@@ -613,6 +869,15 @@ fn transition_selector<'a>(
         Command::SetVariables { .. } => (definition.start_node.as_str(), "SET_VARIABLES"),
         Command::CompleteCallActivity { node_id, .. } => {
             (node_id.as_str(), "COMPLETE_CALL_ACTIVITY")
+        }
+        Command::ActivateAdHocActivity {
+            activity_node_id, ..
+        } => (activity_node_id.as_str(), "ACTIVATE_AD_HOC_ACTIVITY"),
+        Command::CompleteAdHocSubProcess { ad_hoc_node_id, .. } => {
+            (ad_hoc_node_id.as_str(), "COMPLETE_AD_HOC_SUB_PROCESS")
+        }
+        Command::MigrateProcessInstance { .. } => {
+            (definition.start_node.as_str(), "MIGRATE_PROCESS_INSTANCE")
         }
     }
 }
@@ -847,6 +1112,26 @@ const fn event_time(event: &DomainEvent) -> u64 {
             ..
         }
         | DomainEvent::LifecycleListenerTriggered {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::ProcessInstanceMigrated {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::TransactionCancelled {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::AdHocSubProcessEntered {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::AdHocActivityActivated {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::AdHocSubProcessCompleted {
             occurred_at_epoch_ms,
             ..
         } => *occurred_at_epoch_ms,

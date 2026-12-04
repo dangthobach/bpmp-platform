@@ -4,8 +4,9 @@ use bpmp_contracts::engine::v1 as wire;
 use bpmp_domain_core::{
     ActorId, BoundaryTimerKind, BoundaryTrigger, CaseId, CaseModelId, CasePlanItemKind,
     CasePlanItemStatus, CommandId, ConfigVersion, CorrelationId, DomainEvent, IdentifierError,
-    InstanceId, KeyScope, MultiInstanceMode, NodeId, PlanItemId, PolicyVersion, ScopeInstanceId,
-    SentryId, TaskType, TenantId, WorkflowType, WorkflowValue, WorkflowVersion,
+    InstanceId, KeyScope, MigratedBoundarySubscription, MultiInstanceMode, NodeId, PlanItemId,
+    PolicyVersion, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowValue,
+    WorkflowVersion,
 };
 use prost::Message;
 use thiserror::Error;
@@ -510,6 +511,93 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
                 implementation_version: implementation_version.clone(),
             },
         ),
+        DomainEvent::ProcessInstanceMigrated {
+            from_workflow_version,
+            to_workflow_version,
+            applied_mappings,
+            additional_variables,
+            disarmed_boundary_event_ids,
+            armed_boundary_events,
+            ..
+        } => wire::event_envelope::Event::ProcessInstanceMigrated(wire::ProcessInstanceMigrated {
+            from_workflow_version: from_workflow_version.to_string(),
+            to_workflow_version: to_workflow_version.to_string(),
+            applied_mappings: applied_mappings
+                .iter()
+                .map(|(from_node_id, to_node_id)| wire::ActivityMigrationMapping {
+                    from_node_id: from_node_id.to_string(),
+                    to_node_id: to_node_id.to_string(),
+                })
+                .collect(),
+            additional_variables: workflow_variables_to_wire(additional_variables),
+            disarmed_boundary_event_ids: disarmed_boundary_event_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            armed_boundary_events: armed_boundary_events
+                .iter()
+                .map(|armed| {
+                    let (trigger_kind, trigger_reference) =
+                        boundary_trigger_to_wire(&armed.trigger);
+                    wire::BoundaryEventArmed {
+                        boundary_event_id: armed.boundary_event_id.to_string(),
+                        attached_node_id: armed.attached_node_id.to_string(),
+                        target_node_id: armed.target_node_id.to_string(),
+                        cancel_activity: armed.cancel_activity,
+                        trigger_kind: trigger_kind.into(),
+                        trigger_reference,
+                    }
+                })
+                .collect(),
+        }),
+        DomainEvent::TransactionCancelled {
+            transaction_node_id,
+            scope_instance_id,
+            compensated_activity_ids,
+            handled_by_boundary_event_id,
+            ..
+        } => wire::event_envelope::Event::TransactionCancelled(wire::TransactionCancelled {
+            transaction_node_id: transaction_node_id.to_string(),
+            scope_instance_id: scope_instance_id.to_string(),
+            compensated_activity_ids: compensated_activity_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            handled_by_boundary_event_id: handled_by_boundary_event_id.to_string(),
+        }),
+        DomainEvent::AdHocSubProcessEntered {
+            node_id,
+            scope_instance_id,
+            ..
+        } => wire::event_envelope::Event::AdHocSubProcessEntered(wire::AdHocSubProcessEntered {
+            node_id: node_id.to_string(),
+            scope_instance_id: scope_instance_id.to_string(),
+        }),
+        DomainEvent::AdHocActivityActivated {
+            ad_hoc_node_id,
+            scope_instance_id,
+            activity_node_id,
+            ..
+        } => wire::event_envelope::Event::AdHocActivityActivated(wire::AdHocActivityActivated {
+            ad_hoc_node_id: ad_hoc_node_id.to_string(),
+            scope_instance_id: scope_instance_id.to_string(),
+            activity_node_id: activity_node_id.to_string(),
+        }),
+        DomainEvent::AdHocSubProcessCompleted {
+            ad_hoc_node_id,
+            scope_instance_id,
+            cancelled_activity_ids,
+            ..
+        } => {
+            wire::event_envelope::Event::AdHocSubProcessCompleted(wire::AdHocSubProcessCompleted {
+                ad_hoc_node_id: ad_hoc_node_id.to_string(),
+                scope_instance_id: scope_instance_id.to_string(),
+                cancelled_activity_ids: cancelled_activity_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            })
+        }
     };
     wire::EventEnvelope {
         metadata: Some(wire::EventMetadata {
@@ -997,6 +1085,133 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
                 occurred_at_epoch_ms,
             }
         }
+        wire::event_envelope::Event::ProcessInstanceMigrated(migrated) => {
+            DomainEvent::ProcessInstanceMigrated {
+                from_workflow_version: identifier(
+                    WorkflowVersion::new,
+                    migrated.from_workflow_version,
+                    "from_workflow_version",
+                )?,
+                to_workflow_version: identifier(
+                    WorkflowVersion::new,
+                    migrated.to_workflow_version,
+                    "to_workflow_version",
+                )?,
+                applied_mappings: migrated
+                    .applied_mappings
+                    .into_iter()
+                    .map(|m| {
+                        Ok((
+                            identifier(NodeId::new, m.from_node_id, "from_node_id")?,
+                            identifier(NodeId::new, m.to_node_id, "to_node_id")?,
+                        ))
+                    })
+                    .collect::<Result<_, EventCodecError>>()?,
+                additional_variables: workflow_variables_from_wire(migrated.additional_variables)?,
+                disarmed_boundary_event_ids: migrated
+                    .disarmed_boundary_event_ids
+                    .into_iter()
+                    .map(|id| identifier(NodeId::new, id, "disarmed_boundary_event_id"))
+                    .collect::<Result<_, _>>()?,
+                armed_boundary_events: migrated
+                    .armed_boundary_events
+                    .into_iter()
+                    .map(|armed| {
+                        Ok(MigratedBoundarySubscription {
+                            boundary_event_id: identifier(
+                                NodeId::new,
+                                armed.boundary_event_id,
+                                "boundary_event_id",
+                            )?,
+                            attached_node_id: identifier(
+                                NodeId::new,
+                                armed.attached_node_id,
+                                "attached_node_id",
+                            )?,
+                            target_node_id: identifier(
+                                NodeId::new,
+                                armed.target_node_id,
+                                "target_node_id",
+                            )?,
+                            cancel_activity: armed.cancel_activity,
+                            trigger: boundary_trigger_from_wire(
+                                armed.trigger_kind,
+                                armed.trigger_reference,
+                            )?,
+                        })
+                    })
+                    .collect::<Result<_, EventCodecError>>()?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::TransactionCancelled(cancelled) => {
+            DomainEvent::TransactionCancelled {
+                transaction_node_id: identifier(
+                    NodeId::new,
+                    cancelled.transaction_node_id,
+                    "transaction_node_id",
+                )?,
+                scope_instance_id: identifier(
+                    ScopeInstanceId::new,
+                    cancelled.scope_instance_id,
+                    "scope_instance_id",
+                )?,
+                compensated_activity_ids: cancelled
+                    .compensated_activity_ids
+                    .into_iter()
+                    .map(|id| identifier(NodeId::new, id, "compensated_activity_id"))
+                    .collect::<Result<_, _>>()?,
+                handled_by_boundary_event_id: identifier(
+                    NodeId::new,
+                    cancelled.handled_by_boundary_event_id,
+                    "handled_by_boundary_event_id",
+                )?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::AdHocSubProcessEntered(entered) => {
+            DomainEvent::AdHocSubProcessEntered {
+                node_id: identifier(NodeId::new, entered.node_id, "node_id")?,
+                scope_instance_id: identifier(
+                    ScopeInstanceId::new,
+                    entered.scope_instance_id,
+                    "scope_instance_id",
+                )?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::AdHocActivityActivated(activated) => {
+            DomainEvent::AdHocActivityActivated {
+                ad_hoc_node_id: identifier(NodeId::new, activated.ad_hoc_node_id, "ad_hoc_node_id")?,
+                scope_instance_id: identifier(
+                    ScopeInstanceId::new,
+                    activated.scope_instance_id,
+                    "scope_instance_id",
+                )?,
+                activity_node_id: identifier(
+                    NodeId::new,
+                    activated.activity_node_id,
+                    "activity_node_id",
+                )?,
+                occurred_at_epoch_ms,
+            }
+        }
+        wire::event_envelope::Event::AdHocSubProcessCompleted(completed) => {
+            DomainEvent::AdHocSubProcessCompleted {
+                ad_hoc_node_id: identifier(NodeId::new, completed.ad_hoc_node_id, "ad_hoc_node_id")?,
+                scope_instance_id: identifier(
+                    ScopeInstanceId::new,
+                    completed.scope_instance_id,
+                    "scope_instance_id",
+                )?,
+                cancelled_activity_ids: completed
+                    .cancelled_activity_ids
+                    .into_iter()
+                    .map(|id| identifier(NodeId::new, id, "cancelled_activity_id"))
+                    .collect::<Result<_, _>>()?,
+                occurred_at_epoch_ms,
+            }
+        }
     };
     if let DomainEvent::WorkflowStarted { tenant_id, .. } = &event
         && tenant_id != &metadata_tenant_id
@@ -1227,6 +1442,7 @@ fn boundary_trigger_to_wire(trigger: &BoundaryTrigger) -> (wire::BoundaryTrigger
         BoundaryTrigger::Conditional { expression } => {
             (wire::BoundaryTriggerKind::Conditional, expression.clone())
         }
+        BoundaryTrigger::Cancel => (wire::BoundaryTriggerKind::Cancel, String::new()),
     }
 }
 
@@ -1294,6 +1510,7 @@ fn boundary_trigger_from_wire(
         Ok(wire::BoundaryTriggerKind::Conditional) => Ok(BoundaryTrigger::Conditional {
             expression: non_empty(reference, "boundary_trigger.reference")?,
         }),
+        Ok(wire::BoundaryTriggerKind::Cancel) => Ok(BoundaryTrigger::Cancel),
         _ => Err(EventCodecError::InvalidBoundaryTriggerKind(kind)),
     }
 }

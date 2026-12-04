@@ -10,8 +10,8 @@ mod identifiers;
 mod workflow;
 
 pub use agenda::{
-    AgendaOperation, ExecutionAgenda, ScopedVariableView, has_reachable_active_work_for_join,
-    write_scoped_variable,
+    AgendaOperation, ExecutionAgenda, MultiInstanceCountersView, OverlayVariableView,
+    ScopedVariableView, has_reachable_active_work_for_join, write_scoped_variable,
 };
 pub use configuration::{
     BoundaryRuntimePolicy, ConfigError, ConfigurationScope, DEFAULT_HISTORY_LEVEL,
@@ -29,16 +29,19 @@ pub use identifiers::{
     ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowVersion,
 };
 pub use workflow::{
-    ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow, ActiveExecutionScope,
-    ActiveMultiInstance, BooleanExpression, BoundaryEventDefinition, BoundaryTimerKind,
-    BoundaryTrigger, CaseDefinition, CaseLifecycle, CaseMilestoneDefinition, CasePlanItemKind,
-    CasePlanItemState, CasePlanItemStatus, CaseSentryDefinition, CaseStageDefinition,
-    CollectOperator, Command, ComparisonOperator, CompilationProfile, DecisionContext,
-    DecisionInput, DecisionOutput, DecisionRule, DecisionTable, DomainError, DomainEvent,
-    EndEventKind, EventBasedGatewayBranch, ExtensionProperty, ExtensionPropertyValue,
-    GatewayCoverage, GatewayCoverageDomain, GuardExpression, GuardedTransition, HitPolicy,
-    InstanceState, IntegerInterval, Lifecycle, LifecycleListener, ListenerEvent,
-    MultiInstanceDefinition, MultiInstanceMode, Node, NodeExecutionMetadata, OrderedFloat,
-    PendingGatewayJoin, ThrowEventTrigger, UnaryTest, VariableAggregation, WorkflowDefinition,
-    WorkflowExecutionContracts, WorkflowValue, WorkflowValueType, decide, evolve, rehydrate,
+    ActiveAdHocSubProcess, ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow,
+    ActiveExecutionScope, ActiveMultiInstance, AdHocOrdering, BooleanExpression,
+    BoundaryEventDefinition, BoundaryTimerKind, BoundaryTrigger, CaseDefinition, CaseLifecycle,
+    CaseMilestoneDefinition, CasePlanItemKind, CasePlanItemState, CasePlanItemStatus,
+    CaseSentryDefinition, CaseStageDefinition, CollectOperator, Command, ComparisonOperator,
+    CompilationProfile, DecisionContext, DecisionInput, DecisionOutput, DecisionRule,
+    DecisionTable, DomainError, DomainEvent, EndEventKind, EventBasedGatewayBranch,
+    ExtensionProperty, ExtensionPropertyValue, GatewayCoverage, GatewayCoverageDomain,
+    GuardExpression, GuardedTransition, HitPolicy, InstanceState, IntegerInterval, Lifecycle,
+    LifecycleListener, ListenerEvent, MigratedBoundarySubscription, MigrationValidationIssue,
+    MigrationValidationReport, MultiInstanceDefinition, MultiInstanceMode, Node,
+    NodeExecutionMetadata, OrderedFloat, PendingGatewayJoin, ProcessMigrationPlan,
+    StandardLoopDefinition, ThrowEventTrigger, UnaryTest, VariableAggregation, WorkflowDefinition,
+    WorkflowExecutionContracts, WorkflowValue, WorkflowValueType, decide, decide_migration, evolve,
+    rehydrate, validate_migration_plan,
 };

@@ -28,6 +28,9 @@ message CommandEnvelope {
     CancelWorkflow cancel_workflow = 22;
     SetVariables set_variables = 23;
     CompleteCallActivity complete_call_activity = 24;
+    MigrateProcessInstance migrate_process_instance = 25;
+    ActivateAdHocActivity activate_ad_hoc_activity = 26;
+    CompleteAdHocSubProcess complete_ad_hoc_sub_process = 27;
   }
   string encryption_key_scope = 12;
   bpmp.authorization.v1.AuthorizationContext authorization_context = 13;
@@ -78,6 +81,28 @@ message CompleteCallActivity {
   string child_instance_id = 2;
   repeated WorkflowVariable outputs = 3;
   string error_code = 4;
+}
+
+message ActivityMigrationMapping {
+  string from_node_id = 1;
+  string to_node_id = 2;
+}
+
+message MigrateProcessInstance {
+  string target_workflow_version = 1;
+  repeated ActivityMigrationMapping activity_mappings = 2;
+  repeated WorkflowVariable additional_variables = 3;
+  bool update_boundary_subscriptions = 4;
+}
+
+message ActivateAdHocActivity {
+  string ad_hoc_node_id = 1;
+  string activity_node_id = 2;
+  repeated WorkflowVariable input_variables = 3;
+}
+
+message CompleteAdHocSubProcess {
+  string ad_hoc_node_id = 1;
 }
 
 message CompleteMultiInstanceIteration {
@@ -161,6 +186,11 @@ message EventEnvelope {
     EscalationPropagated escalation_propagated = 48;
     CompensationTriggered compensation_triggered = 49;
     LifecycleListenerTriggered lifecycle_listener_triggered = 50;
+    ProcessInstanceMigrated process_instance_migrated = 51;
+    TransactionCancelled transaction_cancelled = 52;
+    AdHocSubProcessEntered ad_hoc_sub_process_entered = 53;
+    AdHocActivityActivated ad_hoc_activity_activated = 54;
+    AdHocSubProcessCompleted ad_hoc_sub_process_completed = 55;
   }
 }
 
@@ -356,6 +386,39 @@ message LifecycleListenerTriggered {
   string implementation_version = 4;
 }
 
+message ProcessInstanceMigrated {
+  string from_workflow_version = 1;
+  string to_workflow_version = 2;
+  repeated ActivityMigrationMapping applied_mappings = 3;
+  repeated WorkflowVariable additional_variables = 4;
+  repeated string disarmed_boundary_event_ids = 5;
+  repeated BoundaryEventArmed armed_boundary_events = 6;
+}
+
+message TransactionCancelled {
+  string transaction_node_id = 1;
+  string scope_instance_id = 2;
+  repeated string compensated_activity_ids = 3;
+  string handled_by_boundary_event_id = 4;
+}
+
+message AdHocSubProcessEntered {
+  string node_id = 1;
+  string scope_instance_id = 2;
+}
+
+message AdHocActivityActivated {
+  string ad_hoc_node_id = 1;
+  string scope_instance_id = 2;
+  string activity_node_id = 3;
+}
+
+message AdHocSubProcessCompleted {
+  string ad_hoc_node_id = 1;
+  string scope_instance_id = 2;
+  repeated string cancelled_activity_ids = 3;
+}
+
 message WorkflowCompleted {}
 
 message WorkflowTerminatedForCompliance {
@@ -476,6 +539,7 @@ enum BoundaryTriggerKind {
   BOUNDARY_TRIGGER_KIND_SIGNAL = 6;
   BOUNDARY_TRIGGER_KIND_ESCALATION = 7;
   BOUNDARY_TRIGGER_KIND_CONDITIONAL = 8;
+  BOUNDARY_TRIGGER_KIND_CANCEL = 9;
 }
 
 message BoundaryEventArmed {
@@ -549,6 +613,14 @@ message WorkflowSnapshot {
   repeated ActiveChildWorkflow active_child_workflows = 26;
   string suspended_active_node_id = 27;
   repeated NodeLoopCounter node_loop_counters = 28;
+  repeated ActiveAdHocSubProcess active_ad_hoc_sub_processes = 29;
+}
+
+message ActiveAdHocSubProcess {
+  string node_id = 1;
+  string scope_instance_id = 2;
+  repeated string active_activity_ids = 3;
+  repeated string completed_activity_ids = 4;
 }
 
 message ActiveCase {
@@ -588,6 +660,12 @@ message ActiveMultiInstance {
   repeated uint32 active_iterations = 9;
   repeated uint32 completed_iterations = 10;
   repeated MultiInstanceIterationOutput iteration_outputs = 11;
+  repeated MultiInstanceIterationScope iteration_scopes = 12;
+}
+
+message MultiInstanceIterationScope {
+  uint32 iteration = 1;
+  string scope_instance_id = 2;
 }
 
 message MultiInstanceIterationOutput {
@@ -612,6 +690,9 @@ message ActiveExecutionScope {
   optional string parent_scope_instance_id = 4;
   uint64 invocation = 5;
   repeated WorkflowVariable local_variables = 6;
+  optional uint32 iteration = 7;
+  bool retained_for_compensation = 8;
+  repeated string completed_activities = 9;
 }
 
 message ScopeInvocationCounter {
@@ -640,6 +721,9 @@ service EngineManagementService {
   rpc ListActiveTimers(ListActiveTimersRequest) returns (ListActiveTimersResponse);
   rpc ReplayDeadLetter(ReplayDeadLetterRequest) returns (ReplayDeadLetterResponse);
   rpc RunCompensation(RunCompensationRequest) returns (RunCompensationResponse);
+  rpc ValidateProcessMigration(ValidateProcessMigrationRequest) returns (ValidateProcessMigrationResponse);
+  rpc MigrateProcessInstance(MigrateProcessInstanceRequest) returns (MigrateProcessInstanceResponse);
+  rpc RunLifecycleMaintenance(RunLifecycleMaintenanceRequest) returns (RunLifecycleMaintenanceResponse);
 }
 
 enum ManagementSignalKind {
@@ -728,4 +812,71 @@ message RunCompensationResponse {
   bool executed = 1;
   string ledger_entry_id = 2;
   string compensation_handler_id = 3;
+}
+
+message MigrationValidationIssue {
+  string code = 1;
+  string node_id = 2;
+  string detail = 3;
+}
+
+message ValidateProcessMigrationRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  string workflow_type = 3;
+  string source_workflow_version = 4;
+  string target_workflow_version = 5;
+  repeated ActivityMigrationMapping activity_mappings = 6;
+  bool update_boundary_subscriptions = 7;
+}
+
+message ValidateProcessMigrationResponse {
+  bool valid = 1;
+  repeated MigrationValidationIssue issues = 2;
+  repeated ActivityMigrationMapping resolved_mappings = 3;
+}
+
+message MigrateProcessInstanceRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  string workflow_type = 3;
+  string source_workflow_version = 4;
+  string target_workflow_version = 5;
+  repeated ActivityMigrationMapping activity_mappings = 6;
+  repeated WorkflowVariable additional_variables = 7;
+  bool update_boundary_subscriptions = 8;
+  string command_id = 9;
+  string idempotency_key = 10;
+  uint64 occurred_at_epoch_ms = 11;
+}
+
+message MigrateProcessInstanceResponse {
+  bool migrated = 1;
+  uint64 committed_sequence = 2;
+  string target_workflow_version = 3;
+}
+
+message RunLifecycleMaintenanceRequest {
+  uint64 now_epoch_ms = 1;
+  bool prune_pre_snapshot_events = 2;
+  uint64 keep_tail_events_before_snapshot = 3;
+  uint64 completed_instance_ttl_ms = 4;
+  uint64 outbox_retain_tail_records = 5;
+  uint64 idempotency_ttl_ms = 6;
+  uint64 dedup_ttl_ms = 7;
+  uint64 boundary_signal_ttl_ms = 8;
+  uint32 max_records_per_run = 9;
+  bool compact_after_prune = 10;
+}
+
+message RunLifecycleMaintenanceResponse {
+  uint64 pruned_pre_snapshot_events = 1;
+  uint64 archived_completed_instances = 2;
+  uint64 pruned_completed_events = 3;
+  uint64 pruned_completed_snapshots = 4;
+  uint64 pruned_outbox_records = 5;
+  uint64 pruned_idempotency_records = 6;
+  uint64 pruned_dedup_records = 7;
+  uint64 pruned_boundary_signals = 8;
+  repeated string compacted_column_families = 9;
 }

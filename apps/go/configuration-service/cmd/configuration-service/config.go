@@ -34,15 +34,17 @@ type tlsConfig struct {
 }
 
 type identityConfig struct {
-	JWKSPath         string   `json:"jwks_path"`
-	Issuers          []string `json:"issuers"`
-	Audiences        []string `json:"audiences"`
-	Algorithms       []string `json:"algorithms"`
-	MaxTokenBytes    int      `json:"max_token_bytes"`
-	MaxJWKSKeys      int      `json:"max_jwks_keys"`
-	ClockSkewMS      int64    `json:"clock_skew_ms"`
-	ReadCapability   string   `json:"read_capability"`
-	ManageCapability string   `json:"manage_capability"`
+	JWKSPath         string            `json:"jwks_path"`
+	Issuers          []string          `json:"issuers"`
+	Audiences        []string          `json:"audiences"`
+	Algorithms       []string          `json:"algorithms"`
+	MaxTokenBytes    int               `json:"max_token_bytes"`
+	MaxJWKSKeys      int               `json:"max_jwks_keys"`
+	ClockSkewMS      int64             `json:"clock_skew_ms"`
+	ReadCapability   string            `json:"read_capability"`
+	ManageCapability string            `json:"manage_capability"`
+	WorkloadID       string            `json:"workload_id,omitempty"`
+	InternalKeys     map[string]string `json:"internal_keys,omitempty"`
 }
 
 type grpcConfig struct {

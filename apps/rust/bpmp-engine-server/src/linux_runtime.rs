@@ -42,8 +42,8 @@ use bpmp_engine::{
     CompensationRuntimeError, CompensationStorePort, ConfigurationLookup,
     ConfigurationProviderPort, DeadLetterEntry, DeadLetterReplayError,
     DeadLetterReplayExecutorPort, DeadLetterReplayRuntime, EmbeddedAuthorizationProvider, Engine,
-    EngineBoundaryCommandDispatcher, GrpcEngineCommandService, GrpcEngineGovernanceService,
-    GrpcEngineHistoryService, GrpcEngineManagementService, GrpcRemoteWorkerDispatchService,
+    EngineBoundaryCommandDispatcher, EngineProcessMigrationService, GrpcEngineCommandService,
+    GrpcEngineGovernanceService, GrpcEngineHistoryService, GrpcEngineManagementService, GrpcRemoteWorkerDispatchService,
     GrpcTransportConfig, LoadedInstance, LocalTaskActivation, LocalTaskCompletionDispatcherPort,
     LocalTaskExecutionOutcome, LocalTaskExecutorPort, LocalTaskKind, LocalTaskRetryPolicy,
     LocalTaskRetryPolicyHandle, LocalTaskRuntime, LocalTaskRuntimeError, OutboxBoundaryEventSource,
@@ -1071,10 +1071,27 @@ pub async fn run(path: PathBuf) -> Result<()> {
             "/bpmp.engine.v1.EngineManagementService/ListActiveTimers".into(),
             "/bpmp.engine.v1.EngineManagementService/ReplayDeadLetter".into(),
             "/bpmp.engine.v1.EngineManagementService/RunCompensation".into(),
+            "/bpmp.engine.v1.EngineManagementService/ValidateProcessMigration".into(),
+            "/bpmp.engine.v1.EngineManagementService/MigrateProcessInstance".into(),
+            "/bpmp.engine.v1.EngineManagementService/RunLifecycleMaintenance".into(),
         ],
     )
     .map_err(anyhow::Error::msg)
     .context("build Engine management workload authorization")?;
+    let migration_credentials = DispatchCredentialProvider::load(&config, registry.clone())?;
+    let migration_engine = Engine::with_runtime_registry(
+        registry.clone(),
+        raft_store.clone(),
+        authorization.clone(),
+        registry.clone(),
+    );
+    let migration_branch_resolver: Option<Arc<dyn BranchScopeResolverPort>> = branch_scope_resolver
+        .as_ref()
+        .map(|resolver| resolver.clone() as Arc<dyn BranchScopeResolverPort>);
+    let migration_service = Arc::new(
+        EngineProcessMigrationService::new(migration_engine, registry.clone(), migration_credentials)
+            .with_branch_scope_resolver(migration_branch_resolver),
+    );
     let dead_letter_runtime = Arc::new(DeadLetterReplayRuntime::new(
         raft_store.clone(),
         Arc::new(RemoteTaskDeadLetterReplayExecutor {
@@ -1103,6 +1120,8 @@ pub async fn run(path: PathBuf) -> Result<()> {
         compensation_runtime,
     )
     .with_workload_authorization(management_authorization)
+    .with_migration_service(migration_service)
+    .with_lifecycle_maintenance(store.clone())
     .into_server(
         config.grpc.max_decoding_bytes,
         config.grpc.max_encoding_bytes,
@@ -2051,6 +2070,7 @@ where
                 node_id: request.parent_call_activity_node_id.clone(),
                 child_instance_id: request.child_instance_id.clone(),
                 outputs: request.outputs.clone(),
+                error_code: None,
                 occurred_at_epoch_ms: request.occurred_at_epoch_ms,
             },
             source: bpmp_engine::BoundaryDispatchSource::Timer,

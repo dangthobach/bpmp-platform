@@ -151,6 +151,67 @@ impl VariableLookup for ScopedVariableView<'_> {
     }
 }
 
+/// Zero-allocation read-only overlay combining a higher-precedence map over a base [`VariableLookup`].
+pub struct OverlayVariableView<'a, V: VariableLookup + ?Sized> {
+    overlay: &'a BTreeMap<String, WorkflowValue>,
+    base: &'a V,
+}
+
+impl<'a, V: VariableLookup + ?Sized> OverlayVariableView<'a, V> {
+    #[must_use]
+    pub const fn new(overlay: &'a BTreeMap<String, WorkflowValue>, base: &'a V) -> Self {
+        Self { overlay, base }
+    }
+}
+
+impl<V: VariableLookup + ?Sized> VariableLookup for OverlayVariableView<'_, V> {
+    fn get_variable(&self, name: &str) -> Option<&WorkflowValue> {
+        self.overlay
+            .get(name)
+            .or_else(|| self.base.get_variable(name))
+    }
+}
+
+/// Zero-allocation read-only view overlaying standard BPMN multi-instance counters on a base lookup.
+pub struct MultiInstanceCountersView<'a, V: VariableLookup + ?Sized> {
+    nr_of_instances: WorkflowValue,
+    nr_of_active_instances: WorkflowValue,
+    nr_of_completed_instances: WorkflowValue,
+    nr_of_terminated_instances: WorkflowValue,
+    base: &'a V,
+}
+
+impl<'a, V: VariableLookup + ?Sized> MultiInstanceCountersView<'a, V> {
+    #[must_use]
+    pub const fn new(
+        nr_of_instances: i64,
+        nr_of_active_instances: i64,
+        nr_of_completed_instances: i64,
+        nr_of_terminated_instances: i64,
+        base: &'a V,
+    ) -> Self {
+        Self {
+            nr_of_instances: WorkflowValue::Integer(nr_of_instances),
+            nr_of_active_instances: WorkflowValue::Integer(nr_of_active_instances),
+            nr_of_completed_instances: WorkflowValue::Integer(nr_of_completed_instances),
+            nr_of_terminated_instances: WorkflowValue::Integer(nr_of_terminated_instances),
+            base,
+        }
+    }
+}
+
+impl<V: VariableLookup + ?Sized> VariableLookup for MultiInstanceCountersView<'_, V> {
+    fn get_variable(&self, name: &str) -> Option<&WorkflowValue> {
+        match name {
+            "nrOfInstances" => Some(&self.nr_of_instances),
+            "nrOfActiveInstances" => Some(&self.nr_of_active_instances),
+            "nrOfCompletedInstances" => Some(&self.nr_of_completed_instances),
+            "nrOfTerminatedInstances" => Some(&self.nr_of_terminated_instances),
+            _ => self.base.get_variable(name),
+        }
+    }
+}
+
 /// Writes a variable following Flowable's `VariableScopeImpl` semantics:
 /// - When `local == true` and `scope_id` is `Some`, writes directly into that scope.
 /// - When `local == false`, updates the nearest enclosing scope that already defines
@@ -257,11 +318,19 @@ fn build_reverse_adjacency(definition: &WorkflowDefinition) -> BTreeMap<NodeId, 
                 .or_default()
                 .push(node_id.clone());
         }
-        if let Node::SubProcess { end, next, .. } = node {
+        if let Node::SubProcess { end, next, .. } | Node::Transaction { end, next, .. } = node {
             reverse
                 .entry(next.clone())
                 .or_default()
                 .push(end.clone());
+        }
+        if let Node::AdHocSubProcess { activities, next, .. } = node {
+            for activity in activities {
+                reverse
+                    .entry(next.clone())
+                    .or_default()
+                    .push(activity.clone());
+            }
         }
     }
     reverse
