@@ -57,6 +57,8 @@ func TestPostgresExtendedQueryAPIs(t *testing.T) {
 		"008_authorization_branch_ancestry.sql",
 		"009_authorization_policy_bundle_state.sql",
 		"010_saved_dashboards.sql",
+		"011_instance_keywords.sql",
+		"012_instance_project_id.sql",
 	}
 	for pass := 1; pass <= 2; pass++ {
 		for _, file := range migrations {

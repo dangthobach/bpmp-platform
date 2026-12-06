@@ -49,8 +49,8 @@ func TestRuntimeDeploymentPostgresQueueLeaseAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	sort.Strings(migrations)
-	if len(migrations) != 7 {
-		t.Fatalf("expected 7 authoring migrations, found %d in %s", len(migrations), migrationDir)
+	if len(migrations) < 9 {
+		t.Fatalf("expected at least 9 authoring migrations, found %d in %s", len(migrations), migrationDir)
 	}
 	for _, migration := range migrations {
 		sql, readErr := os.ReadFile(migration)

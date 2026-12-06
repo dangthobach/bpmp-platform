@@ -1,6 +1,6 @@
 -- Keep the latest verified policy bundle per tenant so evaluator state survives
 -- process restarts and is durable before a Kafka publication is acknowledged.
-CREATE TABLE projection_authorization_policy_bundle_state (
+CREATE TABLE IF NOT EXISTS projection_authorization_policy_bundle_state (
     tenant_id TEXT PRIMARY KEY CHECK (length(tenant_id) BETWEEN 1 AND 200),
     bundle_sequence BIGINT NOT NULL CHECK (bundle_sequence > 0),
     catalog_version BIGINT NOT NULL CHECK (catalog_version > 0),

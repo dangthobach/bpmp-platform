@@ -91,7 +91,7 @@ func (s *Store) applyInstance(
 		_, err = tx.Exec(ctx, `INSERT INTO workflow_instance_read_models
 			(tenant_id,instance_id,workflow_type,workflow_version,status,active_node_id,last_event_sequence,
 			 started_at,updated_at,config_version,policy_version,initiator_actor_id,resource_branch_id,resource_branch_ancestry,organization_version,project_id)
-			VALUES($1,$2,$3,$4,'ACTIVE',$5,$6,$7,$7,$8,$9,$10,NULLIF($11,''),$12,$13,NULLIF($14,''))`,
+			VALUES($1,$2,$3,$4,'ACTIVE',$5,$6,$7,$7,$8,$9,$10,NULLIF($11,''),$12,$13,$14)`,
 			event.TenantID, event.InstanceID, event.WorkflowType, event.WorkflowVersion,
 			event.NodeID, event.Sequence, event.OccurredAt, event.ConfigVersion, event.PolicyVersion,
 			event.ActorID, event.ResourceBranchID, ancestry, int64(event.OrganizationVersion), event.ProjectID)

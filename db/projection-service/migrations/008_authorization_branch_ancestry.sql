@@ -6,6 +6,7 @@ ALTER TABLE workflow_instance_read_models
     ADD COLUMN IF NOT EXISTS organization_version BIGINT NOT NULL DEFAULT 0;
 
 ALTER TABLE workflow_instance_read_models
+    DROP CONSTRAINT IF EXISTS workflow_instance_branch_ancestry_revision_check,
     ADD CONSTRAINT workflow_instance_branch_ancestry_revision_check
     CHECK (
         (cardinality(resource_branch_ancestry) = 0 AND organization_version = 0)

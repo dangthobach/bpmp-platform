@@ -78,7 +78,7 @@ func (s *Store) ProjectActivation(ctx context.Context, activation domain.Activat
 	_, err = tx.Exec(ctx, `INSERT INTO work_items
         (tenant_id,work_item_id,activation_event_id,instance_id,workflow_type,workflow_version,node_id,task_type,
          assignment_policy_ref,assignee_id,candidate_group,form_key,status,sla_deadline,escalation_policy_ref,delegation_depth,version,created_at,updated_at,project_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,$14,NULLIF($15,''),$16,$17,$18,$18,NULLIF($19,''))`,
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,$14,NULLIF($15,''),$16,$17,$18,$18,$19)`,
 		item.TenantID, item.ID, item.ActivationEventID, item.InstanceID, item.WorkflowType, item.WorkflowVersion,
 		item.NodeID, item.TaskType, item.AssignmentPolicyRef, item.Assignment.AssigneeID, item.Assignment.CandidateGroup,
 		item.FormKey, item.Status, item.SLADeadline, item.EscalationPolicyRef, item.DelegationDepth, item.Version, item.CreatedAt, item.ProjectID)

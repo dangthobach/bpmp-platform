@@ -59,7 +59,7 @@ func TestPostgresAuthorizedQueryLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	for _, file := range []string{"001_projection.sql", "002_completed_process_query.sql", "004_query_text_transforms.sql"} {
+	for _, file := range []string{"001_projection.sql", "002_completed_process_query.sql", "004_query_text_transforms.sql", "007_authorization_resource_branch.sql", "008_authorization_branch_ancestry.sql", "011_instance_keywords.sql", "012_instance_project_id.sql"} {
 		data, readErr := os.ReadFile(filepath.Join("../../../../../../db/projection-service/migrations", file))
 		if readErr != nil {
 			t.Fatal(readErr)
