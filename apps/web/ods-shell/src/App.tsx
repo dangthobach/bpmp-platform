@@ -10,7 +10,7 @@ import { federationRuntime } from "./federation/runtime";
 import { RemoteSlot } from "./federation/RemoteSlot";
 import { filterRemotesByCapabilities, navigateShell, resolveRemoteForPath } from "./navigation";
 import { WorkspaceSidebar, formatRemoteName } from "./components/WorkspaceSidebar";
-import { WorkspaceNavbar } from "./components/WorkspaceNavbar";
+import { WorkspaceNavbar, type NavbarProjectOption } from "./components/WorkspaceNavbar";
 
 type CatalogState =
   | { status: "loading" }
@@ -30,8 +30,16 @@ export function App(): ReactNode {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [moduleSearch, setModuleSearch] = useState("");
+  const [projects, setProjects] = useState<NavbarProjectOption[]>([]);
+  const [activeProjectId, setActiveProjectIdState] = useState("");
   const config = bootstrap?.config;
   const session = auth.status === "authenticated" ? auth.session : null;
+  const setActiveProjectId = (projectId: string) => {
+    setActiveProjectIdState(projectId);
+    if (session && typeof window !== "undefined") {
+      window.localStorage.setItem(`ods-shell:project:${session.tenantId}`, projectId);
+    }
+  };
   const platform = useMemo<PlatformServices>(() => ({
     callApi: createCallApi({
       defaultTimeoutMs: config?.apiTimeoutMs ?? 15_000,
@@ -42,7 +50,28 @@ export function App(): ReactNode {
     navigate: navigateShell,
     reportError,
     session,
-  }), [config?.apiTimeoutMs, config?.maxApiResponseBytes, session]);
+    activeProjectId,
+    setActiveProjectId,
+  }), [config?.apiTimeoutMs, config?.maxApiResponseBytes, session, activeProjectId]);
+
+  useEffect(() => {
+    if (!session) {
+      setProjects([]);
+      setActiveProjectIdState("");
+      return;
+    }
+    const saved = typeof window !== "undefined" ? (window.localStorage.getItem(`ods-shell:project:${session.tenantId}`) ?? "") : "";
+    setActiveProjectIdState(saved);
+    let active = true;
+    void platform.callApi<{ projects?: NavbarProjectOption[]; items?: NavbarProjectOption[] }>({
+      method: "GET",
+      path: "/v1/authoring/projects?limit=100",
+    }).then((res) => {
+      if (!active || !res.ok) return;
+      setProjects(res.data.projects ?? res.data.items ?? []);
+    });
+    return () => { active = false; };
+  }, [session?.tenantId]);
 
   useEffect(() => {
     let active = true;
@@ -183,6 +212,9 @@ export function App(): ReactNode {
         tenantTitle={session ? `${tenantLabel} · ${session.tenantId}` : undefined}
         actorLabel={actorLabel}
         actorTitle={session ? `${actorLabel} · ${session.actorId}` : undefined}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onSelectProject={setActiveProjectId}
         onModuleSearch={setModuleSearch}
         onRefresh={() => setAttempt((value) => value + 1)}
         onOpenNotifications={notificationRemote ? () => {

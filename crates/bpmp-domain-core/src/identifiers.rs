@@ -55,6 +55,7 @@ identifier!(KeyScope);
 identifier!(NodeId);
 identifier!(PolicyVersion);
 identifier!(PlanItemId);
+identifier!(ProjectId);
 identifier!(ScopeInstanceId);
 identifier!(SentryId);
 identifier!(TaskType);

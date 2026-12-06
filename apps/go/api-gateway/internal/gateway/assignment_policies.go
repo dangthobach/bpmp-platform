@@ -41,7 +41,8 @@ func (h *Handler) listAssignmentPolicies(w http.ResponseWriter, r *http.Request)
 		func(ctx context.Context) (*humanv1.ListAssignmentPoliciesResponse, error) {
 			return client.ListAssignmentPolicies(ctx, &humanv1.ListAssignmentPoliciesRequest{
 				TenantId: scope.tenantID, PageSize: pageSize, PageToken: r.URL.Query().Get("page_token"),
-				WorkflowType: r.URL.Query().Get("workflow_type"), WorkflowVersion: r.URL.Query().Get("workflow_version"), ActorProof: actorProof(scope),
+				WorkflowType: r.URL.Query().Get("workflow_type"), WorkflowVersion: r.URL.Query().Get("workflow_version"),
+				ProjectId: r.URL.Query().Get("project_id"), ActorProof: actorProof(scope),
 			})
 		})
 	if err != nil {

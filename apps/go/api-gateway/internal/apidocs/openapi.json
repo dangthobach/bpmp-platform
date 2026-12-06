@@ -1263,7 +1263,7 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 65536,
-                    "description": "JSON object with schema_version 1 and 1–24 typed widget entries. Stores configuration only; query results are not persisted."
+                    "description": "JSON object with schema_version 1 and 1\u201324 typed widget entries. Stores configuration only; query results are not persisted."
                   }
                 }
               }
@@ -4982,6 +4982,338 @@
           }
         },
         "x-capability": "task.read"
+      }
+    },
+    "/v1/authoring/projects": {
+      "get": {
+        "operationId": "listProjects",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "List authoring projects",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createProject",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Create authoring project",
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/v1/authoring/projects/{projectID}": {
+      "get": {
+        "operationId": "getProject",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Get authoring project",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateProject",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Update authoring project",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "archiveProject",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Archive authoring project",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/authoring/keyword-profiles/resolve": {
+      "get": {
+        "operationId": "resolveKeywordProfile",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Resolve effective keyword profile",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/authoring/keyword-profiles": {
+      "get": {
+        "operationId": "listKeywordProfiles",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "List keyword profiles",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createKeywordProfile",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Create keyword profile",
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/v1/authoring/keyword-profiles/{profileID}": {
+      "get": {
+        "operationId": "getKeywordProfile",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Get keyword profile",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateKeywordProfile",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Update keyword profile",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteKeywordProfile",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Delete keyword profile",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/authoring/keyword-profile-assignments": {
+      "get": {
+        "operationId": "listKeywordProfileAssignments",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "List keyword profile assignments",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createKeywordProfileAssignment",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Create keyword profile assignment",
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/v1/authoring/keyword-profile-assignments/{assignmentID}": {
+      "put": {
+        "operationId": "updateKeywordProfileAssignment",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Update keyword profile assignment",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteKeywordProfileAssignment",
+        "tags": [
+          "Authoring"
+        ],
+        "summary": "Delete keyword profile assignment",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/process-instances/{instanceID}": {
+      "get": {
+        "operationId": "getProcessInstance",
+        "tags": [
+          "Process Query"
+        ],
+        "summary": "Get workflow instance read model",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/batches": {
+      "post": {
+        "operationId": "createBatchOperation",
+        "summary": "Create a tenant+project scoped batch operation",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listBatchOperations",
+        "summary": "List batch operations for a project",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/batches/{batchID}": {
+      "get": {
+        "operationId": "getBatchOperation",
+        "summary": "Get batch operation status and receipts",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/batches/{batchID}/cancel": {
+      "post": {
+        "operationId": "cancelBatchOperation",
+        "summary": "Cancel a running batch operation",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/instances/{instanceID}/modify": {
+      "post": {
+        "operationId": "modifyWorkflowInstance",
+        "summary": "Modify active tokens and variables on a workflow instance",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/instances/{instanceID}/migrate": {
+      "post": {
+        "operationId": "migrateProcessInstance",
+        "summary": "Migrate a workflow instance to a target version",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/signals/broadcast": {
+      "post": {
+        "operationId": "broadcastSignal",
+        "summary": "Broadcast a signal across tenant/project instances",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/timers": {
+      "get": {
+        "operationId": "listActiveTimers",
+        "summary": "List active boundary/intermediate timers",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/engine/timers/reschedule": {
+      "post": {
+        "operationId": "rescheduleTimer",
+        "summary": "Reschedule an active timer fire timestamp",
+        "tags": [
+          "Engine Management"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     }
   },

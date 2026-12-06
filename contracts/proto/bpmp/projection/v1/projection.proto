@@ -20,6 +20,9 @@ message WorkflowInstanceReadModel {
   bool is_deleted = 13;
   uint64 version = 14;
   string initiator_actor_id = 15;
+  string record_code = 16;
+  string custom_attributes_json = 17;
+  string project_id = 18;
 }
 
 message GetWorkflowInstanceRequest {
@@ -90,6 +93,9 @@ enum ProcessField {
   PROCESS_FIELD_INITIATOR_ACTOR_ID = 14;
   PROCESS_FIELD_EVENT_COUNT = 15;
   PROCESS_FIELD_IS_DELETED = 16;
+  PROCESS_FIELD_RECORD_CODE = 17;
+  PROCESS_FIELD_CUSTOM_ATTRIBUTE = 18;
+  PROCESS_FIELD_PROJECT_ID = 19;
 }
 
 enum QueryScope {
@@ -174,6 +180,7 @@ message ProcessPredicate {
   QueryValue coalesce_value = 5;
   NumericTransform numeric_transform = 6;
   DateTransform date_transform = 7;
+  string attribute_key = 8;
 }
 
 message EventPredicate {
@@ -226,6 +233,7 @@ message ProcessSort {
   QueryValue coalesce_value = 4;
   NumericTransform numeric_transform = 5;
   DateTransform date_transform = 6;
+  string attribute_key = 7;
 }
 
 message QueryCompletedProcessesRequest {

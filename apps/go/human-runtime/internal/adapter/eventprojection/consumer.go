@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
@@ -40,7 +41,9 @@ func (c *Consumer) Handle(ctx context.Context, payload []byte) error {
 			WorkflowVersion: metadata.GetWorkflowVersion(), NodeID: event.UserTaskActivated.GetNodeId(),
 			TaskType:            event.UserTaskActivated.GetTaskType(),
 			AssignmentPolicyRef: event.UserTaskActivated.GetAssignmentPolicyRef(),
-			FormKey:             event.UserTaskActivated.GetFormKey(), OccurredAt: occurredAt,
+			FormKey:             event.UserTaskActivated.GetFormKey(),
+			ProjectID:           strings.TrimSpace(metadata.GetProjectId()),
+			OccurredAt:          occurredAt,
 		})
 		return err
 	case *enginev1.EventEnvelope_UserTaskCompleted:

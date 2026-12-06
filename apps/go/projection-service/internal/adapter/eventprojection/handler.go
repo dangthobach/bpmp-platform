@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
@@ -56,6 +57,7 @@ func mapEvent(envelope *enginev1.EventEnvelope) (application.InstanceEvent, erro
 	event := application.InstanceEvent{
 		EventID:         metadata.GetEventId(),
 		TenantID:        metadata.GetTenantId(),
+		ProjectID:       strings.TrimSpace(metadata.GetProjectId()),
 		InstanceID:      metadata.GetInstanceId(),
 		WorkflowType:    metadata.GetWorkflowType(),
 		WorkflowVersion: metadata.GetWorkflowVersion(),
@@ -122,6 +124,11 @@ func mapEvent(envelope *enginev1.EventEnvelope) (application.InstanceEvent, erro
 		event.NodeID = value.CaseActivated.GetCaseId()
 	case *enginev1.EventEnvelope_WorkflowCompleted, *enginev1.EventEnvelope_CaseCompleted:
 		event.Kind = application.EventCompleted
+	case *enginev1.EventEnvelope_WorkflowInstanceModified:
+		if len(value.WorkflowInstanceModified.GetActivatedNodeIds()) > 0 {
+			event.Kind = application.EventNodeActivated
+			event.NodeID = value.WorkflowInstanceModified.GetActivatedNodeIds()[0]
+		}
 	case *enginev1.EventEnvelope_WorkflowTerminatedForCompliance:
 		event.Kind = application.EventTerminatedForCompliance
 	}

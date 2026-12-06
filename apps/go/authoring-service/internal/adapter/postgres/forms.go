@@ -26,7 +26,7 @@ func (s *Store) ListForms(ctx context.Context, tenantID, search, pageToken strin
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(form_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, search, cursorID, limit+1)
+	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(form_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, search, cursorID, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -35,7 +35,7 @@ func (s *Store) ListForms(ctx context.Context, tenantID, search, pageToken strin
 	for rows.Next() {
 		var f application.FormDefinition
 		var id, tid uuid.UUID
-		if err = rows.Scan(&id, &tid, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt); err != nil {
+		if err = rows.Scan(&id, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt); err != nil {
 			return nil, "", err
 		}
 		f.ID = id.String()
@@ -64,7 +64,7 @@ func (s *Store) GetForm(ctx context.Context, tenantID, formID string) (applicati
 	}
 	var f application.FormDefinition
 	var fid, tid uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT id,tenant_id,form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id).Scan(&fid, &tid, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt)
+	err = s.pool.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id).Scan(&fid, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, application.FormDraft{}, application.ErrNotFound
 	}
@@ -90,7 +90,7 @@ func (s *Store) GetFormByKey(ctx context.Context, tenantID, formKey string) (app
 	var f application.FormDefinition
 	var v application.FormVersion
 	var fid, tid, vid, created uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT f.id,f.tenant_id,f.form_key,f.name,f.status,f.revision,f.latest_version_id::text,f.updated_at,v.id,v.version_num,v.source_revision,v.schema_json::text,v.ui_schema_json::text,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM form_definitions f JOIN form_versions v ON v.tenant_id=f.tenant_id AND v.id=f.latest_version_id WHERE f.tenant_id=$1 AND f.form_key=$2 AND f.status='PUBLISHED' AND NOT f.is_deleted`, tenant, formKey).Scan(&fid, &tid, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt, &vid, &v.VersionNum, &v.SourceRevision, &v.SchemaJSON, &v.UISchemaJSON, &v.ContentHash, &created, &v.CreatedAt, &v.VersionTag, &v.Summary)
+	err = s.pool.QueryRow(ctx, `SELECT f.id,f.tenant_id,COALESCE(f.project_id::text,''),f.form_key,f.name,f.status,f.revision,f.latest_version_id::text,f.updated_at,v.id,v.version_num,v.source_revision,v.schema_json::text,v.ui_schema_json::text,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM form_definitions f JOIN form_versions v ON v.tenant_id=f.tenant_id AND v.id=f.latest_version_id WHERE f.tenant_id=$1 AND f.form_key=$2 AND f.status='PUBLISHED' AND NOT f.is_deleted`, tenant, formKey).Scan(&fid, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt, &vid, &v.VersionNum, &v.SourceRevision, &v.SchemaJSON, &v.UISchemaJSON, &v.ContentHash, &created, &v.CreatedAt, &v.VersionTag, &v.Summary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, v, application.ErrNotFound
 	}
@@ -145,7 +145,7 @@ func (s *Store) CreateForm(ctx context.Context, form application.FormDefinition,
 	form.Revision = 1
 	draft.FormID = form.ID
 	draft.Revision = 1
-	_, err = tx.Exec(ctx, `INSERT INTO form_definitions(tenant_id,id,form_key,name,status,revision,row_version,is_deleted,created_at,created_by,updated_at,updated_by) VALUES($1,$2,$3,$4,'DRAFT',1,1,false,$5,$6,$5,$6)`, tenant, id, form.FormKey, form.Name, form.UpdatedAt, actor)
+	_, err = tx.Exec(ctx, `INSERT INTO form_definitions(tenant_id,id,project_id,form_key,name,status,revision,row_version,is_deleted,created_at,created_by,updated_at,updated_by) VALUES($1,$2,NULLIF($3,'')::uuid,$4,$5,'DRAFT',1,1,false,$6,$7,$6,$7)`, tenant, id, form.ProjectID, form.FormKey, form.Name, form.UpdatedAt, actor)
 	if err != nil {
 		return form, draft, false, mapConflict(err)
 	}

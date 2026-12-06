@@ -31,9 +31,18 @@ message CommandEnvelope {
     MigrateProcessInstance migrate_process_instance = 25;
     ActivateAdHocActivity activate_ad_hoc_activity = 26;
     CompleteAdHocSubProcess complete_ad_hoc_sub_process = 27;
+    ModifyWorkflowInstance modify_workflow_instance = 28;
   }
   string encryption_key_scope = 12;
   bpmp.authorization.v1.AuthorizationContext authorization_context = 13;
+  string project_id = 29;
+}
+
+message ModifyWorkflowInstance {
+  repeated string cancel_node_ids = 1;
+  repeated string activate_node_ids = 2;
+  repeated WorkflowVariable variables = 3;
+  string reason = 4;
 }
 
 message StartWorkflow {
@@ -140,6 +149,7 @@ message EventMetadata {
   string encryption_key_scope = 12;
   string workflow_type = 13;
   string workflow_version = 14;
+  string project_id = 15;
 }
 
 message EventEnvelope {
@@ -191,7 +201,15 @@ message EventEnvelope {
     AdHocSubProcessEntered ad_hoc_sub_process_entered = 53;
     AdHocActivityActivated ad_hoc_activity_activated = 54;
     AdHocSubProcessCompleted ad_hoc_sub_process_completed = 55;
+    WorkflowInstanceModified workflow_instance_modified = 56;
   }
+}
+
+message WorkflowInstanceModified {
+  repeated string cancelled_node_ids = 1;
+  repeated string activated_node_ids = 2;
+  repeated WorkflowVariable variables = 3;
+  string reason = 4;
 }
 
 message WorkflowStarted {
@@ -614,6 +632,8 @@ message WorkflowSnapshot {
   string suspended_active_node_id = 27;
   repeated NodeLoopCounter node_loop_counters = 28;
   repeated ActiveAdHocSubProcess active_ad_hoc_sub_processes = 29;
+  string project_id = 30;
+  repeated string completed_compensable_nodes = 31;
 }
 
 message ActiveAdHocSubProcess {
@@ -724,6 +744,10 @@ service EngineManagementService {
   rpc ValidateProcessMigration(ValidateProcessMigrationRequest) returns (ValidateProcessMigrationResponse);
   rpc MigrateProcessInstance(MigrateProcessInstanceRequest) returns (MigrateProcessInstanceResponse);
   rpc RunLifecycleMaintenance(RunLifecycleMaintenanceRequest) returns (RunLifecycleMaintenanceResponse);
+  rpc CreateBatchOperation(CreateBatchOperationRequest) returns (CreateBatchOperationResponse);
+  rpc GetBatchOperation(GetBatchOperationRequest) returns (GetBatchOperationResponse);
+  rpc ListBatchOperations(ListBatchOperationsRequest) returns (ListBatchOperationsResponse);
+  rpc CancelBatchOperation(CancelBatchOperationRequest) returns (CancelBatchOperationResponse);
 }
 
 enum ManagementSignalKind {
@@ -738,6 +762,7 @@ message BroadcastSignalRequest {
   string signal_id = 2;
   string signal_ref = 3;
   uint64 occurred_at_epoch_ms = 4;
+  string project_id = 5;
 }
 
 message BroadcastSignalResponse {
@@ -848,6 +873,7 @@ message MigrateProcessInstanceRequest {
   string command_id = 9;
   string idempotency_key = 10;
   uint64 occurred_at_epoch_ms = 11;
+  string project_id = 12;
 }
 
 message MigrateProcessInstanceResponse {
@@ -879,4 +905,93 @@ message RunLifecycleMaintenanceResponse {
   uint64 pruned_dedup_records = 7;
   uint64 pruned_boundary_signals = 8;
   repeated string compacted_column_families = 9;
+}
+
+enum BatchOperationKind {
+  BATCH_OPERATION_KIND_UNSPECIFIED = 0;
+  BATCH_OPERATION_KIND_MIGRATE_INSTANCES = 1;
+  BATCH_OPERATION_KIND_CANCEL_INSTANCES = 2;
+  BATCH_OPERATION_KIND_SUSPEND_INSTANCES = 3;
+  BATCH_OPERATION_KIND_RESUME_INSTANCES = 4;
+  BATCH_OPERATION_KIND_BROADCAST_SIGNAL = 5;
+}
+
+enum BatchOperationStatus {
+  BATCH_OPERATION_STATUS_UNSPECIFIED = 0;
+  BATCH_OPERATION_STATUS_PENDING = 1;
+  BATCH_OPERATION_STATUS_RUNNING = 2;
+  BATCH_OPERATION_STATUS_COMPLETED = 3;
+  BATCH_OPERATION_STATUS_PARTIALLY_FAILED = 4;
+  BATCH_OPERATION_STATUS_CANCELLED = 5;
+}
+
+message BatchOperationItemReceipt {
+  string instance_id = 1;
+  bool succeeded = 2;
+  string error_message = 3;
+}
+
+message BatchOperationView {
+  string batch_id = 1;
+  string tenant_id = 2;
+  string project_id = 3;
+  BatchOperationKind kind = 4;
+  BatchOperationStatus status = 5;
+  uint32 total_items = 6;
+  uint32 processed_items = 7;
+  uint32 succeeded_items = 8;
+  uint32 failed_items = 9;
+  uint64 created_at_epoch_ms = 10;
+  uint64 updated_at_epoch_ms = 11;
+  repeated BatchOperationItemReceipt receipts = 12;
+}
+
+message CreateBatchOperationRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  string batch_id = 3;
+  BatchOperationKind kind = 4;
+  repeated string instance_ids = 5;
+  string workflow_type = 6;
+  string target_workflow_version = 7;
+  repeated ActivityMigrationMapping activity_mappings = 8;
+  string signal_ref = 9;
+  string reason = 10;
+  uint64 occurred_at_epoch_ms = 11;
+}
+
+message CreateBatchOperationResponse {
+  BatchOperationView batch = 1;
+  bool duplicate = 2;
+}
+
+message GetBatchOperationRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  string batch_id = 3;
+}
+
+message GetBatchOperationResponse {
+  BatchOperationView batch = 1;
+}
+
+message ListBatchOperationsRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  uint32 limit = 3;
+}
+
+message ListBatchOperationsResponse {
+  repeated BatchOperationView batches = 1;
+}
+
+message CancelBatchOperationRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  string batch_id = 3;
+  uint64 occurred_at_epoch_ms = 4;
+}
+
+message CancelBatchOperationResponse {
+  BatchOperationView batch = 1;
 }

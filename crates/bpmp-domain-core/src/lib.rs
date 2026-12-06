@@ -26,7 +26,7 @@ pub use feel::{
 pub use identifiers::{
     ActorId, CaseId, CaseModelId, CommandId, ConfigId, ConfigVersion, CorrelationId,
     IdempotencyKey, IdentifierError, InstanceId, KeyScope, NodeId, PlanItemId, PolicyVersion,
-    ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowVersion,
+    ProjectId, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowVersion,
 };
 pub use workflow::{
     ActiveAdHocSubProcess, ActiveBoundarySubscription, ActiveCase, ActiveChildWorkflow,

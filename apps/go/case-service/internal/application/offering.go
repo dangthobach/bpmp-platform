@@ -11,6 +11,7 @@ import (
 
 type ServiceOffering struct {
 	TenantID        uuid.UUID               `json:"tenant_id"`
+	ProjectID       string                  `json:"project_id,omitempty"`
 	ID              uuid.UUID               `json:"id"`
 	Code            string                  `json:"code"`
 	Name            string                  `json:"name"`
@@ -50,6 +51,7 @@ type OfferingDetail struct {
 
 type CreateOfferingRequest struct {
 	TenantID     uuid.UUID
+	ProjectID    string
 	ActorID      string
 	Code         string
 	Name         string
@@ -73,7 +75,7 @@ type CreateOfferingVersionRequest struct {
 
 type OfferingRepository interface {
 	CreateOffering(ctx context.Context, offering ServiceOffering, initial *ServiceOfferingVersion, actorID string) (OfferingDetail, error)
-	ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFilter string, limit int) ([]ServiceOffering, error)
+	ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFilter, projectID string, limit int) ([]ServiceOffering, error)
 	GetOfferingDetail(ctx context.Context, tenantID, offeringID uuid.UUID) (OfferingDetail, error)
 	CreateOfferingVersion(ctx context.Context, version ServiceOfferingVersion) (ServiceOfferingVersion, error)
 	PublishOfferingVersion(ctx context.Context, tenantID, offeringID, versionID uuid.UUID, actorID string, now time.Time) (ServiceOfferingVersion, error)
@@ -107,6 +109,7 @@ func normalizeJSON(raw json.RawMessage, fallback string) (json.RawMessage, error
 
 func (s *OfferingService) Create(ctx context.Context, req CreateOfferingRequest) (OfferingDetail, error) {
 	req.ActorID = strings.TrimSpace(req.ActorID)
+	req.ProjectID = strings.TrimSpace(req.ProjectID)
 	req.Code = strings.TrimSpace(req.Code)
 	req.Name = strings.TrimSpace(req.Name)
 	req.Description = strings.TrimSpace(req.Description)
@@ -119,6 +122,7 @@ func (s *OfferingService) Create(ctx context.Context, req CreateOfferingRequest)
 	offeringID := s.newID()
 	offering := ServiceOffering{
 		TenantID:     req.TenantID,
+		ProjectID:    req.ProjectID,
 		ID:           offeringID,
 		Code:         req.Code,
 		Name:         req.Name,
@@ -151,7 +155,7 @@ func (s *OfferingService) Create(ctx context.Context, req CreateOfferingRequest)
 	return s.repo.CreateOffering(ctx, offering, initial, req.ActorID)
 }
 
-func (s *OfferingService) List(ctx context.Context, tenantID uuid.UUID, statusFilter string, limit int) ([]ServiceOffering, error) {
+func (s *OfferingService) List(ctx context.Context, tenantID uuid.UUID, statusFilter, projectID string, limit int) ([]ServiceOffering, error) {
 	if tenantID == uuid.Nil {
 		return nil, ErrInvalid
 	}
@@ -162,7 +166,7 @@ func (s *OfferingService) List(ctx context.Context, tenantID uuid.UUID, statusFi
 	if statusFilter != "" && statusFilter != "DRAFT" && statusFilter != "ACTIVE" && statusFilter != "ARCHIVED" {
 		return nil, ErrInvalid
 	}
-	return s.repo.ListOfferings(ctx, tenantID, statusFilter, limit)
+	return s.repo.ListOfferings(ctx, tenantID, statusFilter, strings.TrimSpace(projectID), limit)
 }
 
 func (s *OfferingService) GetDetail(ctx context.Context, tenantID, offeringID uuid.UUID) (OfferingDetail, error) {

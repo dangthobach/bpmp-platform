@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::feel::FeelExpr;
 use crate::{
-    CaseModelId, NodeId, ScopeInstanceId, TenantId, WorkflowType, WorkflowVersion,
+    CaseModelId, NodeId, ProjectId, ScopeInstanceId, TenantId, WorkflowType, WorkflowVersion,
 };
 
 use super::errors::DomainError;
@@ -192,6 +192,7 @@ impl WorkflowDefinition {
         }
         let definition = Self {
             tenant_id,
+            project_id: None,
             workflow_type,
             workflow_version,
             start_node,
@@ -207,6 +208,17 @@ impl WorkflowDefinition {
         };
         definition.validate_reachability()?;
         Ok(definition)
+    }
+
+    #[must_use]
+    pub const fn project_id(&self) -> Option<&ProjectId> {
+        self.project_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn with_project_id(mut self, project_id: ProjectId) -> Self {
+        self.project_id = Some(project_id);
+        self
     }
 
     #[must_use]

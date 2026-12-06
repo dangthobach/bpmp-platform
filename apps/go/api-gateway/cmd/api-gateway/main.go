@@ -358,6 +358,9 @@ func run(path string) error {
 			gateway.WithOIDCLogin(value.OIDC, oidcClient, sessionStore, issuerJWKS),
 		)
 	}
+	handlerOptions = append(handlerOptions,
+		gateway.WithEngineManagement(enginev1.NewEngineManagementServiceClient(engineConn)),
+	)
 	handler, err := gateway.NewWithPolicy(
 		enginev1.NewEngineCommandServiceClient(engineConn),
 		humanv1.NewHumanRuntimeServiceClient(humanConn),

@@ -263,6 +263,12 @@ fn to_wire(snapshot: &SnapshotEnvelope) -> wire::WorkflowSnapshot {
                     .collect(),
             })
             .collect(),
+        project_id: snapshot
+            .state
+            .project_id
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string),
+        completed_compensable_nodes: Vec::new(),
     }
 }
 
@@ -481,6 +487,9 @@ fn from_wire(snapshot: wire::WorkflowSnapshot) -> Result<SnapshotEnvelope, Snaps
         state: InstanceState {
             lifecycle,
             sequence: snapshot.sequence,
+            project_id: optional_non_empty(snapshot.project_id)
+                .map(|v| identifier(bpmp_domain_core::ProjectId::new, v, "project_id"))
+                .transpose()?,
             current_workflow_version: Some(workflow_version),
             resource_branch_id,
             resource_branch_ancestry: snapshot.resource_branch_ancestry,

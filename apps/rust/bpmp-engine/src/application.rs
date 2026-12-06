@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use bpmp_domain_core::{
     ActorId, Command, CommandId, ConfigError, ConfigVersion, CorrelationId, DecisionContext,
     DomainError, DomainEvent, ExtensionPropertyValue, IdempotencyKey, InstanceId, InstanceState,
-    KeyScope, MigrationValidationReport, PolicyVersion, ProcessMigrationPlan,
+    KeyScope, MigrationValidationReport, PolicyVersion, ProcessMigrationPlan, ProjectId,
     ResolvedConfigSnapshot, TenantId, WorkflowDefinition, WorkflowType, WorkflowValue,
     WorkflowVersion, decide, decide_migration, evolve, rehydrate, validate_migration_plan,
 };
@@ -87,6 +87,7 @@ pub struct EventMetadata {
     pub encryption_key_scope: KeyScope,
     pub workflow_type: WorkflowType,
     pub workflow_version: WorkflowVersion,
+    pub project_id: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -188,6 +189,7 @@ where
             workflow_version: &definition.workflow_version,
             active_node_id,
             action,
+            project_id: definition.project_id().map(ProjectId::as_str),
             resource: None,
         })?;
         Ok(())
@@ -352,6 +354,7 @@ where
             workflow_version: &definition.workflow_version,
             active_node_id,
             action,
+            project_id: definition.project_id().map(ProjectId::as_str),
             resource,
         })?;
         if let Some(result) = self.store.lookup_idempotency(
@@ -621,6 +624,7 @@ where
             workflow_version: &target.workflow_version,
             active_node_id: target.start_node.as_str(),
             action: "MIGRATE_PROCESS_INSTANCE",
+            project_id: target.project_id().map(ProjectId::as_str),
             resource,
         })?;
         if let Some(result) = self.store.lookup_idempotency(
@@ -942,6 +946,7 @@ fn attach_metadata(
                     encryption_key_scope: request.encryption_key_scope.clone(),
                     workflow_type: definition.workflow_type.clone(),
                     workflow_version: definition.workflow_version.clone(),
+                    project_id: definition.project_id().cloned(),
                 },
                 event,
             })
@@ -1132,6 +1137,10 @@ const fn event_time(event: &DomainEvent) -> u64 {
             ..
         }
         | DomainEvent::AdHocSubProcessCompleted {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::WorkflowInstanceModified {
             occurred_at_epoch_ms,
             ..
         } => *occurred_at_epoch_ms,

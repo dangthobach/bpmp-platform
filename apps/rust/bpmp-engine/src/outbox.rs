@@ -510,6 +510,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/op").unwrap(),
                 workflow_type: WorkflowType::new("wf").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+                project_id: None,
             },
             event,
         };

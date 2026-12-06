@@ -116,9 +116,12 @@ func toWire(instance application.Instance) *projectionv1.WorkflowInstanceReadMod
 		UpdatedAtEpochMs:  uint64(instance.UpdatedAt.UnixMilli()),
 		ConfigVersion:     instance.ConfigVersion,
 		PolicyVersion:     instance.PolicyVersion,
-		InitiatorActorId:  instance.InitiatorActorID,
-		IsDeleted:         instance.IsDeleted,
-		Version:           instance.Version,
+		InitiatorActorId:     instance.InitiatorActorID,
+		IsDeleted:            instance.IsDeleted,
+		Version:              instance.Version,
+		RecordCode:           instance.RecordCode,
+		CustomAttributesJson: instance.CustomAttributesJSON,
+		ProjectId:            instance.ProjectID,
 	}
 	if instance.CompletedAt != nil {
 		result.CompletedAtEpochMs = uint64(instance.CompletedAt.UnixMilli())

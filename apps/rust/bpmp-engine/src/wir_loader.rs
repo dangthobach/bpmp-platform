@@ -19,9 +19,9 @@ use bpmp_domain_core::{
     FeelExpr, FeelUnaryOperator, GatewayCoverage, GatewayCoverageDomain, GuardExpression,
     GuardedTransition, HitPolicy, IdentifierError, IntegerInterval, LifecycleListener,
     ListenerEvent, MultiInstanceDefinition, MultiInstanceMode, Node, NodeExecutionMetadata, NodeId,
-    PlanItemId, SentryId, StandardLoopDefinition, TaskType, TenantId, ThrowEventTrigger, UnaryTest,
-    VariableAggregation, VariableMapping, WorkflowDefinition, WorkflowExecutionContracts,
-    WorkflowType, WorkflowValue, WorkflowValueType, WorkflowVersion,
+    PlanItemId, ProjectId, SentryId, StandardLoopDefinition, TaskType, TenantId, ThrowEventTrigger,
+    UnaryTest, VariableAggregation, VariableMapping, WorkflowDefinition,
+    WorkflowExecutionContracts, WorkflowType, WorkflowValue, WorkflowValueType, WorkflowVersion,
 };
 use thiserror::Error;
 
@@ -467,7 +467,15 @@ fn map_definition(
         .into_iter()
         .map(map_decision_table)
         .collect::<Result<Vec<_>, _>>()?;
-    WorkflowDefinition::new_with_execution_contracts(
+    let project_id = if wir.project_id.trim().is_empty() {
+        None
+    } else {
+        Some(ProjectId::new(wir.project_id).map_err(|source| WirLoadError::Identifier {
+            field: "project_id",
+            source,
+        })?)
+    };
+    let mut definition = WorkflowDefinition::new_with_execution_contracts(
         tenant_id,
         workflow_type,
         workflow_version,
@@ -484,7 +492,11 @@ fn map_definition(
             conditional_triggers,
         },
     )
-    .map_err(WirLoadError::Domain)
+    .map_err(WirLoadError::Domain)?;
+    if let Some(project_id) = project_id {
+        definition = definition.with_project_id(project_id);
+    }
+    Ok(definition)
 }
 
 fn map_case_model(

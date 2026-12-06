@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import './modeler.css';
 import { 
   ProcessDefinition, 
@@ -13,6 +13,7 @@ import { generateDmnXml } from './dmnXmlGenerator';
 import { ModelerPalette } from './ModelerPalette';
 import { ModelerPropertiesPanel } from './ModelerPropertiesPanel';
 import { generateBpmnXml } from './bpmnXmlGenerator';
+import { parseBpmnXmlToProcessDefinition } from './bpmnXmlParser';
 import { DmnTableModule } from './DmnTableModule';
 import { 
   Play, 
@@ -53,8 +54,36 @@ import {
   CheckCircle2,
   AlertCircle,
   Sparkles,
-  Columns
+  Columns,
+  Undo2,
+  Redo2,
+  ZoomIn,
+  ZoomOut,
+  Map as MapIcon,
+  Save,
+  Rocket,
+  GitCompare,
+  Info,
+  ShieldCheck,
+  KeyRound,
+  X
 } from 'lucide-react';
+
+export interface ModelerDiagnosticItem {
+  code: string;
+  severity: string;
+  message: string;
+  element_id?: string;
+  line?: number;
+  column?: number;
+}
+
+export interface ModelerVersionSummary {
+  id: string;
+  version_num: number;
+  version_tag?: string;
+  summary?: string;
+}
 
 interface ModelerModuleProps {
   currentProcess: ProcessDefinition;
@@ -65,7 +94,12 @@ interface ModelerModuleProps {
   selectedModelId?: string;
   selectedVersionId?: string;
   latestDeploymentId?: string;
+  diagnostics?: ModelerDiagnosticItem[];
+  versions?: ModelerVersionSummary[];
   onSaveDraft?: (xml: string) => Promise<void>;
+  onValidateDraft?: () => Promise<void>;
+  onOpenCompare?: () => void;
+  onOpenKeyProfiles?: () => void;
   onSaveDmnDecision?: (decision: DMNDecisionDefinition, xml: string) => Promise<void>;
   initialMode?: 'bpmn' | 'dmn';
 }
@@ -150,10 +184,76 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
   selectedModelId,
   selectedVersionId,
   latestDeploymentId,
+  diagnostics = [],
+  versions = [],
   onSaveDraft,
+  onValidateDraft,
+  onOpenCompare,
+  onOpenKeyProfiles,
   onSaveDmnDecision,
   initialMode = 'bpmn',
 }) => {
+  // Undo / Redo history stack (bounded to 50 states)
+  const [undoStack, setUndoStack] = useState<ProcessDefinition[]>([]);
+  const [redoStack, setRedoStack] = useState<ProcessDefinition[]>([]);
+  const [validatingDraft, setValidatingDraft] = useState(false);
+  const [showDiagnosticsPanel, setShowDiagnosticsPanel] = useState(false);
+  const [diagnosticFilter, setDiagnosticFilter] = useState<'ALL' | 'ERROR' | 'WARNING' | 'INFO'>('ALL');
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+  }, [currentProcess.id]);
+
+  const commitProcessChange = (updated: ProcessDefinition) => {
+    setUndoStack((prev) => [...prev.slice(-49), currentProcess]);
+    setRedoStack([]);
+    onUpdateProcess({ ...updated, xml: undefined });
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-49), currentProcess]);
+    onUpdateProcess({ ...previous, xml: undefined });
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-49), currentProcess]);
+    onUpdateProcess({ ...next, xml: undefined });
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (e.shiftKey) {
+          e.preventDefault();
+          handleRedo();
+        } else {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const errorCount = diagnostics.filter((d) => d.severity.toUpperCase() === 'ERROR').length;
+  const warningCount = diagnostics.filter((d) => d.severity.toUpperCase() === 'WARNING').length;
+  const infoCount = diagnostics.filter((d) => d.severity.toUpperCase() === 'INFO').length;
+  const filteredDiagnostics = diagnostics.filter((d) =>
+    diagnosticFilter === 'ALL' ? true : d.severity.toUpperCase() === diagnosticFilter,
+  );
+
   // Selection and Canvas State
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [connectingSourceId, setConnectingSourceId] = useState<string | null>(null);
@@ -234,7 +334,7 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
           target: node.id,
           label: 'Sequence Flow'
         };
-        onUpdateProcess({ ...currentProcess, edges: [...currentProcess.edges, newEdge] });
+        commitProcessChange({ ...currentProcess, edges: [...currentProcess.edges, newEdge] });
         showToast(`Đã nối luồng Sequence Flow từ ${connectingSourceId} tới ${node.id}`);
       }
       setConnectingSourceId(null);
@@ -323,7 +423,7 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
       laneId: 'lane_sales',
       actorName: 'Cán Bộ Bán Hàng (RM / Sales)'
     };
-    onUpdateProcess({ ...currentProcess, nodes: [...currentProcess.nodes, newNode] });
+    commitProcessChange({ ...currentProcess, nodes: [...currentProcess.nodes, newNode] });
     setSelectedNodeId(newNode.id);
     showToast(`Đã thêm thành phần [${item.label}] theo chuẩn Camunda 8`);
   };
@@ -351,7 +451,7 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
       label: ''
     };
 
-    onUpdateProcess({
+    commitProcessChange({
       ...currentProcess,
       nodes: [...currentProcess.nodes, newNode],
       edges: [...currentProcess.edges, newEdge]
@@ -362,7 +462,7 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
   const handleDeleteNode = (nodeId: string) => {
     const updatedNodes = currentProcess.nodes.filter(n => n.id !== nodeId);
     const updatedEdges = currentProcess.edges.filter(e => e.source !== nodeId && e.target !== nodeId);
-    onUpdateProcess({ ...currentProcess, nodes: updatedNodes, edges: updatedEdges });
+    commitProcessChange({ ...currentProcess, nodes: updatedNodes, edges: updatedEdges });
     setSelectedNodeId(null);
     showToast('Đã xóa thành phần khỏi BPMN canvas.');
   };
@@ -1116,9 +1216,9 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
           currentProcess={currentProcess}
           onUpdateNode={(updated) => {
             const updatedNodes = currentProcess.nodes.map(n => n.id === updated.id ? updated : n);
-            onUpdateProcess({ ...currentProcess, nodes: updatedNodes });
+            commitProcessChange({ ...currentProcess, nodes: updatedNodes });
           }}
-          onUpdateProcess={onUpdateProcess}
+          onUpdateProcess={commitProcessChange}
           availableLanes={allLanes}
           onOpenDmn={(key) => {
             setActiveDmnKey(key);
@@ -1127,6 +1227,223 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
           }}
         />
       </div>
+      )}
+
+      {/* Collapsible Diagnostics Detail Panel */}
+      {activeModelerMode === 'bpmn' && showDiagnosticsPanel && (
+        <div className="border-t border-slate-200 bg-white max-h-56 flex flex-col">
+          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 font-semibold text-slate-700">
+              <span>Chi tiết Kiểm tra Mô hình (Diagnostics: {diagnostics.length})</span>
+              {(['ALL', 'ERROR', 'WARNING', 'INFO'] as const).map((sev) => (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => setDiagnosticFilter(sev)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                    diagnosticFilter === sev ? 'bg-slate-800 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {sev}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setShowDiagnosticsPanel(false)} className="text-slate-400 hover:text-slate-700">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="overflow-auto divide-y divide-slate-100 text-xs">
+            {filteredDiagnostics.length === 0 ? (
+              <div className="p-4 text-center text-slate-400">Không có cảnh báo hoặc lỗi nào trong bộ lọc hiện tại.</div>
+            ) : (
+              filteredDiagnostics.map((d, idx) => {
+                const sev = d.severity.toUpperCase();
+                const sevBadge =
+                  sev === 'ERROR'
+                    ? 'bg-red-100 text-red-700 border-red-200'
+                    : sev === 'WARNING'
+                      ? 'bg-amber-100 text-amber-800 border-amber-200'
+                      : 'bg-blue-100 text-blue-700 border-blue-200';
+                return (
+                  <div
+                    key={`${d.code}-${idx}`}
+                    onClick={() => {
+                      if (d.element_id) {
+                        const target = currentProcess.nodes.find((n) => n.id === d.element_id);
+                        if (target) {
+                          setSelectedNodeId(target.id);
+                          setCanvasOffset({ x: Math.max(0, 260 - target.x), y: Math.max(0, 180 - target.y) });
+                        }
+                      }
+                    }}
+                    className="px-4 py-2 flex items-start justify-between gap-3 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${sevBadge}`}>{sev}</span>
+                      <div>
+                        <div className="font-semibold text-slate-800">{d.message}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {d.code}{d.element_id ? ` · element: ${d.element_id}` : ''}{d.line ? ` · L${d.line}:${d.column ?? 0}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Modeler Action Toolbar (Undo/Redo, Zoom, Minimap, Import/Export XML, Save, Validate, Compare, Deploy, Error/Warn/Info) */}
+      {activeModelerMode === 'bpmn' && (
+        <div className="px-4 py-2 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <input
+              ref={importFileRef}
+              type="file"
+              accept=".bpmn,.xml"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const raw = typeof reader.result === 'string' ? reader.result : '';
+                  if (!raw.trim()) return;
+                  const parsed = parseBpmnXmlToProcessDefinition(raw, {
+                    id: currentProcess.id,
+                    key: currentProcess.key,
+                    name: currentProcess.name,
+                    version: currentProcess.version,
+                  });
+                  commitProcessChange(parsed);
+                  showToast(`Đã import BPMN XML từ ${file.name}`);
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+              }}
+            />
+            <button type="button" onClick={handleUndo} disabled={undoStack.length === 0} title="Undo (Ctrl+Z)" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 disabled:opacity-35 cursor-pointer">
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={handleRedo} disabled={redoStack.length === 0} title="Redo (Ctrl+Y)" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 disabled:opacity-35 cursor-pointer">
+              <Redo2 className="w-4 h-4" />
+            </button>
+            <div className="h-4 w-px bg-slate-300 mx-1" />
+            <button type="button" onClick={() => setZoomLevel((z) => Math.min(2, Number((z + 0.1).toFixed(2))))} title="Zoom In" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 cursor-pointer">
+              <ZoomIn className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={() => setZoomLevel((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))} title="Zoom Out" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 cursor-pointer">
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMinimap((m) => !m)}
+              title="Bật/Tắt Minimap"
+              className={`p-1.5 rounded-lg cursor-pointer ${showMinimap ? 'bg-emerald-100 text-emerald-700' : 'text-slate-700 hover:bg-slate-200'}`}
+            >
+              <MapIcon className="w-4 h-4" />
+            </button>
+            <div className="h-4 w-px bg-slate-300 mx-1" />
+            <button type="button" onClick={() => importFileRef.current?.click()} title="Import BPMN XML" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 cursor-pointer">
+              <Upload className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={handleOpenXmlModal} title="Xem / Export BPMN XML" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 cursor-pointer">
+              <Download className="w-4 h-4" />
+            </button>
+            {onSaveDraft && (
+              <button
+                type="button"
+                disabled={savingDraft}
+                onClick={async () => {
+                  setSavingDraft(true);
+                  try {
+                    await onSaveDraft(generateBpmnXml(currentProcess));
+                    showToast('Đã lưu bản nháp BPMN 2.0.');
+                  } finally {
+                    setSavingDraft(false);
+                  }
+                }}
+                title="Save Draft"
+                className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+              </button>
+            )}
+            {onValidateDraft && (
+              <button
+                type="button"
+                disabled={validatingDraft}
+                onClick={async () => {
+                  setValidatingDraft(true);
+                  try {
+                    await onValidateDraft();
+                    setShowDiagnosticsPanel(true);
+                  } finally {
+                    setValidatingDraft(false);
+                  }
+                }}
+                title="Validate BPMN Model"
+                className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </button>
+            )}
+            {onOpenCompare && (
+              <button type="button" onClick={onOpenCompare} title="Compare Version / Model" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 cursor-pointer">
+                <GitCompare className="w-4 h-4" />
+              </button>
+            )}
+            {onOpenKeyProfiles && (
+              <button type="button" onClick={onOpenKeyProfiles} title="Cấu hình Key Profiles" className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-200 cursor-pointer">
+                <KeyRound className="w-4 h-4" />
+              </button>
+            )}
+            <button type="button" onClick={() => setShowDeployModal(true)} title="Deploy to Engine" className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer">
+              <Rocket className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDiagnosticFilter('ERROR');
+                setShowDiagnosticsPanel((open) => (diagnosticFilter === 'ERROR' ? !open : true));
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-bold shadow-2xs cursor-pointer hover:bg-red-700"
+              title="Errors"
+            >
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{errorCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDiagnosticFilter('WARNING');
+                setShowDiagnosticsPanel((open) => (diagnosticFilter === 'WARNING' ? !open : true));
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500 text-white text-xs font-bold shadow-2xs cursor-pointer hover:bg-amber-600"
+              title="Warnings"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>{warningCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDiagnosticFilter('INFO');
+                setShowDiagnosticsPanel((open) => (diagnosticFilter === 'INFO' ? !open : true));
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 text-white text-xs font-bold shadow-2xs cursor-pointer hover:bg-blue-700"
+              title="Info"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span>{infoCount}</span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* BPMN 2.0 XML Viewer/Editor Modal */}
@@ -1178,9 +1495,15 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
                 </button>
                 <button
                   onClick={() => {
-                    onUpdateProcess({ ...currentProcess, xml: xmlContent });
+                    const parsed = parseBpmnXmlToProcessDefinition(xmlContent, {
+                      id: currentProcess.id,
+                      key: currentProcess.key,
+                      name: currentProcess.name,
+                      version: currentProcess.version,
+                    });
+                    commitProcessChange(parsed);
                     setShowXmlModal(false);
-                    showToast('Đã lưu cấu hình BPMN 2.0 XML.');
+                    showToast('Đã đồng bộ và lưu cấu hình BPMN 2.0 XML.');
                   }}
                   className="px-4 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-500 cursor-pointer"
                 >
@@ -1209,7 +1532,25 @@ export const ModelerModule: React.FC<ModelerModuleProps> = ({
               </div>
               {deploymentAction === 'DEPLOY' ? <>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300">Authoring Process Model ID<input value={authoringModelId} onChange={event => setAuthoringModelId(event.target.value)} placeholder="UUID của process model đã check-in" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950" /></label>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300">Immutable Process Model Version ID<input value={authoringVersionId} onChange={event => setAuthoringVersionId(event.target.value)} placeholder="UUID version cần deploy" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950" /></label>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  Immutable Process Model Version
+                  {versions.length > 0 ? (
+                    <select
+                      value={authoringVersionId}
+                      onChange={(event) => setAuthoringVersionId(event.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="">-- Chọn phiên bản đã check-in --</option>
+                      {versions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          v{v.version_num}{v.version_tag ? ` (${v.version_tag})` : ''} — {v.id.slice(0, 8)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input value={authoringVersionId} onChange={event => setAuthoringVersionId(event.target.value)} placeholder="UUID version cần deploy" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950" />
+                  )}
+                </label>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300">Target environment<input value={targetEnvironment} onChange={event => setTargetEnvironment(event.target.value)} maxLength={128} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950" /></label>
               </> : <label className="block font-semibold text-slate-700 dark:text-slate-300">Deployment ID cần rollback<input value={rollbackDeploymentId} onChange={event => setRollbackDeploymentId(event.target.value)} placeholder="UUID deployment đã được Engine xác nhận" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950" /></label>}
 

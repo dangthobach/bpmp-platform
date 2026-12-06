@@ -23,6 +23,7 @@ message WorkflowIntermediateRepresentation {
   ResourceScopeBinding resource_scope_binding = 12;
   CompilationProfile compilation_profile = 13;
   repeated LifecycleListener process_listeners = 14;
+  string project_id = 15;
 }
 
 // Maps a workflow input variable to authoritative resource scope metadata.

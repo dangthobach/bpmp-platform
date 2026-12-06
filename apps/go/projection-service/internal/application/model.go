@@ -27,6 +27,7 @@ const (
 type InstanceEvent struct {
 	EventID                string
 	TenantID               string
+	ProjectID              string
 	InstanceID             string
 	WorkflowType           string
 	WorkflowVersion        string
@@ -102,8 +103,11 @@ type Instance struct {
 	ConfigVersion     string
 	PolicyVersion     string
 	InitiatorActorID  string
-	IsDeleted         bool
-	Version           uint64
+	IsDeleted            bool
+	Version              uint64
+	RecordCode           string
+	CustomAttributesJSON string
+	ProjectID            string
 }
 
 type Cursor struct {

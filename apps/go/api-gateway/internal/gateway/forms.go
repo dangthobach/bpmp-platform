@@ -24,7 +24,7 @@ func (h *Handler) listForms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response, err := invokeUpstream(h, upstreamContext(r, scope), scope, authoringDependency, func(ctx context.Context) (*authoringv1.ListFormsResponse, error) {
-		return h.authoring.ListForms(ctx, &authoringv1.ListFormsRequest{TenantId: scope.tenantID, ActorProof: actorProof(scope), PageSize: size, PageToken: r.URL.Query().Get("page_token"), Search: r.URL.Query().Get("search")})
+		return h.authoring.ListForms(ctx, &authoringv1.ListFormsRequest{TenantId: scope.tenantID, ProjectId: r.URL.Query().Get("project_id"), ActorProof: actorProof(scope), PageSize: size, PageToken: r.URL.Query().Get("page_token"), Search: r.URL.Query().Get("search")})
 	})
 	if err != nil {
 		writeAuthoringError(w, err)

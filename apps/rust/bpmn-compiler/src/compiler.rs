@@ -4337,6 +4337,7 @@ fn lower(
             CompilationProfile::Standard => WireCompilationProfile::Standard.into(),
         },
         process_listeners: parsed.process_listeners,
+        project_id: String::new(),
     })
 }
 

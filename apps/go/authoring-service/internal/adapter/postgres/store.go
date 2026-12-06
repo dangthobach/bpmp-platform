@@ -39,7 +39,7 @@ func (s *Store) ListModels(ctx context.Context, tenantID, search, pageToken stri
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,model_key,name,category,description,status,revision,
+	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
 		COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
 		FROM process_models WHERE tenant_id=$1 AND NOT is_deleted
 		AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%')
@@ -78,7 +78,7 @@ func (s *Store) GetModel(ctx context.Context, tenantID, modelID string) (applica
 	if err != nil {
 		return application.Model{}, application.Draft{}, application.ErrNotFound
 	}
-	model, err := scanModel(s.pool.QueryRow(ctx, `SELECT id,tenant_id,model_key,name,category,description,status,revision,
+	model, err := scanModel(s.pool.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
 		COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
 		FROM process_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -108,7 +108,7 @@ func (s *Store) ListDecisionModels(ctx context.Context, tenantID, search, pageTo
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, strings.TrimSpace(search), cursorID, limit+1)
+	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, strings.TrimSpace(search), cursorID, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -141,7 +141,7 @@ func (s *Store) GetDecisionModel(ctx context.Context, tenantID, modelID string) 
 	if err != nil {
 		return application.DecisionModel{}, application.DecisionDraft{}, application.ErrNotFound
 	}
-	model, err := scanDecisionModel(s.pool.QueryRow(ctx, `SELECT id,tenant_id,model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
+	model, err := scanDecisionModel(s.pool.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.DecisionModel{}, application.DecisionDraft{}, application.ErrNotFound
 	}
@@ -193,7 +193,7 @@ func (s *Store) CreateDecisionModel(ctx context.Context, model application.Decis
 	model.ID, model.TenantID = id.String(), tenant.String()
 	draft.DecisionModelID, draft.Revision = model.ID, 1
 	draft.UpdatedAt = model.CreatedAt
-	_, err = tx.Exec(ctx, `INSERT INTO decision_models(tenant_id,id,model_key,name,description,status,revision,row_version,is_deleted,created_at,created_by,updated_at,updated_by) VALUES($1,$2,$3,$4,$5,'DRAFT',1,1,false,$6,$7,$6,$7)`, tenant, id, model.ModelKey, model.Name, model.Description, model.CreatedAt, actor)
+	_, err = tx.Exec(ctx, `INSERT INTO decision_models(tenant_id,id,project_id,model_key,name,description,status,revision,row_version,is_deleted,created_at,created_by,updated_at,updated_by) VALUES($1,$2,NULLIF($3,'')::uuid,$4,$5,$6,'DRAFT',1,1,false,$7,$8,$7,$8)`, tenant, id, model.ProjectID, model.ModelKey, model.Name, model.Description, model.CreatedAt, actor)
 	if err != nil {
 		return application.DecisionModel{}, application.DecisionDraft{}, false, mapConflict(err)
 	}
@@ -418,8 +418,8 @@ func (s *Store) CreateModel(ctx context.Context, model application.Model, draft 
 	draft.ProcessModelID, draft.Revision = model.ID, 1
 	draft.UpdatedAt = model.CreatedAt
 	_, err = tx.Exec(ctx, `INSERT INTO process_models
-		(tenant_id,id,model_key,name,category,description,status,revision,row_version,is_deleted,created_at,created_by,updated_at,updated_by)
-		VALUES($1,$2,$3,$4,$5,$6,'DRAFT',1,1,false,$7,$8,$7,$8)`, tenant, modelID, model.ModelKey, model.Name, model.Category, model.Description, model.CreatedAt, actor)
+		(tenant_id,id,project_id,model_key,name,category,description,status,revision,row_version,is_deleted,created_at,created_by,updated_at,updated_by)
+		VALUES($1,$2,NULLIF($3,'')::uuid,$4,$5,$6,$7,'DRAFT',1,1,false,$8,$9,$8,$9)`, tenant, modelID, model.ProjectID, model.ModelKey, model.Name, model.Category, model.Description, model.CreatedAt, actor)
 	if err != nil {
 		return application.Model{}, application.Draft{}, false, mapConflict(err)
 	}
@@ -807,7 +807,7 @@ func (s *Store) GetProcessModelVersion(ctx context.Context, tenantID, modelID, v
 	}
 	var v application.ProcessModelVersion
 	var id, tenantResult, modelResult, actor uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT v.id,v.tenant_id,v.process_model_id,v.version_num,v.source_revision,v.bpmn_xml,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM process_model_versions v JOIN process_models m ON m.tenant_id=v.tenant_id AND m.id=v.process_model_id WHERE v.tenant_id=$1 AND v.process_model_id=$2 AND v.id=$3 AND NOT m.is_deleted`, tenant, model, versionIDParsed).Scan(&id, &tenantResult, &modelResult, &v.VersionNum, &v.SourceRevision, &v.BPMNXML, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
+	err = s.pool.QueryRow(ctx, `SELECT v.id,v.tenant_id,v.process_model_id,COALESCE(m.project_id::text,''),v.version_num,v.source_revision,v.bpmn_xml,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM process_model_versions v JOIN process_models m ON m.tenant_id=v.tenant_id AND m.id=v.process_model_id WHERE v.tenant_id=$1 AND v.process_model_id=$2 AND v.id=$3 AND NOT m.is_deleted`, tenant, model, versionIDParsed).Scan(&id, &tenantResult, &modelResult, &v.ProjectID, &v.VersionNum, &v.SourceRevision, &v.BPMNXML, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ProcessModelVersion{}, application.ErrNotFound
 	}
@@ -1014,7 +1014,7 @@ type rowScanner interface{ Scan(...any) error }
 func scanDecisionModel(row rowScanner) (application.DecisionModel, error) {
 	var m application.DecisionModel
 	var id, tenant uuid.UUID
-	err := row.Scan(&id, &tenant, &m.ModelKey, &m.Name, &m.Description, &m.Status, &m.Revision, &m.LatestVersionSourceRevision, &m.CreatedAt, &m.UpdatedAt)
+	err := row.Scan(&id, &tenant, &m.ProjectID, &m.ModelKey, &m.Name, &m.Description, &m.Status, &m.Revision, &m.LatestVersionSourceRevision, &m.CreatedAt, &m.UpdatedAt)
 	m.ID, m.TenantID = id.String(), tenant.String()
 	return m, err
 }
@@ -1037,7 +1037,7 @@ func scanDecisionDraft(row rowScanner) (application.DecisionDraft, error) {
 func scanModel(row rowScanner) (application.Model, error) {
 	var model application.Model
 	var id, tenant uuid.UUID
-	err := row.Scan(&id, &tenant, &model.ModelKey, &model.Name, &model.Category, &model.Description, &model.Status, &model.Revision, &model.LatestVersionID, &model.LatestVersionSourceRevision, &model.CreatedAt, &model.UpdatedAt, &model.IsDeleted)
+	err := row.Scan(&id, &tenant, &model.ProjectID, &model.ModelKey, &model.Name, &model.Category, &model.Description, &model.Status, &model.Revision, &model.LatestVersionID, &model.LatestVersionSourceRevision, &model.CreatedAt, &model.UpdatedAt, &model.IsDeleted)
 	model.ID, model.TenantID = id.String(), tenant.String()
 	return model, err
 }

@@ -172,6 +172,9 @@ const (
 	ProcessResourceBranchID
 	ProcessResourceBranchAncestry
 	ProcessOrganizationVersion
+	ProcessRecordCode
+	ProcessCustomAttribute
+	ProcessProjectID
 )
 
 type EventField int32
@@ -201,6 +204,7 @@ type ProcessPredicate struct {
 	Coalesce         *QueryValue      `json:"coalesce,omitempty"`
 	NumericTransform NumericTransform `json:"numeric_transform,omitempty"`
 	DateTransform    DateTransform    `json:"date_transform,omitempty"`
+	AttributeKey     string           `json:"attribute_key,omitempty"`
 }
 
 type EventPredicate struct {
@@ -254,6 +258,7 @@ type ProcessSort struct {
 	Coalesce         *QueryValue      `json:"coalesce,omitempty"`
 	NumericTransform NumericTransform `json:"numeric_transform,omitempty"`
 	DateTransform    DateTransform    `json:"date_transform,omitempty"`
+	AttributeKey     string           `json:"attribute_key,omitempty"`
 }
 
 type QueryCursor struct {
@@ -923,6 +928,21 @@ func sortValue(sort ProcessSort, process CompletedProcess) (QueryValue, error) {
 		value = QueryValue{Kind: ValueString, String: instance.PolicyVersion}
 	case ProcessInitiatorActorID:
 		value = QueryValue{Kind: ValueString, String: instance.InitiatorActorID}
+	case ProcessRecordCode:
+		value = QueryValue{Kind: ValueString, String: instance.RecordCode}
+	case ProcessProjectID:
+		value = QueryValue{Kind: ValueString, String: instance.ProjectID}
+	case ProcessCustomAttribute:
+		attrVal := ""
+		if instance.CustomAttributesJSON != "" && sort.AttributeKey != "" {
+			var attrs map[string]any
+			if json.Unmarshal([]byte(instance.CustomAttributesJSON), &attrs) == nil {
+				if v, ok := attrs[sort.AttributeKey]; ok && v != nil {
+					attrVal = fmt.Sprint(v)
+				}
+			}
+		}
+		value = QueryValue{Kind: ValueString, String: attrVal}
 	case ProcessLastEventSequence:
 		value = QueryValue{Kind: ValueInteger, Integer: int64(instance.LastEventSequence)}
 	case ProcessVersion:

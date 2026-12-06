@@ -335,6 +335,7 @@ fn event() -> EventEnvelope {
             encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
             workflow_type: WorkflowType::new("order").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
+        }    project_id: None,
         },
         event: DomainEvent::WorkflowStarted {
             tenant_id: TenantId::new("tenant-a").unwrap(),
@@ -397,6 +398,7 @@ fn governance_plan() -> GovernanceTransitionPlan {
             encryption_key_scope: KeyScope::new("tenant-a/governance").unwrap(),
             workflow_type: WorkflowType::new("order").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
+        }    project_id: None,
         },
         event: DomainEvent::WorkflowTerminatedForCompliance {
             policy_id: "erasure-policy".into(),

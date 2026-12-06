@@ -669,6 +669,7 @@ mod tests {
                     action: "APPROVE".into(),
                     effect: AuthorizationPolicyEffect::Allow.into(),
                     priority: 1,
+                    project_id: String::new(),
                 },
                 AuthorizationPolicyGrant {
                     grant_id: "a-grant".into(),
@@ -681,6 +682,7 @@ mod tests {
                     action: "APPROVE".into(),
                     effect: AuthorizationPolicyEffect::Deny.into(),
                     priority: 100,
+                    project_id: String::new(),
                 },
             ],
             catalog_version: 0,

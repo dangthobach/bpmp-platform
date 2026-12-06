@@ -19,9 +19,9 @@ func (s *Store) CreateOffering(ctx context.Context, offering application.Service
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	_, err = tx.Exec(ctx, `INSERT INTO service_offerings
-		(tenant_id, id, code, name, description, category_code, status, row_version, created_at, created_by, updated_at, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $8, $9)`,
-		offering.TenantID, offering.ID, offering.Code, offering.Name, offering.Description, offering.CategoryCode,
+		(tenant_id, project_id, id, code, name, description, category_code, status, row_version, created_at, created_by, updated_at, updated_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $9, $10)`,
+		offering.TenantID, offering.ProjectID, offering.ID, offering.Code, offering.Name, offering.Description, offering.CategoryCode,
 		offering.Status, offering.CreatedAt, actorID)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -51,15 +51,15 @@ func (s *Store) CreateOffering(ctx context.Context, offering application.Service
 	return application.OfferingDetail{Offering: offering, Versions: versions}, nil
 }
 
-func (s *Store) ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFilter string, limit int) ([]application.ServiceOffering, error) {
+func (s *Store) ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFilter, projectID string, limit int) ([]application.ServiceOffering, error) {
 	rows, err := s.pool.Query(ctx, `SELECT
-		o.tenant_id, o.id, o.code, o.name, o.description, o.category_code, o.status, o.active_version_id, o.row_version, o.created_at, o.updated_at,
+		o.tenant_id, COALESCE(o.project_id, ''), o.id, o.code, o.name, o.description, o.category_code, o.status, o.active_version_id, o.row_version, o.created_at, o.updated_at,
 		v.id, v.version_number, v.status, v.workflow_type, v.workflow_version, v.intake_form_key, v.sla_policy_ref,
 		v.document_requirements, v.notification_config, v.mdm_metadata, v.created_at, v.created_by, v.published_at, COALESCE(v.published_by, '')
 		FROM service_offerings o
 		LEFT JOIN service_offering_versions v ON v.tenant_id = o.tenant_id AND v.id = o.active_version_id
-		WHERE o.tenant_id = $1 AND NOT o.is_deleted AND ($2 = '' OR o.status = $2)
-		ORDER BY o.updated_at DESC, o.id DESC LIMIT $3`, tenantID, statusFilter, limit)
+		WHERE o.tenant_id = $1 AND NOT o.is_deleted AND ($2 = '' OR o.status = $2) AND ($3 = '' OR o.project_id = $3)
+		ORDER BY o.updated_at DESC, o.id DESC LIMIT $4`, tenantID, statusFilter, projectID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func (s *Store) ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFil
 		var vDocs, vNotif, vMDM []byte
 		var vCreatedAt, vPubAt *time.Time
 		if err = rows.Scan(
-			&o.TenantID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt,
+			&o.TenantID, &o.ProjectID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt,
 			&vID, &vNum, &vStatus, &vWFType, &vWFVer, &vForm, &vSLA,
 			&vDocs, &vNotif, &vMDM, &vCreatedAt, &vCreatedBy, &vPubAt, &vPubBy,
 		); err != nil {
@@ -107,9 +107,9 @@ func (s *Store) ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFil
 
 func (s *Store) GetOfferingDetail(ctx context.Context, tenantID, offeringID uuid.UUID) (application.OfferingDetail, error) {
 	var o application.ServiceOffering
-	err := s.pool.QueryRow(ctx, `SELECT tenant_id, id, code, name, description, category_code, status, active_version_id, row_version, created_at, updated_at
+	err := s.pool.QueryRow(ctx, `SELECT tenant_id, COALESCE(project_id, ''), id, code, name, description, category_code, status, active_version_id, row_version, created_at, updated_at
 		FROM service_offerings WHERE tenant_id = $1 AND id = $2 AND NOT is_deleted`, tenantID, offeringID).Scan(
-		&o.TenantID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt)
+		&o.TenantID, &o.ProjectID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.OfferingDetail{}, application.ErrNotFound
 	}

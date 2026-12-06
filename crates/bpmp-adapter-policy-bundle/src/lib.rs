@@ -397,6 +397,7 @@ mod tests {
                 action: "START".into(),
                 effect: AuthorizationPolicyEffect::Allow.into(),
                 priority: 10,
+                project_id: String::new(),
             }],
             catalog_version: 0,
             resource_grants: Vec::new(),
@@ -420,6 +421,7 @@ mod tests {
             workflow_version: "1",
             active_node_id: "start",
             action: "START",
+            project_id: None,
         }
     }
 

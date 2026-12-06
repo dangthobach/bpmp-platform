@@ -592,6 +592,21 @@ fn map_command(
                 occurred_at_epoch_ms,
             }
         }
+        WireCommand::ModifyWorkflowInstance(value) => Command::ModifyWorkflowInstance {
+            cancel_node_ids: value
+                .cancel_node_ids
+                .iter()
+                .map(|raw| node_id(raw))
+                .collect::<Result<_, _>>()?,
+            activate_node_ids: value
+                .activate_node_ids
+                .iter()
+                .map(|raw| node_id(raw))
+                .collect::<Result<_, _>>()?,
+            variables: map_workflow_variables(&value.variables)?,
+            reason: value.reason.clone(),
+            occurred_at_epoch_ms,
+        },
     };
     Ok((command, variables))
 }
@@ -632,6 +647,9 @@ fn command_resource<'a>(
         }
         Command::MigrateProcessInstance { .. } => {
             (definition.start_node.as_str(), "MIGRATE_PROCESS_INSTANCE")
+        }
+        Command::ModifyWorkflowInstance { .. } => {
+            (definition.start_node.as_str(), "MODIFY_WORKFLOW_INSTANCE")
         }
     }
 }

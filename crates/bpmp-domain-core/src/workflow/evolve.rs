@@ -679,6 +679,29 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
                 active_node: ad_hoc_node_id.clone(),
             }
         }
+        DomainEvent::WorkflowInstanceModified {
+            cancelled_node_ids,
+            activated_node_ids,
+            variables,
+            ..
+        } => {
+            state.variables.extend(variables.clone());
+            for node_id in cancelled_node_ids {
+                state.active_tokens.remove(node_id);
+                state.active_multi_instances.remove(node_id);
+                state.active_child_workflows.remove(node_id);
+                state
+                    .active_boundary_subscriptions
+                    .retain(|_, sub| &sub.attached_node_id != node_id);
+            }
+            if let Some(first) = activated_node_ids.first() {
+                Lifecycle::Active {
+                    active_node: first.clone(),
+                }
+            } else {
+                state.lifecycle.clone()
+            }
+        }
         DomainEvent::WorkflowBranchCompleted { end_node_id, .. } => Lifecycle::Active {
             active_node: end_node_id.clone(),
         },

@@ -5,8 +5,8 @@ use bpmp_domain_core::{
     ActorId, BoundaryTimerKind, BoundaryTrigger, CaseId, CaseModelId, CasePlanItemKind,
     CasePlanItemStatus, CommandId, ConfigVersion, CorrelationId, DomainEvent, IdentifierError,
     InstanceId, KeyScope, MigratedBoundarySubscription, MultiInstanceMode, NodeId, PlanItemId,
-    PolicyVersion, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowValue,
-    WorkflowVersion,
+    PolicyVersion, ProjectId, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType,
+    WorkflowValue, WorkflowVersion,
 };
 use prost::Message;
 use thiserror::Error;
@@ -598,6 +598,21 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
                     .collect(),
             })
         }
+        DomainEvent::WorkflowInstanceModified {
+            cancelled_node_ids,
+            activated_node_ids,
+            variables,
+            reason,
+            ..
+        } => wire::event_envelope::Event::WorkflowInstanceModified(wire::WorkflowInstanceModified {
+            cancelled_node_ids: cancelled_node_ids.iter().map(ToString::to_string).collect(),
+            activated_node_ids: activated_node_ids.iter().map(ToString::to_string).collect(),
+            variables: variables
+                .iter()
+                .map(|(k, v)| workflow_variable_to_wire(k, v))
+                .collect(),
+            reason: reason.clone(),
+        }),
     };
     wire::EventEnvelope {
         metadata: Some(wire::EventMetadata {
@@ -615,6 +630,11 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             encryption_key_scope: metadata.encryption_key_scope.to_string(),
             workflow_type: metadata.workflow_type.to_string(),
             workflow_version: metadata.workflow_version.to_string(),
+            project_id: metadata
+                .project_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
         }),
         event: Some(event),
     }
@@ -1212,6 +1232,27 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
                 occurred_at_epoch_ms,
             }
         }
+        wire::event_envelope::Event::WorkflowInstanceModified(modified) => {
+            DomainEvent::WorkflowInstanceModified {
+                cancelled_node_ids: modified
+                    .cancelled_node_ids
+                    .into_iter()
+                    .map(|id| identifier(NodeId::new, id, "cancelled_node_id"))
+                    .collect::<Result<_, _>>()?,
+                activated_node_ids: modified
+                    .activated_node_ids
+                    .into_iter()
+                    .map(|id| identifier(NodeId::new, id, "activated_node_id"))
+                    .collect::<Result<_, _>>()?,
+                variables: modified
+                    .variables
+                    .into_iter()
+                    .map(workflow_variable_from_wire)
+                    .collect::<Result<_, _>>()?,
+                reason: modified.reason,
+                occurred_at_epoch_ms,
+            }
+        }
     };
     if let DomainEvent::WorkflowStarted { tenant_id, .. } = &event
         && tenant_id != &metadata_tenant_id
@@ -1262,6 +1303,15 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
                 metadata.workflow_version,
                 "metadata.workflow_version",
             )?,
+            project_id: if metadata.project_id.trim().is_empty() {
+                None
+            } else {
+                Some(identifier(
+                    ProjectId::new,
+                    metadata.project_id,
+                    "metadata.project_id",
+                )?)
+            },
         },
         event,
     })
@@ -1665,6 +1715,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::ServiceTaskActivated {
                 node_id: NodeId::new("charge").unwrap(),
@@ -1705,6 +1756,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new(format!("workflow-{suffix}")).unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+                project_id: None,
             };
             let node_id = NodeId::new(format!("node-{suffix}")).unwrap();
             let event = match event_kind {
@@ -1759,6 +1811,7 @@ mod tests {
                     encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                     workflow_type: WorkflowType::new("order").unwrap(),
                     workflow_version: WorkflowVersion::new("1").unwrap(),
+                    project_id: None,
                 },
                 event: DomainEvent::ServiceTaskCompleted {
                     node_id: NodeId::new(format!("node-{suffix}")).unwrap(),
@@ -1793,6 +1846,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::WorkflowStarted {
                 tenant_id: TenantId::new("tenant-a").unwrap(),
@@ -1832,6 +1886,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/compliance-audit").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::WorkflowTerminatedForCompliance {
                 policy_id: "erasure-policy-7".into(),
@@ -1866,6 +1921,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("claim-workflow").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::CasePlanItemTransitioned {
                 case_id: CaseId::new("case-1").unwrap(),
@@ -1900,6 +1956,7 @@ mod tests {
             encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
             workflow_type: WorkflowType::new("approval").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
+        }    project_id: None,
         };
         let events = [
             DomainEvent::UserTaskActivated {
@@ -1966,6 +2023,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::DecisionTaskEvaluated {
                 node_id: NodeId::new("risk").unwrap(),
@@ -1997,6 +2055,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::GatewaySplitActivated {
                 gateway_id: NodeId::new("fork").unwrap(),
@@ -2033,6 +2092,7 @@ mod tests {
             encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
             workflow_type: WorkflowType::new("order").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
+        }    project_id: None,
         };
         let node_id = NodeId::new("notify").unwrap();
         let events = vec![
@@ -2205,6 +2265,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+            }    project_id: None,
             },
             event: DomainEvent::ScriptTaskCompleted {
                 node_id: NodeId::new("calc").unwrap(),

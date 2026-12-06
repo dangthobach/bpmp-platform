@@ -114,7 +114,7 @@ impl BpmnCompilerService for CompilerService {
             &request.tenant_id,
             &request.workflow_version,
         );
-        let wir = match compiled {
+        let mut wir = match compiled {
             Ok(wir) => wir,
             Err(diagnostics) => {
                 return Ok(Response::new(CompileBpmnResponse {
@@ -127,6 +127,10 @@ impl BpmnCompilerService for CompilerService {
                 }));
             }
         };
+        let trimmed_project_id = request.project_id.trim();
+        if !trimmed_project_id.is_empty() {
+            wir.project_id = trimmed_project_id.to_owned();
+        }
         if !request.expected_workflow_type.trim().is_empty()
             && wir.workflow_type != request.expected_workflow_type
         {

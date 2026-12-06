@@ -90,11 +90,11 @@ func (s *Store) applyInstance(
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO workflow_instance_read_models
 			(tenant_id,instance_id,workflow_type,workflow_version,status,active_node_id,last_event_sequence,
-			 started_at,updated_at,config_version,policy_version,initiator_actor_id,resource_branch_id,resource_branch_ancestry,organization_version)
-			VALUES($1,$2,$3,$4,'ACTIVE',$5,$6,$7,$7,$8,$9,$10,NULLIF($11,''),$12,$13)`,
+			 started_at,updated_at,config_version,policy_version,initiator_actor_id,resource_branch_id,resource_branch_ancestry,organization_version,project_id)
+			VALUES($1,$2,$3,$4,'ACTIVE',$5,$6,$7,$7,$8,$9,$10,NULLIF($11,''),$12,$13,NULLIF($14,''))`,
 			event.TenantID, event.InstanceID, event.WorkflowType, event.WorkflowVersion,
 			event.NodeID, event.Sequence, event.OccurredAt, event.ConfigVersion, event.PolicyVersion,
-			event.ActorID, event.ResourceBranchID, ancestry, int64(event.OrganizationVersion))
+			event.ActorID, event.ResourceBranchID, ancestry, int64(event.OrganizationVersion), event.ProjectID)
 		return err
 	}
 	if err != nil {
@@ -131,10 +131,12 @@ func (s *Store) applyInstance(
 		    active_node_id=CASE WHEN $4 THEN $5 ELSE active_node_id END,
 		    last_event_sequence=$6,updated_at=$7,
 		    completed_at=COALESCE($8,completed_at),
-		    config_version=$9,policy_version=$10,version=version+1
+		    config_version=$9,policy_version=$10,
+		    project_id=COALESCE(NULLIF($11,''),project_id),
+		    version=version+1
 		WHERE tenant_id=$1 AND instance_id=$2`,
 		event.TenantID, event.InstanceID, status, updateActiveNode, activeNodeID, event.Sequence,
-		event.OccurredAt, completedAt, event.ConfigVersion, event.PolicyVersion)
+		event.OccurredAt, completedAt, event.ConfigVersion, event.PolicyVersion, event.ProjectID)
 	return err
 }
 
@@ -200,7 +202,7 @@ func (s *Store) List(
 
 const instanceSelect = `SELECT tenant_id,instance_id,workflow_type,workflow_version,status,
 	active_node_id,last_event_sequence,started_at,updated_at,completed_at,
-	config_version,policy_version,initiator_actor_id,is_deleted,version
+	config_version,policy_version,initiator_actor_id,is_deleted,version,COALESCE(project_id,'')
 	FROM workflow_instance_read_models`
 
 type rowScanner interface{ Scan(...any) error }
@@ -213,6 +215,7 @@ func scanInstance(row rowScanner) (application.Instance, error) {
 		&instance.LastEventSequence, &instance.StartedAt, &instance.UpdatedAt,
 		&instance.CompletedAt, &instance.ConfigVersion, &instance.PolicyVersion,
 		&instance.InitiatorActorID, &instance.IsDeleted, &instance.Version,
+		&instance.ProjectID,
 	)
 	return instance, err
 }

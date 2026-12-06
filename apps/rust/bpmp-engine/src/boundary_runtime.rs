@@ -1008,6 +1008,17 @@ fn projection_mutations(
             instance_id: metadata.instance_id.clone(),
             attached_node_id: attached_node_id.clone(),
         }),
+        DomainEvent::WorkflowInstanceModified {
+            cancelled_node_ids, ..
+        } => {
+            for attached_node_id in cancelled_node_ids {
+                out.push(BoundaryProjectionMutation::DisarmAttached {
+                    tenant_id: metadata.tenant_id.clone(),
+                    instance_id: metadata.instance_id.clone(),
+                    attached_node_id: attached_node_id.clone(),
+                });
+            }
+        }
         DomainEvent::WorkflowCompleted { .. }
         | DomainEvent::WorkflowCancelled { .. }
         | DomainEvent::WorkflowTerminatedForCompliance { .. } => {
@@ -1449,6 +1460,7 @@ mod tests {
             encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
             workflow_type: WorkflowType::new("boundary-workflow").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
+            project_id: None,
         }
     }
 

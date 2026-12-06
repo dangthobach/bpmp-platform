@@ -40,6 +40,7 @@ type Model struct {
 	CreatedAt                   time.Time
 	UpdatedAt                   time.Time
 	IsDeleted                   bool
+	ProjectID                   string
 }
 
 type Draft struct {
@@ -53,8 +54,8 @@ type Draft struct {
 }
 
 type ProcessModelVersion struct {
-	ID, TenantID, ProcessModelID   string
-	VersionNum, SourceRevision     int64
+	ID, TenantID, ProcessModelID, ProjectID string
+	VersionNum, SourceRevision              int64
 	BPMNXML                        string
 	ContentHash                    []byte
 	CreatedBy, VersionTag, Summary string
@@ -71,10 +72,10 @@ type Diagnostic struct {
 }
 
 type DecisionModel struct {
-	ID, TenantID, ModelKey, Name, Description, Status string
-	Revision                                          int64
-	LatestVersionSourceRevision                       int64
-	CreatedAt, UpdatedAt                              time.Time
+	ID, TenantID, ModelKey, Name, Description, Status, ProjectID string
+	Revision                                                     int64
+	LatestVersionSourceRevision                                  int64
+	CreatedAt, UpdatedAt                                         time.Time
 }
 
 type DecisionModelVersion struct {
@@ -126,7 +127,7 @@ type Compiler interface {
 type CompileSource struct{ Name, Content string }
 
 type RuntimeArtifactRequest struct {
-	TenantID, ProcessModelID                               string
+	TenantID, ProcessModelID, ProjectID                    string
 	SourceRevision                                         int64
 	WorkflowType, WorkflowVersion, BPMNSourceName, BPMNXML string
 	DecisionModels, CaseModels                             []CompileSource
@@ -280,6 +281,7 @@ type CreateModelRequest struct {
 	TenantID, CommandID, IdempotencyKey, CorrelationID string
 	ActorProof                                         *authv1.ActorProof
 	ModelKey, Name, Category, Description, BPMNXML     string
+	ProjectID                                          string
 }
 
 func (s *Service) CreateModel(ctx context.Context, request CreateModelRequest) (Model, Draft, bool, error) {
@@ -295,17 +297,18 @@ func (s *Service) CreateModel(ctx context.Context, request CreateModelRequest) (
 		return Model{}, Draft{}, false, ErrForbidden
 	}
 	now := s.now().UTC()
-	model := Model{TenantID: request.TenantID, ModelKey: strings.TrimSpace(request.ModelKey), Name: strings.TrimSpace(request.Name), Category: strings.TrimSpace(request.Category), Description: request.Description, Status: "DRAFT", Revision: 1, CreatedAt: now, UpdatedAt: now}
+	model := Model{TenantID: request.TenantID, ProjectID: strings.TrimSpace(request.ProjectID), ModelKey: strings.TrimSpace(request.ModelKey), Name: strings.TrimSpace(request.Name), Category: strings.TrimSpace(request.Category), Description: request.Description, Status: "DRAFT", Revision: 1, CreatedAt: now, UpdatedAt: now}
 	draft := Draft{Revision: 1, BPMNXML: request.BPMNXML, Validation: "NOT_VALIDATED", UpdatedAt: now}
 	digest, err := digestIntent(struct {
 		Operation   string `json:"operation"`
 		TenantID    string `json:"tenant_id"`
+		ProjectID   string `json:"project_id,omitempty"`
 		ModelKey    string `json:"model_key"`
 		Name        string `json:"name"`
 		Category    string `json:"category"`
 		Description string `json:"description"`
 		BPMNXML     string `json:"bpmn_xml"`
-	}{"create_process_model", request.TenantID, model.ModelKey, model.Name, model.Category, model.Description, request.BPMNXML})
+	}{"create_process_model", request.TenantID, model.ProjectID, model.ModelKey, model.Name, model.Category, model.Description, request.BPMNXML})
 	if err != nil {
 		return Model{}, Draft{}, false, err
 	}
@@ -356,7 +359,7 @@ func (s *Service) ValidateDraft(ctx context.Context, tenantID, modelID, commandI
 	if err = s.authorizer.Authorize(ctx, tenantID, actor, "authoring.validateProcessModel", modelID, AuthorizationRequirements{ReadFields: []string{"revision", "bpmn_xml"}, WriteFields: []string{"validation_status", "diagnostics"}}); err != nil {
 		return Draft{}, ErrNotFound
 	}
-	_, draft, err := s.repository.GetModel(ctx, tenantID, modelID)
+	model, draft, err := s.repository.GetModel(ctx, tenantID, modelID)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -367,6 +370,7 @@ func (s *Service) ValidateDraft(ctx context.Context, tenantID, modelID, commandI
 	if compileErr != nil {
 		return Draft{}, ErrUnavailable
 	}
+	diagnostics = appendProcessKeyWarning(diagnostics, model.ModelKey, draft.BPMNXML)
 	status := "VALID"
 	if hasErrors(diagnostics) {
 		status = "INVALID"
@@ -583,7 +587,7 @@ func (s *Service) GetDecisionModel(ctx context.Context, tenantID, modelID string
 type CreateDecisionModelRequest struct {
 	TenantID, CommandID, IdempotencyKey, CorrelationID string
 	ActorProof                                         *authv1.ActorProof
-	ModelKey, Name, Description, DMNXML                string
+	ModelKey, Name, Description, DMNXML, ProjectID     string
 }
 
 func (s *Service) CreateDecisionModel(ctx context.Context, r CreateDecisionModelRequest) (DecisionModel, DecisionDraft, bool, error) {
@@ -598,16 +602,17 @@ func (s *Service) CreateDecisionModel(ctx context.Context, r CreateDecisionModel
 		return DecisionModel{}, DecisionDraft{}, false, ErrForbidden
 	}
 	now := s.now().UTC()
-	model := DecisionModel{TenantID: r.TenantID, ModelKey: strings.TrimSpace(r.ModelKey), Name: strings.TrimSpace(r.Name), Description: r.Description, Status: "DRAFT", Revision: 1, CreatedAt: now, UpdatedAt: now}
+	model := DecisionModel{TenantID: r.TenantID, ProjectID: strings.TrimSpace(r.ProjectID), ModelKey: strings.TrimSpace(r.ModelKey), Name: strings.TrimSpace(r.Name), Description: r.Description, Status: "DRAFT", Revision: 1, CreatedAt: now, UpdatedAt: now}
 	draft := DecisionDraft{Revision: 1, DMNXML: r.DMNXML, Validation: "NOT_VALIDATED", UpdatedAt: now}
 	digest, err := digestIntent(struct {
 		Operation   string `json:"operation"`
 		TenantID    string `json:"tenant_id"`
+		ProjectID   string `json:"project_id,omitempty"`
 		ModelKey    string `json:"model_key"`
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		DMNXML      string `json:"dmn_xml"`
-	}{"create_decision_model", r.TenantID, model.ModelKey, model.Name, model.Description, r.DMNXML})
+	}{"create_decision_model", r.TenantID, model.ProjectID, model.ModelKey, model.Name, model.Description, r.DMNXML})
 	if err != nil {
 		return DecisionModel{}, DecisionDraft{}, false, err
 	}

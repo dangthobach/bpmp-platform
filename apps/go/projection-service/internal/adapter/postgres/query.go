@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
 )
+
+var validCustomAttrKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`)
 
 const durationExpression = `COALESCE(GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (p.completed_at-p.started_at))*1000)),0)::bigint`
 const eventCountExpression = `(SELECT COUNT(*) FROM workflow_event_read_models ec WHERE ec.tenant_id=p.tenant_id AND ec.instance_id=p.instance_id AND NOT ec.is_deleted)::bigint`
@@ -52,7 +55,7 @@ func (s *Store) queryProcesses(ctx context.Context, query application.ProcessQue
 			&process.Instance.UpdatedAt, &process.Instance.CompletedAt,
 			&process.Instance.ConfigVersion, &process.Instance.PolicyVersion,
 			&process.Instance.InitiatorActorID, &process.Instance.IsDeleted,
-			&process.Instance.Version,
+			&process.Instance.Version, &process.Instance.RecordCode, &process.Instance.CustomAttributesJSON, &process.Instance.ProjectID,
 			&duration, &eventCount,
 		)
 		if err != nil {
@@ -170,7 +173,7 @@ func compileCompletedQuery(query application.ProcessQuery) (string, []any, error
 	}
 	statement := selectPrefix + `p.tenant_id,p.instance_id,p.workflow_type,p.workflow_version,p.status,
 		p.active_node_id,p.last_event_sequence,p.started_at,p.updated_at,p.completed_at,
-		p.config_version,p.policy_version,p.initiator_actor_id,p.is_deleted,p.version,` + durationExpression + `,
+		p.config_version,p.policy_version,p.initiator_actor_id,p.is_deleted,p.version,COALESCE(p.record_code,''),COALESCE(p.custom_attributes::text,'{}'),COALESCE(p.project_id,''),` + durationExpression + `,
 		` + eventCountExpression + `
 		FROM workflow_instance_read_models p
 		WHERE ` + strings.Join(conditions, " AND ") + `
@@ -182,7 +185,7 @@ func compileCompletedQuery(query application.ProcessQuery) (string, []any, error
 func (b *sqlBuilder) processExpression(expression application.ProcessExpression) (string, error) {
 	switch {
 	case expression.Predicate != nil:
-		field, err := processSQL(expression.Predicate.Field)
+		field, err := b.processFieldSQL(expression.Predicate.Field, expression.Predicate.AttributeKey)
 		if err != nil {
 			return "", err
 		}
@@ -335,11 +338,22 @@ func (b *sqlBuilder) cursorCondition(
 }
 
 func (b *sqlBuilder) processSortSQL(sort application.ProcessSort) (string, error) {
-	field, err := processSQL(sort.Field)
+	field, err := b.processFieldSQL(sort.Field, sort.AttributeKey)
 	if err != nil {
 		return "", err
 	}
 	return b.fieldExpression(field, sort.TextTransform, sort.NumericTransform, sort.DateTransform, sort.Coalesce), nil
+}
+
+func (b *sqlBuilder) processFieldSQL(field application.ProcessField, attributeKey string) (string, error) {
+	if field == application.ProcessCustomAttribute {
+		key := strings.TrimSpace(attributeKey)
+		if !validCustomAttrKey.MatchString(key) {
+			return "", application.ErrInvalidQuery
+		}
+		return "COALESCE(p.custom_attributes->>" + b.bind(key) + ",'')", nil
+	}
+	return processSQL(field)
 }
 
 func (b *sqlBuilder) fieldExpression(field string, textTransform application.TextTransform, numericTransform application.NumericTransform, dateTransform application.DateTransform, coalesce *application.QueryValue) string {
@@ -401,6 +415,8 @@ func processSQL(field application.ProcessField) (string, error) {
 		application.ProcessResourceBranchID:       "p.resource_branch_id",
 		application.ProcessResourceBranchAncestry: "p.resource_branch_ancestry",
 		application.ProcessOrganizationVersion:    "p.organization_version",
+		application.ProcessRecordCode:             "COALESCE(p.record_code,'')",
+		application.ProcessProjectID:              "COALESCE(p.project_id,'')",
 	}
 	value, ok := values[field]
 	if !ok {

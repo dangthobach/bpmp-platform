@@ -50,7 +50,7 @@ func (c *Client) CompileRuntimeArtifact(ctx context.Context, request application
 		return application.RuntimeArtifact{}, err
 	}
 	response, err := c.rpc.CompileBpmn(ctx, &compilerv1.CompileBpmnRequest{
-		TenantId: request.TenantID, ProcessModelId: request.ProcessModelID, SourceRevision: request.SourceRevision,
+		TenantId: request.TenantID, ProcessModelId: request.ProcessModelID, ProjectId: strings.TrimSpace(request.ProjectID), SourceRevision: request.SourceRevision,
 		ExpectedWorkflowType: request.WorkflowType, WorkflowVersion: request.WorkflowVersion,
 		BpmnSourceName: request.BPMNSourceName, BpmnXml: []byte(request.BPMNXML), DecisionModels: decisions, CaseModels: cases,
 	})
@@ -67,7 +67,7 @@ func (c *Client) CompileRuntimeArtifact(ctx context.Context, request application
 		}
 		return application.RuntimeArtifact{Diagnostics: diagnostics}, nil
 	}
-	if len(diagnostics) != 0 || len(response.GetSignedWirArtifact()) == 0 || len(response.GetArtifactSha256()) != sha256.Size || strings.TrimSpace(response.GetWorkflowType()) == "" {
+	if hasErrorDiagnostics(diagnostics) || len(response.GetSignedWirArtifact()) == 0 || len(response.GetArtifactSha256()) != sha256.Size || strings.TrimSpace(response.GetWorkflowType()) == "" {
 		return application.RuntimeArtifact{}, errors.New("compiler response violates signed-artifact invariant")
 	}
 	digest := sha256.Sum256(response.GetSignedWirArtifact())
@@ -77,7 +77,7 @@ func (c *Client) CompileRuntimeArtifact(ctx context.Context, request application
 	if response.GetArtifactId() != hex.EncodeToString(response.GetArtifactSha256()) {
 		return application.RuntimeArtifact{}, errors.New("compiler artifact id does not match SHA-256")
 	}
-	return application.RuntimeArtifact{Valid: true, ArtifactID: response.GetArtifactId(), WorkflowType: response.GetWorkflowType(), SignedWIR: append([]byte(nil), response.GetSignedWirArtifact()...), SHA256: append([]byte(nil), response.GetArtifactSha256()...)}, nil
+	return application.RuntimeArtifact{Valid: true, ArtifactID: response.GetArtifactId(), WorkflowType: response.GetWorkflowType(), SignedWIR: append([]byte(nil), response.GetSignedWirArtifact()...), SHA256: append([]byte(nil), response.GetArtifactSha256()...), Diagnostics: diagnostics}, nil
 }
 
 func (c *Client) GetRuntimeArtifact(ctx context.Context, artifactID string) (application.RuntimeArtifact, error) {
@@ -121,7 +121,7 @@ func (c *Client) ValidateBPMN(ctx context.Context, tenantID, modelID string, rev
 		return nil, errors.New("compiler returned an empty response")
 	}
 	diagnostics := convertDiagnostics(response.GetDiagnostics())
-	if response.GetValid() && len(diagnostics) != 0 {
+	if response.GetValid() && hasErrorDiagnostics(diagnostics) {
 		return nil, errors.New("compiler response violates valid/diagnostic invariant")
 	}
 	if !response.GetValid() && len(diagnostics) == 0 {
@@ -145,13 +145,22 @@ func (c *Client) ValidateDMN(ctx context.Context, tenantID, modelID string, revi
 		return nil, errors.New("compiler returned an empty response")
 	}
 	diagnostics := convertDiagnostics(response.GetDiagnostics())
-	if response.GetValid() && len(diagnostics) != 0 {
+	if response.GetValid() && hasErrorDiagnostics(diagnostics) {
 		return nil, errors.New("compiler response violates valid/diagnostic invariant")
 	}
 	if !response.GetValid() && len(diagnostics) == 0 {
 		return nil, errors.New("compiler rejected DMN without diagnostics")
 	}
 	return diagnostics, nil
+}
+
+func hasErrorDiagnostics(diagnostics []application.Diagnostic) bool {
+	for _, diagnostic := range diagnostics {
+		if strings.EqualFold(diagnostic.Severity, "ERROR") {
+			return true
+		}
+	}
+	return false
 }
 
 func convertDiagnostics(values []*compilerv1.Diagnostic) []application.Diagnostic {

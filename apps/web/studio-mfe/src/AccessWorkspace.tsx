@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import type { PlatformServices } from "@ods/mfe-contract";
 import {
@@ -45,8 +45,23 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const retries = useRef(new Map<string, { fingerprint: string; key: string }>());
+  const [selectedProjectId, setSelectedProjectId] = useState(platform.activeProjectId ?? "");
+  useEffect(() => {
+    if (platform.activeProjectId !== undefined) {
+      setSelectedProjectId(platform.activeProjectId);
+      setPolicy((prev) => ({ ...prev, project_id: platform.activeProjectId ?? "" }));
+    }
+  }, [platform.activeProjectId]);
+  const [grantBuilder, setGrantBuilder] = useState({
+    role: "",
+    owner_id: "bpmp-engine",
+    resource_type: "workflow_instance",
+    action: "*",
+    effect: "ALLOW",
+  });
   const [policy, setPolicy] = useState({
     policy_ref: "",
+    project_id: "",
     workflow_type: "",
     workflow_version: "",
     node_id: "",
@@ -67,8 +82,15 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
   const roles = useSWR(["studio-access-roles"], async () => send(platform.callApi, "GET", "/v1/access/catalog/roles"));
   const users = useSWR(["studio-access-users"], async () => send(platform.callApi, "GET", "/v1/access/users?limit=50"));
   const queues = useSWR(["studio-access-queues"], async () => send(platform.callApi, "GET", "/v1/access/queues"));
-  const policies = useSWR(["studio-assignment-policies"], async () => send(platform.callApi, "GET", "/v1/assignment-policies?page_size=50"));
-  const processModels = useSWR(["studio-access-processes"], async () => send(platform.callApi, "GET", "/v1/authoring/process-models"));
+  const projects = useSWR(["studio-access-projects"], async () => send(platform.callApi, "GET", "/v1/authoring/projects?limit=100"));
+  const policies = useSWR(["studio-assignment-policies", selectedProjectId], async () =>
+    send(platform.callApi, "GET", selectedProjectId ? `/v1/assignment-policies?page_size=50&project_id=${encodeURIComponent(selectedProjectId)}` : "/v1/assignment-policies?page_size=50"),
+  );
+  const processModels = useSWR(["studio-access-processes", selectedProjectId], async () =>
+    send(platform.callApi, "GET", selectedProjectId ? `/v1/authoring/process-models?project_id=${encodeURIComponent(selectedProjectId)}` : "/v1/authoring/process-models"),
+  );
+
+  const projectRows = projects.data?.ok ? rows(projects.data.data, "projects", "items") : [];
 
   const versionRows = versions.data?.ok ? rows(versions.data.data) : [];
   const selected = versionRows.find((v) => v.id === selectedId);
@@ -178,9 +200,33 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
     await users.mutate();
   }
 
+  function appendProjectGrant(): void {
+    const parsed = parseSnapshot();
+    if (!parsed) return;
+    if (!selectedProjectId || !grantBuilder.role.trim()) {
+      setFailure("Select a Project and Role before adding a project-scoped policy grant.");
+      return;
+    }
+    const existing = Array.isArray(parsed.policy_grants) ? parsed.policy_grants : [];
+    const nextGrant = {
+      grant_id: `proj-${selectedProjectId.slice(0, 8)}-${grantBuilder.role.trim()}-${existing.length + 1}`,
+      owner_id: grantBuilder.owner_id.trim() || "bpmp-engine",
+      roles: [grantBuilder.role.trim()],
+      resource_type: grantBuilder.resource_type.trim() || "*",
+      action: grantBuilder.action.trim() || "*",
+      effect: grantBuilder.effect,
+      tenant_scope: false,
+      project_scope_ids: [selectedProjectId],
+    };
+    const updated = { ...parsed, policy_grants: [...existing, nextGrant] };
+    setSnapshotJson(JSON.stringify(updated, null, 2));
+    setNotice(`Added project-scoped ${grantBuilder.effect} grant for role "${grantBuilder.role}" in project.`);
+  }
+
   function editPolicy(item: Record<string, unknown>): void {
     setPolicy({
       policy_ref: String(item.policy_ref ?? ""),
+      project_id: String(item.project_id ?? selectedProjectId),
       workflow_type: String(item.workflow_type ?? ""),
       workflow_version: String(item.workflow_version ?? ""),
       node_id: String(item.node_id ?? ""),
@@ -196,6 +242,7 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
   function resetPolicy(): void {
     setPolicy({
       policy_ref: "",
+      project_id: selectedProjectId,
       workflow_type: "",
       workflow_version: "",
       node_id: "",
@@ -444,6 +491,81 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
             </Paper>
 
             <Stack spacing={1.5}>
+              <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: "#f7faf8" }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+                  Project-Scoped Policy Grant Builder
+                </Typography>
+                <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 1 }}>
+                  <FormControl size="small">
+                    <InputLabel id="grant-project-select">Project Scope</InputLabel>
+                    <Select
+                      labelId="grant-project-select"
+                      label="Project Scope"
+                      value={selectedProjectId}
+                      onChange={(e) => {
+                        const pid = String(e.target.value);
+                        setSelectedProjectId(pid);
+                        setPolicy((prev) => ({ ...prev, project_id: pid }));
+                      }}
+                    >
+                      <MenuItem value="">All projects (Tenant-wide)</MenuItem>
+                      {projectRows.map((p) => {
+                        const id = String(p.id ?? "");
+                        return <MenuItem key={id} value={id}>{String(p.name ?? p.project_key ?? id)}</MenuItem>;
+                      })}
+                    </Select>
+                  </FormControl>
+                  <FormControl size="small">
+                    <InputLabel id="grant-role-select">Role</InputLabel>
+                    <Select
+                      labelId="grant-role-select"
+                      label="Role"
+                      value={grantBuilder.role}
+                      onChange={(e) => setGrantBuilder({ ...grantBuilder, role: String(e.target.value) })}
+                    >
+                      <MenuItem value="">Select role...</MenuItem>
+                      {roleRows.map((r) => {
+                        const name = String(r.name ?? r.id ?? "");
+                        return <MenuItem key={name} value={name}>{name}</MenuItem>;
+                      })}
+                    </Select>
+                  </FormControl>
+                  <FormControl size="small">
+                    <InputLabel id="grant-effect-select">Effect</InputLabel>
+                    <Select
+                      labelId="grant-effect-select"
+                      label="Effect"
+                      value={grantBuilder.effect}
+                      onChange={(e) => setGrantBuilder({ ...grantBuilder, effect: String(e.target.value) })}
+                    >
+                      <MenuItem value="ALLOW">ALLOW</MenuItem>
+                      <MenuItem value="DENY">DENY</MenuItem>
+                    </Select>
+                  </FormControl>
+                  <TextField
+                    size="small"
+                    label="Owner Service"
+                    value={grantBuilder.owner_id}
+                    onChange={(e) => setGrantBuilder({ ...grantBuilder, owner_id: e.target.value })}
+                  />
+                  <TextField
+                    size="small"
+                    label="Resource Type"
+                    value={grantBuilder.resource_type}
+                    onChange={(e) => setGrantBuilder({ ...grantBuilder, resource_type: e.target.value })}
+                  />
+                  <TextField
+                    size="small"
+                    label="Action"
+                    value={grantBuilder.action}
+                    onChange={(e) => setGrantBuilder({ ...grantBuilder, action: e.target.value })}
+                  />
+                </Box>
+                <Button type="button" size="small" variant="outlined" sx={{ mt: 1 }} onClick={appendProjectGrant}>
+                  + Add Project-Scoped Grant to Snapshot
+                </Button>
+              </Paper>
+
               <TextField
                 label="Catalog Snapshot JSON"
                 multiline
@@ -525,6 +647,7 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
                 <TableHead>
                   <TableRow>
                     <TableCell>Policy Ref</TableCell>
+                    <TableCell>Project</TableCell>
                     <TableCell>Workflow</TableCell>
                     <TableCell>Node ID</TableCell>
                     <TableCell>Target</TableCell>
@@ -536,6 +659,9 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
                   {policyRows.map((item, idx) => (
                     <TableRow key={String(item.policy_ref ?? idx)} hover>
                       <TableCell sx={{ fontWeight: 700 }}>{String(item.policy_ref ?? "—")}</TableCell>
+                      <TableCell sx={{ fontFamily: "monospace", fontSize: "0.75rem" }}>
+                        {item.project_id ? String(item.project_id).slice(0, 12) : "Tenant"}
+                      </TableCell>
                       <TableCell sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{String(item.workflow_type ?? "")}@{String(item.workflow_version ?? "")}</TableCell>
                       <TableCell>{String(item.node_id ?? "—")}</TableCell>
                       <TableCell>
@@ -565,6 +691,21 @@ export function AccessWorkspace({ platform }: { platform: PlatformServices }): R
                 value={policy.policy_ref}
                 onChange={(e) => setPolicy({ ...policy, policy_ref: e.target.value })}
               />
+              <FormControl size="small">
+                <InputLabel id="policy-project-select">Project Scope</InputLabel>
+                <Select
+                  labelId="policy-project-select"
+                  label="Project Scope"
+                  value={policy.project_id}
+                  onChange={(e) => setPolicy({ ...policy, project_id: String(e.target.value) })}
+                >
+                  <MenuItem value="">Tenant-wide</MenuItem>
+                  {projectRows.map((p) => {
+                    const id = String(p.id ?? "");
+                    return <MenuItem key={id} value={id}>{String(p.name ?? p.project_key ?? id)}</MenuItem>;
+                  })}
+                </Select>
+              </FormControl>
               {processRows.length > 0 ? (
                 <FormControl size="small" disabled={policy.expected_version > 0}>
                   <InputLabel id="policy-wf-select">Process Model</InputLabel>

@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::agenda::ScopedVariableView;
 use crate::feel::{FeelExpr, VariableMapping};
 use crate::{
-    CaseId, CaseModelId, InstanceId, NodeId, PlanItemId, ResolvedConfigSnapshot, ScopeInstanceId,
-    SentryId, TaskType, TenantId, WorkflowType, WorkflowVersion,
+    CaseId, CaseModelId, InstanceId, NodeId, PlanItemId, ProjectId, ResolvedConfigSnapshot,
+    ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType, WorkflowVersion,
 };
 
 use super::errors::DomainError;
@@ -301,6 +301,7 @@ pub struct IntegerInterval {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct WorkflowDefinition {
     pub tenant_id: TenantId,
+    pub project_id: Option<ProjectId>,
     pub workflow_type: WorkflowType,
     pub workflow_version: WorkflowVersion,
     pub start_node: NodeId,
@@ -690,6 +691,13 @@ pub enum Command {
         plan: ProcessMigrationPlan,
         occurred_at_epoch_ms: u64,
     },
+    ModifyWorkflowInstance {
+        cancel_node_ids: Vec<NodeId>,
+        activate_node_ids: Vec<NodeId>,
+        variables: BTreeMap<String, WorkflowValue>,
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -980,6 +988,13 @@ pub enum DomainEvent {
         cancelled_activity_ids: Vec<NodeId>,
         occurred_at_epoch_ms: u64,
     },
+    WorkflowInstanceModified {
+        cancelled_node_ids: Vec<NodeId>,
+        activated_node_ids: Vec<NodeId>,
+        variables: BTreeMap<String, WorkflowValue>,
+        reason: String,
+        occurred_at_epoch_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -996,6 +1011,7 @@ pub enum Lifecycle {
 pub struct InstanceState {
     pub lifecycle: Lifecycle,
     pub sequence: u64,
+    pub project_id: Option<ProjectId>,
     pub current_workflow_version: Option<WorkflowVersion>,
     /// Immutable branch captured when the workflow instance starts.
     pub resource_branch_id: Option<String>,
@@ -1050,6 +1066,7 @@ impl Default for InstanceState {
         Self {
             lifecycle: Lifecycle::Initial,
             sequence: 0,
+            project_id: None,
             current_workflow_version: None,
             resource_branch_id: None,
             resource_branch_ancestry: Vec::new(),

@@ -568,10 +568,78 @@ pub fn decide(
             | Command::SuspendWorkflow { .. }
             | Command::ResumeWorkflow { .. }
             | Command::CancelWorkflow { .. }
-            | Command::SetVariables { .. },
+            | Command::SetVariables { .. }
+            | Command::ModifyWorkflowInstance { .. },
             Lifecycle::Initial,
         ) => {
             return Err(DomainError::NotStarted);
+        }
+        (
+            Command::ModifyWorkflowInstance {
+                cancel_node_ids,
+                activate_node_ids,
+                variables: var_updates,
+                reason,
+                occurred_at_epoch_ms,
+            },
+            Lifecycle::Active { .. },
+        ) => {
+            if cancel_node_ids.is_empty() && activate_node_ids.is_empty() {
+                return Err(DomainError::InvalidMigrationPlan(
+                    "modify workflow instance requires at least one cancel or activate node".into(),
+                ));
+            }
+            for node_id in activate_node_ids {
+                definition.node(node_id)?;
+            }
+            let mut routing = RoutingState::from_instance(state);
+            let mut variables = state.variables.clone();
+            variables.extend(var_updates.clone());
+            let mut cancelled = Vec::new();
+            for node_id in cancel_node_ids {
+                let had_token = routing.active_tokens.remove(node_id).is_some();
+                let had_mi = routing.active_multi_instances.remove(node_id).is_some();
+                let had_child = routing.active_child_workflows.remove(node_id).is_some();
+                let matching_subs: Vec<NodeId> = routing
+                    .active_boundary_subscriptions
+                    .iter()
+                    .filter(|(_, sub)| &sub.attached_node_id == node_id)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for sub_id in &matching_subs {
+                    routing.active_boundary_subscriptions.remove(sub_id);
+                }
+                if had_token || had_mi || had_child || !matching_subs.is_empty() {
+                    cancelled.push(node_id.clone());
+                }
+            }
+            let mut events = vec![DomainEvent::WorkflowInstanceModified {
+                cancelled_node_ids: cancelled,
+                activated_node_ids: activate_node_ids.clone(),
+                variables: var_updates.clone(),
+                reason: reason.clone(),
+                occurred_at_epoch_ms: *occurred_at_epoch_ms,
+            }];
+            if !activate_node_ids.is_empty() {
+                let mut agenda = ExecutionAgenda::new();
+                for node_id in activate_node_ids {
+                    agenda.plan(AgendaOperation::ContinueProcess {
+                        node_id: node_id.clone(),
+                        scope_id: None,
+                    });
+                }
+                events.extend(run_agenda(
+                    definition,
+                    &mut agenda,
+                    &mut variables,
+                    &mut routing,
+                    context.configuration,
+                    state.root_instance_id.as_ref(),
+                    state.sequence,
+                    *occurred_at_epoch_ms,
+                )?);
+            }
+            events
         }
         (
             Command::SuspendWorkflow { .. }
@@ -582,7 +650,8 @@ pub fn decide(
             | Command::TriggerBoundaryEvent { .. }
             | Command::CompleteCallActivity { .. }
             | Command::ActivateAdHocActivity { .. }
-            | Command::CompleteAdHocSubProcess { .. },
+            | Command::CompleteAdHocSubProcess { .. }
+            | Command::ModifyWorkflowInstance { .. },
             Lifecycle::Suspended { .. },
         ) => {
             return Err(DomainError::WorkflowSuspended);
@@ -599,7 +668,8 @@ pub fn decide(
             | Command::SuspendWorkflow { .. }
             | Command::ResumeWorkflow { .. }
             | Command::CancelWorkflow { .. }
-            | Command::SetVariables { .. },
+            | Command::SetVariables { .. }
+            | Command::ModifyWorkflowInstance { .. },
             Lifecycle::Completed,
         ) => {
             return Err(DomainError::AlreadyCompleted);
@@ -616,7 +686,8 @@ pub fn decide(
             | Command::SuspendWorkflow { .. }
             | Command::ResumeWorkflow { .. }
             | Command::CancelWorkflow { .. }
-            | Command::SetVariables { .. },
+            | Command::SetVariables { .. }
+            | Command::ModifyWorkflowInstance { .. },
             Lifecycle::Cancelled,
         ) => {
             return Err(DomainError::AlreadyCancelled);
@@ -633,7 +704,8 @@ pub fn decide(
             | Command::SuspendWorkflow { .. }
             | Command::ResumeWorkflow { .. }
             | Command::CancelWorkflow { .. }
-            | Command::SetVariables { .. },
+            | Command::SetVariables { .. }
+            | Command::ModifyWorkflowInstance { .. },
             Lifecycle::TerminatedForCompliance,
         ) => {
             return Err(DomainError::TerminatedForCompliance);

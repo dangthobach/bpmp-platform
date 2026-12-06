@@ -111,6 +111,7 @@ impl AuthorizationProviderPort for EmbeddedAuthorizationProvider {
                             .then_some(actor.actor_id.as_str()),
                         resource_branch_path: resource.branch_path,
                         resource_queue_id: resource.queue_id,
+                        resource_project_id: request.project_id,
                         actor_attributes: &actor.attributes,
                         resource_attributes: &[],
                     })
@@ -148,6 +149,7 @@ impl AuthorizationProviderPort for EmbeddedAuthorizationProvider {
                         workflow_version: request.workflow_version.as_str(),
                         active_node_id: request.active_node_id,
                         action: request.action,
+                        project_id: request.project_id,
                     })
                     .map_err(|error| AuthorizationError::Unavailable(error.to_string()))?;
                 if decision.decision == DecisionType::Deny {

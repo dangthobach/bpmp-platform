@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Server) ListForms(ctx context.Context, request *authoringv1.ListFormsRequest) (*authoringv1.ListFormsResponse, error) {
-	items, next, err := s.service.ListForms(ctx, request.GetTenantId(), request.GetActorProof(), request.GetSearch(), request.GetPageToken(), int(request.GetPageSize()))
+	items, next, err := s.service.ListFormsInProject(ctx, request.GetTenantId(), request.GetProjectId(), request.GetActorProof(), request.GetSearch(), request.GetPageToken(), int(request.GetPageSize()))
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -20,7 +20,7 @@ func (s *Server) ListForms(ctx context.Context, request *authoringv1.ListFormsRe
 }
 
 func (s *Server) CreateForm(ctx context.Context, request *authoringv1.CreateFormRequest) (*authoringv1.CreateFormResponse, error) {
-	form, draft, replayed, err := s.service.CreateForm(ctx, application.CreateFormRequest{TenantID: request.GetTenantId(), CommandID: request.GetCommandId(), IdempotencyKey: request.GetIdempotencyKey(), CorrelationID: request.GetCorrelationId(), ActorProof: request.GetActorProof(), FormKey: request.GetFormKey(), Name: request.GetName(), SchemaJSON: request.GetSchemaJson(), UISchemaJSON: request.GetUiSchemaJson()})
+	form, draft, replayed, err := s.service.CreateForm(ctx, application.CreateFormRequest{TenantID: request.GetTenantId(), ProjectID: request.GetProjectId(), CommandID: request.GetCommandId(), IdempotencyKey: request.GetIdempotencyKey(), CorrelationID: request.GetCorrelationId(), ActorProof: request.GetActorProof(), FormKey: request.GetFormKey(), Name: request.GetName(), SchemaJSON: request.GetSchemaJson(), UISchemaJSON: request.GetUiSchemaJson()})
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -92,7 +92,7 @@ func toProtoForm(form application.FormDefinition) *authoringv1.FormDefinition {
 	if !form.UpdatedAt.IsZero() && form.UpdatedAt.UnixMilli() > 0 {
 		updated = uint64(form.UpdatedAt.UnixMilli())
 	}
-	return &authoringv1.FormDefinition{Id: form.ID, TenantId: form.TenantID, FormKey: form.FormKey, Name: form.Name, Revision: form.Revision, Status: form.Status, LatestVersionId: form.LatestVersionID, UpdatedAtEpochMs: updated}
+	return &authoringv1.FormDefinition{Id: form.ID, TenantId: form.TenantID, ProjectId: form.ProjectID, FormKey: form.FormKey, Name: form.Name, Revision: form.Revision, Status: form.Status, LatestVersionId: form.LatestVersionID, UpdatedAtEpochMs: updated}
 }
 func toProtoFormDraft(draft application.FormDraft) *authoringv1.FormDraft {
 	updated := uint64(0)

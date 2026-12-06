@@ -12,6 +12,8 @@ type PageCursor struct {
 	UpdatedAt  time.Time
 	WorkItemID string
 	Scope      WorkItemListScope
+	SortBy     string
+	SortValue  string
 }
 
 type WorkItemListScope int32
@@ -52,23 +54,37 @@ type AssignmentPolicyPage struct {
 	Next     *AssignmentPolicyCursor
 }
 
+type WorkItemAttributeFilter struct {
+	Key      string
+	Operator string
+	Value    string
+}
+
 type WorkItemFilter struct {
+	ProjectID        string
 	ProductCode      string
 	ApplicationCode  string
 	WorkflowType     string
+	WorkflowVersion  string
 	NodeID           string
+	Status           string
+	AssigneeID       string
+	CandidateGroup   string
 	TimeType         string // created | updated | sla_deadline
 	FromTime         *time.Time
 	ToTime           *time.Time
 	Keyword          string
+	KeywordFields    []string
+	AttributeFilters []WorkItemAttributeFilter
 	IncludeCompleted bool
-	SortBy           string // updated_at | created_at | record_code | customer_code | customer_name | branch_code | branch_name | node_id | created_by
+	SortBy           string // updated_at | created_at | sla_deadline | status | workflow_type | record_code | customer_code | customer_name | branch_code | branch_name | node_id | created_by | attr:<key>
 	SortDir          string // asc | desc
 }
 
 func (f WorkItemFilter) HasFilterOrCustomSort() bool {
-	return f.ProductCode != "" || f.ApplicationCode != "" || f.WorkflowType != "" ||
-		f.NodeID != "" || f.FromTime != nil || f.ToTime != nil || f.Keyword != "" ||
+	return f.ProjectID != "" || f.ProductCode != "" || f.ApplicationCode != "" || f.WorkflowType != "" ||
+		f.WorkflowVersion != "" || f.NodeID != "" || f.Status != "" || f.AssigneeID != "" || f.CandidateGroup != "" ||
+		f.FromTime != nil || f.ToTime != nil || f.Keyword != "" || len(f.AttributeFilters) > 0 ||
 		f.IncludeCompleted || (f.SortBy != "" && f.SortBy != "updated_at") || f.SortDir == "asc"
 }
 
@@ -83,11 +99,36 @@ type ApplicationFacetCount struct {
 	Count           uint64
 }
 
+type WorkflowTypeFacetCount struct {
+	WorkflowType string
+	Count        uint64
+}
+
+type NodeFacetCount struct {
+	WorkflowType string
+	NodeID       string
+	Count        uint64
+}
+
+type StatusFacetCount struct {
+	Status string
+	Count  uint64
+}
+
+type ProjectFacetCount struct {
+	ProjectID string
+	Count     uint64
+}
+
 type WorkItemFacets struct {
-	MyCount       uint64
-	TotalCount    uint64
-	ByProduct     []ProductFacetCount
-	ByApplication []ApplicationFacetCount
+	MyCount        uint64
+	TotalCount     uint64
+	ByProduct      []ProductFacetCount
+	ByApplication  []ApplicationFacetCount
+	ByWorkflowType []WorkflowTypeFacetCount
+	ByNodeID       []NodeFacetCount
+	ByStatus       []StatusFacetCount
+	ByProject      []ProjectFacetCount
 }
 
 type FilteredWorkItemQueryPort interface {
@@ -104,7 +145,7 @@ type QueryPort interface {
 }
 
 type AssignmentPolicyQueryPort interface {
-	ListAssignmentPolicies(context.Context, string, string, string, int, *AssignmentPolicyCursor) ([]domain.AssignmentPolicy, *AssignmentPolicyCursor, error)
+	ListAssignmentPolicies(context.Context, string, string, string, string, int, *AssignmentPolicyCursor) ([]domain.AssignmentPolicy, *AssignmentPolicyCursor, error)
 }
 
 type ActorIdentity struct {

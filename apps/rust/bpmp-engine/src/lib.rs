@@ -6,6 +6,7 @@
 
 mod application;
 mod authorization;
+mod batch_runtime;
 mod boundary_runtime;
 mod call_activity_runtime;
 mod compensation_runtime;
@@ -37,6 +38,11 @@ pub use application::{
     SnapshotEnvelope, configured_branch_id,
 };
 pub use authorization::EmbeddedAuthorizationProvider;
+pub use batch_runtime::{
+    BatchItemExecutorPort, BatchOperationCoordinator, BatchOperationError,
+    BatchOperationItemReceipt, BatchOperationKind, BatchOperationRecord, BatchOperationStatus,
+    BatchOperationStorePort, InMemoryBatchOperationStore,
+};
 pub use boundary_runtime::{
     ActiveTimerInfo, BoundaryCommandDispatcherPort, BoundaryDispatchCredentials,
     BoundaryDispatchCredentialsPort, BoundaryDispatchRequest, BoundaryDispatchSource,

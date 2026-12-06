@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
 import {
@@ -23,6 +23,12 @@ import {
   Stack,
   StalenessIndicator,
   StatusPanel,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
   TextField,
   Typography,
   type SimpleListItem,
@@ -47,6 +53,142 @@ export interface WorkItem {
   sla_deadline_epoch_ms?: number;
   version?: number;
   delegation_depth?: number;
+  record_code?: string;
+  product_code?: string;
+  application_code?: string;
+  customer_code?: string;
+  customer_name?: string;
+  branch_code?: string;
+  branch_name?: string;
+  created_by?: string;
+  created_at_epoch_ms?: number;
+  updated_at_epoch_ms?: number;
+  custom_attributes_json?: string;
+}
+
+interface ProjectOption {
+  id: string;
+  project_key: string;
+  name: string;
+  status?: string;
+}
+
+interface ProcessModelOption {
+  id: string;
+  project_id?: string;
+  model_key: string;
+  name: string;
+  status?: string;
+}
+
+interface KeywordColumn {
+  keyword: string;
+  label: string;
+  format: string;
+  width_px: number;
+  align: string;
+  order: number;
+  visible: boolean;
+  sortable: boolean;
+  searchable: boolean;
+}
+
+interface WorkItemFacetsResponse {
+  my_count?: number;
+  total_count?: number;
+  by_workflow_type?: Array<{ workflow_type: string; count: number }>;
+  by_node_id?: Array<{ workflow_type: string; node_id: string; count: number }>;
+  by_status?: Array<{ status: string; count: number }>;
+}
+
+const DEFAULT_TASK_COLUMNS: KeywordColumn[] = [
+  { keyword: "recordCode", label: "Mã hồ sơ", format: "TEXT", width_px: 130, align: "LEFT", order: 0, visible: true, sortable: true, searchable: true },
+  { keyword: "currentStep", label: "Bước xử lý", format: "TEXT", width_px: 170, align: "LEFT", order: 1, visible: true, sortable: true, searchable: true },
+  { keyword: "workflowType", label: "App Model", format: "TEXT", width_px: 140, align: "LEFT", order: 2, visible: true, sortable: true, searchable: true },
+  { keyword: "status", label: "Trạng thái", format: "BADGE", width_px: 120, align: "CENTER", order: 3, visible: true, sortable: true, searchable: false },
+  { keyword: "assignee", label: "Người xử lý", format: "TEXT", width_px: 140, align: "LEFT", order: 4, visible: true, sortable: true, searchable: true },
+  { keyword: "createdAt", label: "Thời gian tạo", format: "DATETIME", width_px: 160, align: "LEFT", order: 5, visible: true, sortable: true, searchable: false },
+];
+
+function extractTaskCellValue(item: WorkItem, keyword: string): unknown {
+  const k = keyword.trim();
+  switch (k.toLowerCase()) {
+    case "recordcode":
+    case "record_code":
+      return item.record_code ?? "";
+    case "processinstancekey":
+    case "instance_id":
+      return item.instance_id ?? "";
+    case "work_item_id":
+    case "id":
+      return item.work_item_id ?? item.id ?? "";
+    case "workflowtype":
+    case "workflow_type":
+      return item.workflow_type ?? "";
+    case "currentstep":
+    case "node_id":
+    case "task_name":
+      return item.task_name || item.node_id || "";
+    case "status":
+      return item.status ?? "";
+    case "assignee":
+    case "assignee_id":
+      return item.assignee_id || (item.candidate_group ? `Group: ${item.candidate_group}` : "");
+    case "startedby":
+    case "createdby":
+    case "created_by":
+      return item.created_by ?? "";
+    case "createdat":
+    case "created_at":
+      return item.created_at_epoch_ms ?? "";
+    case "updatedat":
+    case "updated_at":
+      return item.updated_at_epoch_ms ?? "";
+    case "customercode":
+    case "customer_code":
+      return item.customer_code ?? "";
+    case "customername":
+    case "customer_name":
+      return item.customer_name ?? "";
+    case "branchcode":
+    case "branch_code":
+      return item.branch_code ?? "";
+    case "branchname":
+    case "branch_name":
+      return item.branch_name ?? "";
+    default: {
+      if (!item.custom_attributes_json) return "";
+      try {
+        const attrs = JSON.parse(item.custom_attributes_json) as Record<string, unknown>;
+        return attrs[k] ?? "";
+      } catch {
+        return "";
+      }
+    }
+  }
+}
+
+function formatTaskCellValue(value: unknown, format: string): string {
+  if (value === null || value === undefined || value === "") return "—";
+  switch (format.toUpperCase()) {
+    case "NUMBER":
+    case "CURRENCY": {
+      const n = Number(value);
+      return Number.isFinite(n) ? n.toLocaleString("vi-VN") : String(value);
+    }
+    case "DATETIME": {
+      const d = typeof value === "number" ? new Date(value) : new Date(String(value));
+      return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString("vi-VN");
+    }
+    case "DATE": {
+      const d = typeof value === "number" ? new Date(value) : new Date(String(value));
+      return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString("vi-VN");
+    }
+    case "BOOLEAN":
+      return value === true || String(value).toLowerCase() === "true" ? "Có" : "Không";
+    default:
+      return String(value);
+  }
 }
 
 interface WorkItemResponse { work_item: WorkItem }
@@ -73,6 +215,7 @@ interface TaskFormUiSchema { order?: string[]; fields?: Record<string, { widget?
 interface WorkItemPage {
   work_items?: WorkItem[];
   next_page_token?: string;
+  total_count?: number;
 }
 
 interface CommandResponse {
@@ -136,9 +279,18 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
   const [realtimeStatus, setRealtimeStatus] = useState<"connecting" | "connected" | "reconnecting" | "forbidden">("connecting");
   const lastRealtimeEventID = useRef("");
   const [activeTab, setActiveTab] = useState<"personal" | "group">("personal");
+  const [selectedProjectId, setSelectedProjectId] = useState(platform.activeProjectId ?? "");
+  useEffect(() => {
+    if (platform.activeProjectId !== undefined) setSelectedProjectId(platform.activeProjectId);
+  }, [platform.activeProjectId]);
+  const [selectedModelId, setSelectedModelId] = useState("");
+  const [selectedWorkflowType, setSelectedWorkflowType] = useState("");
+  const [selectedNodeId, setSelectedNodeId] = useState("");
+  const [viewMode, setViewMode] = useState<"table" | "list">("table");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [worklistSort, setWorklistSort] = useState<WorklistSort>("due_soon");
+  const [worklistSort, setWorklistSort] = useState<string>("sla_deadline");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [pageToken, setPageToken] = useState("");
   const [previousPageTokens, setPreviousPageTokens] = useState<string[]>([]);
   const [selectedTask, setSelectedTask] = useState<WorkItem | null>(null);
@@ -187,11 +339,91 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
   const selectionScope = `${workItemScope}:${pageToken}`;
   const selectedBulkIDs = bulkSelection.scope === selectionScope ? bulkSelection.ids : [];
 
-  const query = useSWR<WorkItemPage>(`task-mfe:worklist:${workItemScope}:${pageToken}`, async () => {
-    const pageTokenQuery = pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : "";
+  const projectsQuery = useSWR("task-mfe:projects", async () => {
+    const res = await platform.callApi<{ projects?: ProjectOption[] }>({ method: "GET", path: "/v1/authoring/projects?page_size=100" });
+    return res.ok && Array.isArray(res.data.projects) ? res.data.projects : [];
+  });
+  const modelsQuery = useSWR("task-mfe:models", async () => {
+    const res = await platform.callApi<{ models?: ProcessModelOption[] }>({ method: "GET", path: "/v1/authoring/process-models?page_size=100" });
+    return res.ok && Array.isArray(res.data.models) ? res.data.models : [];
+  });
+  const facetsQuery = useSWR("task-mfe:facets", async () => {
+    const res = await platform.callApi<WorkItemFacetsResponse>({ method: "GET", path: "/v1/work-items/facets" });
+    return res.ok ? res.data : {};
+  });
+  const profileQuery = useSWR(
+    `task-mfe:keyword-profile:${selectedProjectId}:${selectedModelId}:${selectedWorkflowType}`,
+    async () => {
+      const params = new URLSearchParams();
+      if (selectedProjectId) params.set("project_id", selectedProjectId);
+      if (selectedModelId) params.set("process_model_id", selectedModelId);
+      if (selectedWorkflowType) params.set("workflow_type", selectedWorkflowType);
+      const res = await platform.callApi<{ profile?: { name?: string; content_max_line?: number; items?: KeywordColumn[] }; matched_scope_type?: string }>({
+        method: "GET",
+        path: `/v1/authoring/keyword-profiles/resolve?${params.toString()}`,
+      });
+      if (!res.ok || !res.data.profile) return null;
+      return {
+        name: res.data.profile.name || "Default System Profile",
+        matchedScopeType: res.data.matched_scope_type || "SYSTEM_DEFAULT",
+        contentMaxLine: res.data.profile.content_max_line || 8,
+        items: Array.isArray(res.data.profile.items) && res.data.profile.items.length > 0
+          ? [...res.data.profile.items].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          : DEFAULT_TASK_COLUMNS,
+      };
+    },
+  );
+
+  const projects = projectsQuery.data ?? [];
+  const allModels = modelsQuery.data ?? [];
+  const filteredModels = useMemo(
+    () => (selectedProjectId ? allModels.filter((m) => m.project_id === selectedProjectId) : allModels),
+    [allModels, selectedProjectId],
+  );
+  const facets = facetsQuery.data ?? {};
+  const availableNodes = useMemo(
+    () =>
+      (facets.by_node_id ?? []).filter((n) => !selectedWorkflowType || n.workflow_type === selectedWorkflowType),
+    [facets.by_node_id, selectedWorkflowType],
+  );
+  const resolvedProfile = profileQuery.data ?? {
+    name: "Default System Profile",
+    matchedScopeType: "SYSTEM_DEFAULT",
+    contentMaxLine: 8,
+    items: DEFAULT_TASK_COLUMNS,
+  };
+  const visibleColumns = useMemo(
+    () => resolvedProfile.items.filter((c) => c.visible),
+    [resolvedProfile],
+  );
+  const searchableKeywords = useMemo(
+    () => resolvedProfile.items.filter((c) => c.searchable).map((c) => c.keyword),
+    [resolvedProfile],
+  );
+
+  const worklistQueryString = useMemo(() => {
+    const params = new URLSearchParams({
+      page_size: "50",
+      scope: workItemScope,
+      sort_by: worklistSort,
+      sort_dir: sortDir,
+    });
+    if (pageToken) params.set("page_token", pageToken);
+    if (selectedProjectId) params.set("project_id", selectedProjectId);
+    if (selectedWorkflowType) params.set("workflow_type", selectedWorkflowType);
+    if (selectedNodeId) params.set("node_id", selectedNodeId);
+    if (statusFilter !== "ALL") params.set("status", statusFilter);
+    if (searchQuery.trim()) {
+      params.set("keyword", searchQuery.trim());
+      if (searchableKeywords.length > 0) params.set("keyword_fields", searchableKeywords.join(","));
+    }
+    return params.toString();
+  }, [workItemScope, worklistSort, sortDir, pageToken, selectedWorkflowType, selectedNodeId, statusFilter, searchQuery, searchableKeywords]);
+
+  const query = useSWR<WorkItemPage>(`task-mfe:worklist:${worklistQueryString}`, async () => {
     const result = await platform.callApi<WorkItemPage>({
       method: "GET",
-      path: `/v1/work-items?page_size=50&scope=${workItemScope}${pageTokenQuery}`,
+      path: `/v1/work-items?${worklistQueryString}`,
     });
     if (!result.ok) throw new TaskApiError(result.problem.title, result.problem.code, result.problem.retryable);
     setLastReconciledAt(new Date());
@@ -521,46 +753,8 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
   }
 
   const allItems = query.data?.work_items ?? [];
-
-  // Categorize between personal and group tasks
-  const filteredItems = allItems.filter((item) => {
-    // Tab filter
-    if (activeTab === "personal") {
-      if (!item.assignee_id) return false;
-    } else {
-      if (item.assignee_id || !item.candidate_group) return false;
-    }
-
-    // Status filter
-    if (statusFilter !== "ALL" && item.status !== statusFilter) {
-      return false;
-    }
-
-    // Text query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchName = (item.task_name || item.node_id || "").toLowerCase().includes(q);
-      const matchId = (item.work_item_id || item.id || "").toLowerCase().includes(q);
-      const matchWf = (item.workflow_type || "").toLowerCase().includes(q);
-      if (!matchName && !matchId && !matchWf) return false;
-    }
-    return true;
-  });
-
-  const sortedItems = [...filteredItems].sort((left, right) => {
-    const leftID = left.work_item_id || left.id || "";
-    const rightID = right.work_item_id || right.id || "";
-    if (worklistSort === "task_name") {
-      return (left.task_name || left.node_id || "").localeCompare(right.task_name || right.node_id || "")
-        || leftID.localeCompare(rightID);
-    }
-    if (worklistSort === "status") {
-      return (left.status || "").localeCompare(right.status || "") || leftID.localeCompare(rightID);
-    }
-    const leftDeadline = left.sla_deadline_epoch_ms ?? left.due_at_epoch_ms ?? Number.MAX_SAFE_INTEGER;
-    const rightDeadline = right.sla_deadline_epoch_ms ?? right.due_at_epoch_ms ?? Number.MAX_SAFE_INTEGER;
-    return leftDeadline - rightDeadline || leftID.localeCompare(rightID);
-  });
+  const totalCount = query.data?.total_count ?? allItems.length;
+  const sortedItems = allItems;
 
   const listItems: SimpleListItem[] = sortedItems.map((item, index) => {
     const id = item.work_item_id || item.id || `unknown-${index}`;
@@ -651,52 +845,160 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
         </Box>}
 
         <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2 }, borderColor: "#e2e7e3", borderRadius: 2 }}>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} alignItems="center" justifyContent="space-between">
-            <Stack direction="row" spacing={1} role="tablist">
-              <Button
-                role="tab"
-                aria-selected={activeTab === "personal"}
-                variant={activeTab === "personal" ? "contained" : "outlined"}
-                onClick={() => { setActiveTab("personal"); setPageToken(""); setPreviousPageTokens([]); }}
-              >
-                Personal Tasks
-              </Button>
-              <Button
-                role="tab"
-                aria-selected={activeTab === "group"}
-                variant={activeTab === "group" ? "contained" : "outlined"}
-                onClick={() => { setActiveTab("group"); setPageToken(""); setPreviousPageTokens([]); }}
-              >
-                Group Tasks
-              </Button>
+          <Stack spacing={1.5}>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }} justifyContent="space-between" flexWrap="wrap">
+              <Stack direction="row" spacing={1} role="tablist" flexWrap="wrap">
+                <Button
+                  role="tab"
+                  aria-selected={activeTab === "personal"}
+                  variant={activeTab === "personal" ? "contained" : "outlined"}
+                  onClick={() => { setActiveTab("personal"); setPageToken(""); setPreviousPageTokens([]); }}
+                >
+                  Personal Tasks{typeof facets.my_count === "number" ? ` (${facets.my_count})` : ""}
+                </Button>
+                <Button
+                  role="tab"
+                  aria-selected={activeTab === "group"}
+                  variant={activeTab === "group" ? "contained" : "outlined"}
+                  onClick={() => { setActiveTab("group"); setPageToken(""); setPreviousPageTokens([]); }}
+                >
+                  Group Tasks
+                </Button>
+              </Stack>
+
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                <Chip
+                  size="small"
+                  color="primary"
+                  variant="outlined"
+                  label={`Key Profile: ${resolvedProfile.name} (${resolvedProfile.matchedScopeType})`}
+                />
+                <Button size="small" variant={viewMode === "table" ? "contained" : "outlined"} onClick={() => setViewMode("table")}>Table</Button>
+                <Button size="small" variant={viewMode === "list" ? "contained" : "outlined"} onClick={() => setViewMode("list")}>List</Button>
+              </Stack>
             </Stack>
 
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ width: { xs: "100%", sm: "auto" }, minWidth: { sm: 280 } }}>
+            {/* Model-Driven Hierarchy Filter: Project -> App Model -> Step -> Status -> Keyword Search */}
+            <Stack direction={{ xs: "column", md: "row" }} spacing={1.25} flexWrap="wrap">
+              <FormControl size="small" sx={{ minWidth: 165 }}>
+                <InputLabel>Project</InputLabel>
+                <Select
+                  label="Project"
+                  value={selectedProjectId}
+                  onChange={(e) => {
+                    setSelectedProjectId(String(e.target.value));
+                    setSelectedModelId("");
+                    setSelectedWorkflowType("");
+                    setSelectedNodeId("");
+                    setPageToken("");
+                    setPreviousPageTokens([]);
+                  }}
+                >
+                  <MenuItem value="">Tất cả Projects</MenuItem>
+                  {projects.map((p) => (
+                    <MenuItem key={p.id} value={p.id}>{p.name} ({p.project_key})</MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+
+              <FormControl size="small" sx={{ minWidth: 195 }}>
+                <InputLabel>App Model</InputLabel>
+                <Select
+                  label="App Model"
+                  value={selectedModelId}
+                  onChange={(e) => {
+                    const id = String(e.target.value);
+                    setSelectedModelId(id);
+                    const match = allModels.find((m) => m.id === id);
+                    setSelectedWorkflowType(match ? match.model_key : "");
+                    setSelectedNodeId("");
+                    setPageToken("");
+                    setPreviousPageTokens([]);
+                  }}
+                >
+                  <MenuItem value="">Tất cả App Models</MenuItem>
+                  {filteredModels.map((m) => {
+                    const wfCount = facets.by_workflow_type?.find((f) => f.workflow_type === m.model_key)?.count;
+                    return (
+                      <MenuItem key={m.id} value={m.id}>
+                        {m.name} ({m.model_key}){typeof wfCount === "number" ? ` [${wfCount}]` : ""}
+                      </MenuItem>
+                    );
+                  })}
+                </Select>
+              </FormControl>
+
+              <FormControl size="small" sx={{ minWidth: 160 }}>
+                <InputLabel>Bước (Step)</InputLabel>
+                <Select
+                  label="Bước (Step)"
+                  value={selectedNodeId}
+                  onChange={(e) => {
+                    setSelectedNodeId(String(e.target.value));
+                    setPageToken("");
+                    setPreviousPageTokens([]);
+                  }}
+                >
+                  <MenuItem value="">Tất cả bước</MenuItem>
+                  {availableNodes.map((n) => (
+                    <MenuItem key={`${n.workflow_type}:${n.node_id}`} value={n.node_id}>
+                      {n.node_id} ({n.count})
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+
               <TextField
                 size="small"
-                placeholder="Search current page..."
-                fullWidth
+                placeholder="Tìm kiếm server-side theo Keyword Profile..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setPageToken("");
+                  setPreviousPageTokens([]);
+                }}
+                sx={{ minWidth: 220, flex: 1 }}
               />
+
               <FormControl size="small" sx={{ minWidth: 135 }}>
                 <InputLabel>Status</InputLabel>
                 <Select
                   value={statusFilter}
                   label="Status"
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setStatusFilter(String(e.target.value));
+                    setPageToken("");
+                    setPreviousPageTokens([]);
+                  }}
                 >
                   <MenuItem value="ALL">All</MenuItem>
                   <MenuItem value="ACTIVE">Active</MenuItem>
                   <MenuItem value="COMPLETION_REQUESTED">Completion Requested</MenuItem>
+                  <MenuItem value="COMPLETED">Completed</MenuItem>
                 </Select>
               </FormControl>
+
               <FormControl size="small" sx={{ minWidth: 150 }}>
                 <InputLabel>Sort by</InputLabel>
-                <Select value={worklistSort} label="Sort by" onChange={(e) => setWorklistSort(e.target.value as WorklistSort)}>
-                  <MenuItem value="due_soon">Due soon</MenuItem>
-                  <MenuItem value="task_name">Task name</MenuItem>
+                <Select
+                  value={worklistSort}
+                  label="Sort by"
+                  onChange={(e) => {
+                    setWorklistSort(String(e.target.value));
+                    setPageToken("");
+                    setPreviousPageTokens([]);
+                  }}
+                >
+                  <MenuItem value="sla_deadline">Due soon (SLA)</MenuItem>
+                  <MenuItem value="updated_at">Updated at</MenuItem>
+                  <MenuItem value="created_at">Created at</MenuItem>
+                  <MenuItem value="node_id">Task name</MenuItem>
                   <MenuItem value="status">Status</MenuItem>
+                  {visibleColumns
+                    .filter((c) => c.sortable && !["sla_deadline", "updated_at", "created_at", "node_id", "status"].includes(c.keyword))
+                    .map((c) => (
+                      <MenuItem key={c.keyword} value={c.keyword}>{c.label}</MenuItem>
+                    ))}
                 </Select>
               </FormControl>
             </Stack>
@@ -707,14 +1009,101 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
           <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }} sx={{ px: 0.5, pb: 1.5, gap: 0.5 }}>
             <Box>
               <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>{activeTab === "personal" ? "Assigned to me" : "Available to my groups"}</Typography>
-              <Typography variant="caption" color="text.secondary">Showing {sortedItems.length} of {allItems.length} work items on this page{searchQuery.trim() || statusFilter !== "ALL" ? ", filtered locally" : ""}</Typography>
+              <Typography variant="caption" color="text.secondary">Showing {sortedItems.length} of {totalCount} work items (server-side query)</Typography>
             </Box>
             <Chip size="small" variant="outlined" label={query.isValidating ? "Synchronizing" : "Projection-backed"} sx={{ color: query.isValidating ? "#8a5b00" : "primary.dark", borderColor: query.isValidating ? "#f1d28a" : "#b9dfca", bgcolor: query.isValidating ? "#fff8e6" : "#eff9f3" }} />
           </Stack>
-          <SimpleList
-            items={listItems}
-            emptyLabel={activeTab === "personal" ? "No assigned personal tasks" : "No pending group tasks"}
-          />
+          {viewMode === "table" ? (
+            <TableContainer sx={{ border: "1px solid #e2e7e3", borderRadius: 1.5 }}>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    {visibleColumns.map((col) => (
+                      <TableCell
+                        key={col.keyword}
+                        align={col.align === "CENTER" ? "center" : col.align === "RIGHT" ? "right" : "left"}
+                        sx={{ minWidth: col.width_px, fontWeight: 700, cursor: col.sortable ? "pointer" : "default" }}
+                        onClick={() => {
+                          if (!col.sortable) return;
+                          if (worklistSort === col.keyword) {
+                            setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+                          } else {
+                            setWorklistSort(col.keyword);
+                            setSortDir("desc");
+                          }
+                          setPageToken("");
+                          setPreviousPageTokens([]);
+                        }}
+                      >
+                        {col.label}{col.sortable && worklistSort === col.keyword ? (sortDir === "asc" ? " ▲" : " ▼") : ""}
+                      </TableCell>
+                    ))}
+                    <TableCell align="center" sx={{ fontWeight: 700 }}>SLA</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>Thao tác</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {sortedItems.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={visibleColumns.length + 2} align="center" sx={{ py: 4 }}>
+                        <Typography color="text.secondary">
+                          {activeTab === "personal" ? "No assigned personal tasks" : "No pending group tasks"}
+                        </Typography>
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    sortedItems.map((item, idx) => {
+                      const id = item.work_item_id || item.id || `task-${idx}`;
+                      const deadline = item.sla_deadline_epoch_ms ?? item.due_at_epoch_ms;
+                      return (
+                        <TableRow key={id} hover onClick={() => setSelectedTask(item)} sx={{ cursor: "pointer" }}>
+                          {visibleColumns.map((col) => {
+                            const val = extractTaskCellValue(item, col.keyword);
+                            const formatted = formatTaskCellValue(val, col.format);
+                            return (
+                              <TableCell key={col.keyword} align={col.align === "CENTER" ? "center" : col.align === "RIGHT" ? "right" : "left"}>
+                                {col.format.toUpperCase() === "BADGE" ? (
+                                  <Chip size="small" label={formatted} variant="outlined" color={formatted === "ACTIVE" ? "primary" : formatted === "COMPLETED" ? "success" : "default"} />
+                                ) : (
+                                  <Box sx={{ display: "-webkit-box", WebkitLineClamp: resolvedProfile.contentMaxLine, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                                    {formatted}
+                                  </Box>
+                                )}
+                              </TableCell>
+                            );
+                          })}
+                          <TableCell align="center"><SlaBadge deadlineEpochMs={deadline} /></TableCell>
+                          <TableCell align="right" onClick={(e) => e.stopPropagation()}>
+                            {activeTab === "group" && !item.assignee_id ? (
+                              <Stack direction="row" spacing={0.75} justifyContent="flex-end">
+                                <Button size="small" variant="outlined" disabled={isSubmitting || !Number.isSafeInteger(item.version) || (item.version ?? 0) < 1 || (!selectedBulkIDs.includes(id) && selectedBulkIDs.length >= 20)} onClick={() => {
+                                  setBulkSelection({
+                                    scope: selectionScope,
+                                    ids: selectedBulkIDs.includes(id) ? selectedBulkIDs.filter((s) => s !== id) : [...selectedBulkIDs, id],
+                                  });
+                                }}>{selectedBulkIDs.includes(id) ? "Selected" : "Select"}</Button>
+                                <Button size="small" variant="contained" onClick={() => void handleClaim(item)} disabled={isSubmitting}>Claim</Button>
+                              </Stack>
+                            ) : activeTab === "personal" && item.assignee_id ? (
+                              <Stack direction="row" spacing={0.75} justifyContent="flex-end">
+                                {item.candidate_group ? <Button size="small" variant="outlined" onClick={() => void handleUnclaim(item)} disabled={isSubmitting}>Unclaim</Button> : null}
+                                <Button size="small" variant="contained" onClick={() => openAction(item, "complete")}>Complete</Button>
+                              </Stack>
+                            ) : null}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          ) : (
+            <SimpleList
+              items={listItems}
+              emptyLabel={activeTab === "personal" ? "No assigned personal tasks" : "No pending group tasks"}
+            />
+          )}
           {activeTab === "group" && selectedBulkIDs.length > 0 && <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 2 }}>
             <Typography variant="body2">{selectedBulkIDs.length} selected on this page (maximum 20)</Typography>
             <Button variant="contained" disabled={isSubmitting || bulkIntent !== null || query.isValidating} onClick={() => beginBulkClaim(allItems.filter((item) => selectedBulkIDs.includes(item.work_item_id || item.id || "") && !item.assignee_id))}>Claim selected</Button>

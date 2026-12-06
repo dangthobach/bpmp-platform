@@ -58,6 +58,8 @@ type WorkItem struct {
 	BranchCode              string
 	BranchName              string
 	CreatedBy               string
+	CustomAttributesJSON    string
+	ProjectID               string
 }
 
 type Activation struct {
@@ -71,6 +73,7 @@ type Activation struct {
 	TaskType            string
 	AssignmentPolicyRef string
 	FormKey             string
+	ProjectID           string
 	OccurredAt          time.Time
 }
 
@@ -84,6 +87,7 @@ type AssignmentPolicy struct {
 	SLADuration         time.Duration
 	EscalationPolicyRef string
 	ConfigVersion       string
+	ProjectID           string
 	Version             int64
 }
 
@@ -120,6 +124,7 @@ func Activate(activation Activation, policy AssignmentPolicy) (WorkItem, error) 
 		FormKey: activation.FormKey, Status: WorkItemActive, SLADeadline: slaDeadline,
 		EscalationPolicyRef: policy.EscalationPolicyRef, Version: 1,
 		CreatedAt: activation.OccurredAt, UpdatedAt: activation.OccurredAt,
+		ProjectID: strings.TrimSpace(activation.ProjectID),
 	}, nil
 }
 

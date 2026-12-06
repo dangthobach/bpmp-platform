@@ -4,8 +4,9 @@ import { Button, Page, Stack } from "@ods/shared-ui";
 import { ProcessQueryWorkspace } from "./ProcessQueryWorkspace";
 import { SavedQueriesDashboardsWorkspace } from "./SavedQueriesDashboardsWorkspace";
 import { QueryExportsWorkspace } from "./QueryExportsWorkspace";
+import { EngineOperationsWorkspace } from "./EngineOperationsWorkspace";
 
-type MonitoringTab = "query" | "saved" | "exports";
+type MonitoringTab = "query" | "operations" | "saved" | "exports";
 
 function MonitoringWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [tab, setTab] = useState<MonitoringTab>("query");
@@ -13,9 +14,12 @@ function MonitoringWorkspace({ platform }: RemoteRouteProps): ReactNode {
   return (
     <Page title="Operations, Projection Query & Exports">
       <Stack spacing={2.5}>
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
           <Button variant={tab === "query" ? "contained" : "outlined"} onClick={() => setTab("query")}>
             Process Query & Events
+          </Button>
+          <Button variant={tab === "operations" ? "contained" : "outlined"} onClick={() => setTab("operations")}>
+            Runtime Operations
           </Button>
           <Button variant={tab === "saved" ? "contained" : "outlined"} onClick={() => setTab("saved")}>
             Saved Queries & Dashboards
@@ -26,6 +30,7 @@ function MonitoringWorkspace({ platform }: RemoteRouteProps): ReactNode {
         </Stack>
 
         {tab === "query" ? <ProcessQueryWorkspace platform={platform} /> : null}
+        {tab === "operations" ? <EngineOperationsWorkspace platform={platform} /> : null}
         {tab === "saved" ? <SavedQueriesDashboardsWorkspace platform={platform} /> : null}
         {tab === "exports" ? <QueryExportsWorkspace platform={platform} /> : null}
       </Stack>

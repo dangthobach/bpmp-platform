@@ -18,6 +18,8 @@ export interface PlatformServices {
   navigate(path: string): void;
   reportError(error: unknown, context: { remote: string; phase: string }): void;
   session?: PlatformSession | null;
+  activeProjectId?: string;
+  setActiveProjectId?(projectId: string): void;
 }
 
 export interface RemoteRouteProps {

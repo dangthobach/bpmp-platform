@@ -17,9 +17,9 @@ import (
 const MaxFormSchemaBytes = 256 << 10
 
 type FormDefinition struct {
-	ID, TenantID, FormKey, Name, Status, LatestVersionID string
-	Revision                                             int64
-	UpdatedAt                                            time.Time
+	ID, TenantID, FormKey, Name, Status, LatestVersionID, ProjectID string
+	Revision                                                        int64
+	UpdatedAt                                                       time.Time
 }
 
 type FormDraft struct {
@@ -60,7 +60,7 @@ type formRepository interface {
 type CreateFormRequest struct {
 	TenantID, CommandID, IdempotencyKey, CorrelationID string
 	ActorProof                                         *authv1.ActorProof
-	FormKey, Name, SchemaJSON, UISchemaJSON            string
+	FormKey, Name, SchemaJSON, UISchemaJSON, ProjectID string
 }
 
 type SaveFormDraftRequest struct {
@@ -263,9 +263,9 @@ func (s *Service) CreateForm(ctx context.Context, request CreateFormRequest) (Fo
 		return FormDefinition{}, FormDraft{}, false, ErrForbidden
 	}
 	now := s.now().UTC()
-	form := FormDefinition{TenantID: request.TenantID, FormKey: strings.TrimSpace(request.FormKey), Name: strings.TrimSpace(request.Name), Status: "DRAFT", Revision: 1, UpdatedAt: now}
+	form := FormDefinition{TenantID: request.TenantID, ProjectID: strings.TrimSpace(request.ProjectID), FormKey: strings.TrimSpace(request.FormKey), Name: strings.TrimSpace(request.Name), Status: "DRAFT", Revision: 1, UpdatedAt: now}
 	draft := FormDraft{Revision: 1, SchemaJSON: request.SchemaJSON, UISchemaJSON: request.UISchemaJSON, Validation: "VALID", UpdatedAt: now}
-	digest, err := digestIntent(struct{ Operation, TenantID, FormKey, Name, SchemaJSON, UISchemaJSON string }{"create_form", request.TenantID, form.FormKey, form.Name, request.SchemaJSON, request.UISchemaJSON})
+	digest, err := digestIntent(struct{ Operation, TenantID, ProjectID, FormKey, Name, SchemaJSON, UISchemaJSON string }{"create_form", request.TenantID, form.ProjectID, form.FormKey, form.Name, request.SchemaJSON, request.UISchemaJSON})
 	if err != nil {
 		return FormDefinition{}, FormDraft{}, false, err
 	}

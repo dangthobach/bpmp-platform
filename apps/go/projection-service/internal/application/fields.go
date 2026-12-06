@@ -6,7 +6,7 @@ import "fmt"
 var FieldNames = []string{"tenant_id", "instance_id", "workflow_type", "workflow_version", "status", "active_node_id", "last_event_sequence", "started_at_epoch_ms", "updated_at_epoch_ms", "completed_at_epoch_ms", "duration_ms", "event_count", "config_version", "policy_version", "is_deleted", "version", "initiator_actor_id", "event_type", "event_node_id", "event_actor_id", "event_sequence", "event_occurred_at", "event_config_version", "event_policy_version"}
 
 func ProcessFieldName(field ProcessField) string {
-	names := map[ProcessField]string{ProcessInstanceID: "instance_id", ProcessWorkflowType: "workflow_type", ProcessWorkflowVersion: "workflow_version", ProcessStatus: "status", ProcessActiveNodeID: "active_node_id", ProcessLastEventSequence: "last_event_sequence", ProcessStartedAt: "started_at_epoch_ms", ProcessUpdatedAt: "updated_at_epoch_ms", ProcessCompletedAt: "completed_at_epoch_ms", ProcessDurationMS: "duration_ms", ProcessConfigVersion: "config_version", ProcessPolicyVersion: "policy_version", ProcessVersion: "version", ProcessInitiatorActorID: "initiator_actor_id", ProcessEventCount: "event_count", ProcessIsDeleted: "is_deleted"}
+	names := map[ProcessField]string{ProcessInstanceID: "instance_id", ProcessWorkflowType: "workflow_type", ProcessWorkflowVersion: "workflow_version", ProcessStatus: "status", ProcessActiveNodeID: "active_node_id", ProcessLastEventSequence: "last_event_sequence", ProcessStartedAt: "started_at_epoch_ms", ProcessUpdatedAt: "updated_at_epoch_ms", ProcessCompletedAt: "completed_at_epoch_ms", ProcessDurationMS: "duration_ms", ProcessConfigVersion: "config_version", ProcessPolicyVersion: "policy_version", ProcessVersion: "version", ProcessInitiatorActorID: "initiator_actor_id", ProcessEventCount: "event_count", ProcessIsDeleted: "is_deleted", ProcessRecordCode: "record_code", ProcessCustomAttribute: "custom_attributes_json", ProcessProjectID: "project_id"}
 	return names[field]
 }
 
@@ -19,6 +19,13 @@ func (f *FieldAuthorization) CanRead(name string) bool {
 			return true
 		}
 	}
+	if name == "record_code" || name == "custom_attributes_json" || name == "project_id" {
+		for _, v := range f.ReadFields {
+			if v == "workflow_type" {
+				return true
+			}
+		}
+	}
 	return false
 }
 func validateFieldAccess(query ProcessQuery) error {
@@ -28,6 +35,11 @@ func validateFieldAccess(query ProcessQuery) error {
 	allowed := make(map[string]bool, len(query.Fields.QueryFields))
 	for _, f := range query.Fields.QueryFields {
 		allowed[f] = true
+	}
+	if allowed["workflow_type"] {
+		allowed["record_code"] = true
+		allowed["custom_attributes_json"] = true
+		allowed["project_id"] = true
 	}
 	if query.IncludeDeleted && !allowed["is_deleted"] {
 		return ErrQueryForbidden
@@ -115,6 +127,11 @@ func validateProcessFilterFieldAccess(expression *ProcessExpression, fields *Fie
 	allowed := make(map[string]bool, len(fields.QueryFields))
 	for _, name := range fields.QueryFields {
 		allowed[name] = true
+	}
+	if allowed["workflow_type"] {
+		allowed["record_code"] = true
+		allowed["custom_attributes_json"] = true
+		allowed["project_id"] = true
 	}
 	var visit func(*ProcessExpression) error
 	visit = func(e *ProcessExpression) error {

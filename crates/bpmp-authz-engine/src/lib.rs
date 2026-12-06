@@ -22,6 +22,7 @@ pub struct AuthorizationInput<'a> {
     pub workflow_version: &'a str,
     pub active_node_id: &'a str,
     pub action: &'a str,
+    pub project_id: Option<&'a str>,
 }
 
 /// Input for authorization owned by a data or domain service.
@@ -42,6 +43,7 @@ pub struct ResourceAuthorizationInput<'a> {
     pub resource_owner_actor_id: Option<&'a str>,
     pub resource_branch_path: &'a [String],
     pub resource_queue_id: Option<&'a str>,
+    pub resource_project_id: Option<&'a str>,
     pub actor_attributes: &'a [ActorAttribute],
     pub resource_attributes: &'a [ActorAttribute],
 }
@@ -222,6 +224,7 @@ fn resource_grant_matches(
         || !grant.queue_scope_ids.is_empty()
         || grant.own_scope
         || !grant.resource_scope_ids.is_empty()
+        || !grant.project_scope_ids.is_empty()
         || !grant.attribute_predicates.is_empty();
     if grant.tenant_scope == narrower_scope {
         return false;
@@ -258,6 +261,10 @@ fn resource_grant_matches(
             .resource_scope_ids
             .iter()
             .any(|scope| scope == input.resource_id);
+    let project_scope_matches = grant.project_scope_ids.is_empty()
+        || input
+            .resource_project_id
+            .is_some_and(|pid| grant.project_scope_ids.iter().any(|scope| scope == pid));
     let attributes_match = attribute_predicates_match(
         &grant.attribute_predicates,
         input.actor_attributes,
@@ -270,6 +277,7 @@ fn resource_grant_matches(
         && queue_matches
         && own_matches
         && resource_scope_matches
+        && project_scope_matches
         && attributes_match
 }
 
@@ -476,6 +484,9 @@ fn grant_matches(grant: &AuthorizationPolicyGrant, input: &AuthorizationInput<'_
         && selector_matches(&grant.workflow_version, input.workflow_version)
         && selector_matches(&grant.active_node_id, input.active_node_id)
         && selector_matches(&grant.action, input.action)
+        && (grant.project_id.is_empty()
+            || grant.project_id == "*"
+            || input.project_id.is_some_and(|pid| pid == grant.project_id))
 }
 
 fn subject_matches(grant: &AuthorizationPolicyGrant, input: &AuthorizationInput<'_>) -> bool {
@@ -512,6 +523,7 @@ mod tests {
             action: "START".into(),
             effect: effect.into(),
             priority: 0,
+            project_id: String::new(),
         }
     }
 
@@ -550,6 +562,7 @@ mod tests {
             workflow_version: "1",
             active_node_id: "start",
             action: "START",
+            project_id: None,
         }
     }
 
@@ -701,6 +714,7 @@ mod tests {
             writable_fields: Vec::new(),
             own_scope: false,
             resource_scope_ids: Vec::new(),
+            project_scope_ids: Vec::new(),
             owner_id: "projection-service".into(),
             tenant_scope: false,
             masked_fields: Vec::new(),
@@ -754,6 +768,7 @@ mod tests {
             resource_owner_actor_id: None,
             resource_branch_path: &[],
             resource_queue_id: None,
+            resource_project_id: None,
             actor_attributes: &actor_attrs,
             resource_attributes: &allowed_resource_attrs,
         };
@@ -811,6 +826,7 @@ mod tests {
             writable_fields: Vec::new(),
             own_scope: false,
             resource_scope_ids: Vec::new(),
+            project_scope_ids: Vec::new(),
             owner_id: "projection-service".into(),
             tenant_scope: false,
             masked_fields: Vec::new(),
@@ -852,6 +868,7 @@ mod tests {
             resource_owner_actor_id: None,
             resource_branch_path: &[],
             resource_queue_id: None,
+            resource_project_id: None,
             actor_attributes: &actor_attrs,
             resource_attributes: &resource_attrs,
         };
@@ -859,5 +876,63 @@ mod tests {
         assert_eq!(decision.decision, DecisionType::Deny);
         assert_eq!(decision.deny_reason, Some(DenyReason::ExplicitDeny));
         assert_eq!(decision.matched_grant_ids, ["deny-vip"]);
+    }
+
+    #[test]
+    fn project_scope_ids_enforce_fail_closed_service_isolation() {
+        let grant = AuthorizationResourceGrant {
+            grant_id: "proj-sme-allow".into(),
+            actor_ids: vec!["actor-1".into()],
+            roles: Vec::new(),
+            required_capabilities: vec!["workflow.instance.read".into()],
+            resource_type: "workflow_instance".into(),
+            action: "read".into(),
+            effect: AuthorizationPolicyEffect::Allow.into(),
+            priority: 0,
+            branch_scope_ids: Vec::new(),
+            branch_includes_descendants: false,
+            queue_scope_ids: Vec::new(),
+            readable_fields: vec!["id".into()],
+            writable_fields: Vec::new(),
+            own_scope: false,
+            resource_scope_ids: Vec::new(),
+            project_scope_ids: vec!["proj-sme".into()],
+            owner_id: "projection-service".into(),
+            tenant_scope: false,
+            masked_fields: Vec::new(),
+            attribute_predicates: Vec::new(),
+        };
+        let policy = resource_bundle(vec![grant]);
+        let caps = ["workflow.instance.read".to_owned()];
+        let same_project = ResourceAuthorizationInput {
+            tenant_id: "tenant-a",
+            actor_id: "actor-1",
+            roles: &[],
+            capabilities: &caps,
+            actor_proof_revoke_epoch: 1,
+            evaluated_at_epoch_ms: 500,
+            owner_id: "projection-service",
+            resource_type: "workflow_instance",
+            action: "read",
+            resource_id: "wf-1",
+            resource_owner_actor_id: None,
+            resource_branch_path: &[],
+            resource_queue_id: None,
+            resource_project_id: Some("proj-sme"),
+            actor_attributes: &[],
+            resource_attributes: &[],
+        };
+        assert_eq!(
+            evaluate_resource(&policy, &same_project, RevocationSnapshot::default()).decision,
+            DecisionType::Allow
+        );
+        let other_project = ResourceAuthorizationInput {
+            resource_project_id: Some("proj-retail"),
+            ..same_project
+        };
+        assert_eq!(
+            evaluate_resource(&policy, &other_project, RevocationSnapshot::default()).decision,
+            DecisionType::Deny
+        );
     }
 }

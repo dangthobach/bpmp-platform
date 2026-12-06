@@ -23,7 +23,9 @@ import {
 import { commandKey, isRecord, rows, send } from "./api";
 import { ArtifactWorkspace } from "./ArtifactWorkspace";
 import { BpmnCanvas } from "./VisualCanvas";
-import { ModelerModule } from "./modeler/ModelerModule";
+import { ModelerModule, type ModelerDiagnosticItem, type ModelerVersionSummary } from "./modeler/ModelerModule";
+import { BpmnCompareModal, type ComparableBpmnSource } from "./modeler/BpmnCompareModal";
+import { KeywordProfilesModal, type ProcessModelSummaryOption, type ProjectSummaryOption } from "./KeywordProfilesModal";
 import { generateBpmnXml } from "./modeler/bpmnXmlGenerator";
 import { createStarterProcessDefinition, parseBpmnXmlToProcessDefinition } from "./modeler/bpmnXmlParser";
 import type { ProcessDefinition } from "./modeler/types/bpm";
@@ -64,6 +66,17 @@ export function AuthoringWorkspace({ platform }: { platform: PlatformServices })
 }
 
 function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [projectSearch, setProjectSearch] = useState("");
+  const [newProjectKey, setNewProjectKey] = useState("");
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectDesc, setNewProjectDesc] = useState("");
+  const [showCreateProject, setShowCreateProject] = useState(false);
+  const [showKeywordProfiles, setShowKeywordProfiles] = useState(false);
+  const [keywordProfilesScoped, setKeywordProfilesScoped] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareMode, setCompareMode] = useState<"versions" | "models">("versions");
+
   const [modelId, setModelId] = useState("");
   const [xml, setXml] = useState(starterBpmn);
   const [editorMode, setEditorMode] = useState<"modeler" | "visual" | "source">("modeler");
@@ -78,7 +91,14 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   const [processDef, setProcessDef] = useState<ProcessDefinition>(() => createStarterProcessDefinition("SDD", "GIẢI NGÂN (SDD)"));
   const retry = useRef(new Map<string, { digest: string; key: string }>());
 
-  const models = useSWR(["studio-process-models"], async () => send(platform.callApi, "GET", "/v1/authoring/process-models?page_size=50"));
+  const projectsSwr = useSWR(
+    ["studio-projects", projectSearch],
+    async () => send(platform.callApi, "GET", `/v1/authoring/projects?page_size=100${projectSearch.trim() ? `&search=${encodeURIComponent(projectSearch.trim())}` : ""}`),
+  );
+  const modelsPath = selectedProjectId
+    ? `/v1/authoring/process-models?page_size=50&project_id=${encodeURIComponent(selectedProjectId)}`
+    : "/v1/authoring/process-models?page_size=50";
+  const models = useSWR(["studio-process-models", selectedProjectId], async () => send(platform.callApi, "GET", modelsPath));
   const detail = useSWR(modelId ? ["studio-process-model", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}`));
   const versions = useSWR(modelId ? ["studio-process-versions", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/versions?page_size=50`));
   const deployments = useSWR(modelId ? ["studio-process-deployments", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/deployments?page_size=50`));
@@ -112,9 +132,124 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     }
   }, [modelId, draft.revision, draft.bpmn_xml, model.model_key, model.name]);
 
+  const projectRows = useMemo(() => (projectsSwr.data?.ok ? rows(projectsSwr.data.data, "projects") : []), [projectsSwr.data]);
   const modelRows = useMemo(() => (models.data?.ok ? rows(models.data.data, "models") : []), [models.data]);
   const versionRows = useMemo(() => (versions.data?.ok ? rows(versions.data.data, "versions") : []), [versions.data]);
   const deploymentRows = useMemo(() => (deployments.data?.ok ? rows(deployments.data.data, "deployments") : []), [deployments.data]);
+
+  const projectOptions = useMemo<ProjectSummaryOption[]>(
+    () =>
+      projectRows.map((p) => ({
+        id: String(p.id ?? ""),
+        project_key: String(p.project_key ?? ""),
+        name: String(p.name ?? p.project_key ?? ""),
+      })),
+    [projectRows],
+  );
+
+  const modelOptions = useMemo<ProcessModelSummaryOption[]>(
+    () =>
+      modelRows.map((m) => ({
+        id: String(m.id ?? ""),
+        model_key: String(m.model_key ?? ""),
+        name: String(m.name ?? m.model_key ?? ""),
+        project_id: typeof m.project_id === "string" ? m.project_id : "",
+      })),
+    [modelRows],
+  );
+
+  const draftDiagnostics = useMemo<ModelerDiagnosticItem[]>(() => {
+    if (!Array.isArray(draft.diagnostics)) return [];
+    return draft.diagnostics.map((d: unknown) => {
+      const rec = isRecord(d) ? d : {};
+      return {
+        code: String(rec.code ?? "DIAG"),
+        severity: String(rec.severity ?? "ERROR"),
+        message: String(rec.message ?? ""),
+        element_id: typeof rec.element_id === "string" ? rec.element_id : undefined,
+        line: typeof rec.line === "number" ? rec.line : undefined,
+        column: typeof rec.column === "number" ? rec.column : undefined,
+      };
+    });
+  }, [draft.diagnostics]);
+
+  const modelerVersions = useMemo<ModelerVersionSummary[]>(
+    () =>
+      versionRows.map((v) => ({
+        id: String(v.id ?? ""),
+        version_num: Number(v.version_num ?? 0),
+        version_tag: typeof v.version_tag === "string" ? v.version_tag : undefined,
+        summary: typeof v.summary === "string" ? v.summary : undefined,
+      })),
+    [versionRows],
+  );
+
+  const compareSources = useMemo<ComparableBpmnSource[]>(() => {
+    if (compareMode === "models") {
+      return modelRows.map((m) => {
+        const id = String(m.id ?? "");
+        const label = `${String(m.name ?? m.model_key ?? id)} (${String(m.model_key ?? "")})`;
+        if (id === modelId) {
+          return { id, label: `${label} [Đang mở]`, xml };
+        }
+        return {
+          id,
+          label,
+          loadXml: async () => {
+            const res = await send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(id)}`);
+            if (!res.ok || !isRecord(res.data) || !isRecord(res.data.draft)) return "";
+            return String(res.data.draft.bpmn_xml ?? "");
+          },
+        };
+      });
+    }
+    const list: ComparableBpmnSource[] = [
+      { id: "current-draft", label: `Draft hiện tại (rev ${String(draft.revision ?? 1)})`, xml },
+    ];
+    for (const v of versionRows) {
+      const vid = String(v.id ?? "");
+      list.push({
+        id: vid,
+        label: `v${String(v.version_num ?? "")}${v.version_tag ? ` (${String(v.version_tag)})` : ""}`,
+        loadXml: async () => {
+          const res = await send(
+            platform.callApi,
+            "GET",
+            `/v1/authoring/process-models/${encodeURIComponent(modelId)}/versions/${encodeURIComponent(vid)}`,
+          );
+          if (!res.ok || !isRecord(res.data) || !isRecord(res.data.version)) return "";
+          return String(res.data.version.bpmn_xml ?? "");
+        },
+      });
+    }
+    return list;
+  }, [compareMode, modelRows, modelId, xml, draft.revision, versionRows, platform.callApi]);
+
+  async function createProject(): Promise<void> {
+    if (!newProjectKey.trim() || !newProjectName.trim()) return;
+    const res = await send<{ project?: { id?: string } }>(
+      platform.callApi,
+      "POST",
+      "/v1/authoring/projects",
+      {
+        project_key: newProjectKey.trim(),
+        name: newProjectName.trim(),
+        description: newProjectDesc.trim(),
+      },
+      commandKey(),
+    );
+    if (!res.ok) {
+      setNotice({ kind: "alert", text: `${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status}).` });
+      return;
+    }
+    if (res.data.project?.id) setSelectedProjectId(res.data.project.id);
+    setNewProjectKey("");
+    setNewProjectName("");
+    setNewProjectDesc("");
+    setShowCreateProject(false);
+    setNotice({ kind: "status", text: `Project đã được tạo (${res.requestId}).` });
+    await projectsSwr.mutate();
+  }
 
   const processListForModeler = useMemo<ProcessDefinition[]>(() => {
     if (modelRows.length === 0) return [processDef];
@@ -145,7 +280,12 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     if (!modelKey.trim() || !modelName.trim()) return;
     const path = "/v1/authoring/process-models";
     const initialXml = editorMode === "modeler" ? generateBpmnXml({ ...processDef, key: modelKey.trim(), name: modelName.trim() }) : xml;
-    const body = { model_key: modelKey.trim(), name: modelName.trim(), initial_bpmn_xml: initialXml };
+    const body = {
+      model_key: modelKey.trim(),
+      name: modelName.trim(),
+      initial_bpmn_xml: initialXml,
+      ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
+    };
     const fingerprint = JSON.stringify({ method: "POST", path, body });
     const previous = retry.current.get(path);
     const key = previous?.digest === fingerprint ? previous.key : commandKey();
@@ -254,13 +394,81 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
         </Alert>
       ) : null}
 
-      {/* Compact Top Bar: Model Registry + Create + Editor Mode Switcher */}
+      {/* Project Hierarchy + Global Config + App Model Directory */}
       <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2.5, bgcolor: "#ffffff" }}>
         <Stack spacing={1.5}>
+          <Stack direction={{ xs: "column", lg: "row" }} spacing={1.25} alignItems={{ lg: "center" }} justifyContent="space-between">
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
+                Projects ({projectRows.length}):
+              </Typography>
+              <TextField
+                size="small"
+                placeholder="Tìm kiếm dự án..."
+                value={projectSearch}
+                onChange={(e) => setProjectSearch(e.target.value)}
+                sx={{ minWidth: 180 }}
+              />
+              <Button
+                type="button"
+                size="small"
+                variant={selectedProjectId === "" ? "contained" : "outlined"}
+                onClick={() => { setSelectedProjectId(""); setModelId(""); }}
+              >
+                Tất cả Projects
+              </Button>
+              {projectRows.map((proj) => {
+                const pid = String(proj.id ?? "");
+                const active = pid === selectedProjectId;
+                return (
+                  <Button
+                    key={pid}
+                    type="button"
+                    size="small"
+                    variant={active ? "contained" : "outlined"}
+                    onClick={() => { setSelectedProjectId(pid); setModelId(""); setNotice(null); }}
+                  >
+                    {String(proj.name ?? proj.project_key)} ({String(proj.process_model_count ?? 0)})
+                  </Button>
+                );
+              })}
+            </Stack>
+
+            <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0, flexWrap: "wrap", rowGap: 0.75 }}>
+              <Button
+                type="button"
+                size="small"
+                variant="outlined"
+                onClick={() => {
+                  setKeywordProfilesScoped(false);
+                  setShowKeywordProfiles(true);
+                }}
+              >
+                Global Config (Key Profiles)
+              </Button>
+              <Button type="button" size="small" variant="contained" onClick={() => setShowCreateProject((v) => !v)}>
+                {showCreateProject ? "Đóng form Project" : "+ Thêm mới Project"}
+              </Button>
+            </Stack>
+          </Stack>
+
+          {showCreateProject ? (
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }}>
+              <TextField size="small" label="Project key" placeholder="vd: SME" value={newProjectKey} onChange={(e) => setNewProjectKey(e.target.value)} />
+              <TextField size="small" label="Tên dự án" placeholder="vd: Khối Doanh Nghiệp SME" value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} />
+              <TextField size="small" label="Mô tả" placeholder="Mô tả dự án" value={newProjectDesc} onChange={(e) => setNewProjectDesc(e.target.value)} />
+              <Button type="button" size="small" variant="contained" disabled={!newProjectKey.trim() || !newProjectName.trim()} onClick={() => void createProject()}>
+                Tạo Project
+              </Button>
+            </Stack>
+          ) : null}
+
+          <Divider />
+
           <Stack direction={{ xs: "column", lg: "row" }} spacing={1.5} alignItems={{ lg: "center" }} justifyContent="space-between">
             <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 750, mr: 0.5 }}>
-                Process Models ({modelRows.length}):
+                App Models ({modelRows.length}):
               </Typography>
               {models.isLoading ? <LoadingPanel label="Loading models..." /> : null}
               {modelRows.map((item, index) => {
@@ -280,7 +488,30 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
               })}
             </Stack>
 
-            <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0 }}>
+            <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0, flexWrap: "wrap", rowGap: 0.75 }}>
+              <Button
+                type="button"
+                size="small"
+                variant="outlined"
+                disabled={modelRows.length < 2}
+                onClick={() => {
+                  setCompareMode("models");
+                  setCompareOpen(true);
+                }}
+              >
+                Compare Models
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                variant="outlined"
+                onClick={() => {
+                  setKeywordProfilesScoped(true);
+                  setShowKeywordProfiles(true);
+                }}
+              >
+                Key Profiles
+              </Button>
               <Button type="button" size="small" variant={editorMode === "modeler" ? "contained" : "outlined"} onClick={() => setEditorMode("modeler")}>
                 Modeler IDE
               </Button>
@@ -340,7 +571,22 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
           selectedModelId={modelId}
           selectedVersionId={versionId || (typeof versionRows[0]?.id === "string" ? versionRows[0].id : "")}
           latestDeploymentId={deploymentId || (typeof deploymentRows[0]?.id === "string" ? deploymentRows[0].id : "")}
+          diagnostics={draftDiagnostics}
+          versions={modelerVersions}
           onSaveDraft={modelId ? saveDraft : undefined}
+          onValidateDraft={modelId ? validateDraft : undefined}
+          onOpenCompare={
+            modelId
+              ? () => {
+                  setCompareMode("versions");
+                  setCompareOpen(true);
+                }
+              : undefined
+          }
+          onOpenKeyProfiles={() => {
+            setKeywordProfilesScoped(true);
+            setShowKeywordProfiles(true);
+          }}
           onSaveDmnDecision={handleSaveDmnDecision}
           onDeployToEngine={async (req) => {
             if (req.action === "DEPLOY") {
@@ -351,6 +597,23 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
           }}
         />
       ) : null}
+
+      <BpmnCompareModal
+        open={compareOpen}
+        title={compareMode === "models" ? "So sánh 2 App Models (BPMN)" : `So sánh phiên bản — ${String(model.name ?? model.model_key ?? "")}`}
+        sources={compareSources}
+        onClose={() => setCompareOpen(false)}
+      />
+
+      <KeywordProfilesModal
+        open={showKeywordProfiles}
+        platform={platform}
+        projects={projectOptions}
+        models={modelOptions}
+        initialProjectId={keywordProfilesScoped ? selectedProjectId : ""}
+        initialModelId={keywordProfilesScoped ? modelId : ""}
+        onClose={() => setShowKeywordProfiles(false)}
+      />
 
       {editorMode === "visual" ? (
         <BpmnCanvas

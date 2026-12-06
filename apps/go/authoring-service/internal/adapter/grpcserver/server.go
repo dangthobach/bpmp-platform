@@ -96,7 +96,7 @@ func New(service *application.Service) (*Server, error) {
 }
 
 func (s *Server) ListProcessModels(ctx context.Context, request *authoringv1.ListProcessModelsRequest) (*authoringv1.ListProcessModelsResponse, error) {
-	models, next, err := s.service.ListModels(ctx, request.GetTenantId(), request.GetActorProof(), request.GetSearch(), request.GetPageToken(), int(request.GetPageSize()))
+	models, next, err := s.service.ListModelsInProject(ctx, request.GetTenantId(), request.GetProjectId(), request.GetActorProof(), request.GetSearch(), request.GetPageToken(), int(request.GetPageSize()))
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -109,7 +109,7 @@ func (s *Server) ListProcessModels(ctx context.Context, request *authoringv1.Lis
 
 func (s *Server) CreateProcessModel(ctx context.Context, request *authoringv1.CreateProcessModelRequest) (*authoringv1.CreateProcessModelResponse, error) {
 	model, draft, _, err := s.service.CreateModel(ctx, application.CreateModelRequest{
-		TenantID: request.GetTenantId(), CommandID: request.GetCommandId(), IdempotencyKey: request.GetIdempotencyKey(), CorrelationID: request.GetCorrelationId(),
+		TenantID: request.GetTenantId(), ProjectID: request.GetProjectId(), CommandID: request.GetCommandId(), IdempotencyKey: request.GetIdempotencyKey(), CorrelationID: request.GetCorrelationId(),
 		ActorProof: request.GetActorProof(), ModelKey: request.GetModelKey(), Name: request.GetName(), Category: request.GetCategory(), Description: request.GetDescription(), BPMNXML: request.GetInitialBpmnXml(),
 	})
 	if err != nil {
@@ -234,7 +234,7 @@ func (s *Server) GetDecisionModelVersion(ctx context.Context, request *authoring
 }
 
 func (s *Server) ListDecisionModels(ctx context.Context, request *authoringv1.ListDecisionModelsRequest) (*authoringv1.ListDecisionModelsResponse, error) {
-	models, next, err := s.service.ListDecisionModels(ctx, request.GetTenantId(), request.GetActorProof(), request.GetSearch(), request.GetPageToken(), int(request.GetPageSize()))
+	models, next, err := s.service.ListDecisionModelsInProject(ctx, request.GetTenantId(), request.GetProjectId(), request.GetActorProof(), request.GetSearch(), request.GetPageToken(), int(request.GetPageSize()))
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -246,7 +246,7 @@ func (s *Server) ListDecisionModels(ctx context.Context, request *authoringv1.Li
 }
 
 func (s *Server) CreateDecisionModel(ctx context.Context, request *authoringv1.CreateDecisionModelRequest) (*authoringv1.CreateDecisionModelResponse, error) {
-	model, draft, _, err := s.service.CreateDecisionModel(ctx, application.CreateDecisionModelRequest{TenantID: request.GetTenantId(), CommandID: request.GetCommandId(), IdempotencyKey: request.GetIdempotencyKey(), CorrelationID: request.GetCorrelationId(), ActorProof: request.GetActorProof(), ModelKey: request.GetModelKey(), Name: request.GetName(), Description: request.GetDescription(), DMNXML: request.GetInitialDmnXml()})
+	model, draft, _, err := s.service.CreateDecisionModel(ctx, application.CreateDecisionModelRequest{TenantID: request.GetTenantId(), ProjectID: request.GetProjectId(), CommandID: request.GetCommandId(), IdempotencyKey: request.GetIdempotencyKey(), CorrelationID: request.GetCorrelationId(), ActorProof: request.GetActorProof(), ModelKey: request.GetModelKey(), Name: request.GetName(), Description: request.GetDescription(), DMNXML: request.GetInitialDmnXml()})
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -285,7 +285,7 @@ func toProtoDecisionModel(model application.DecisionModel) *authoringv1.Decision
 	if !model.UpdatedAt.IsZero() && model.UpdatedAt.UnixMilli() > 0 {
 		updated = uint64(model.UpdatedAt.UnixMilli())
 	}
-	return &authoringv1.DecisionModel{Id: model.ID, TenantId: model.TenantID, ModelKey: model.ModelKey, Name: model.Name, Description: model.Description, Status: model.Status, Revision: model.Revision, CreatedAtEpochMs: created, UpdatedAtEpochMs: updated, LatestVersionSourceRevision: model.LatestVersionSourceRevision}
+	return &authoringv1.DecisionModel{Id: model.ID, TenantId: model.TenantID, ProjectId: model.ProjectID, ModelKey: model.ModelKey, Name: model.Name, Description: model.Description, Status: model.Status, Revision: model.Revision, CreatedAtEpochMs: created, UpdatedAtEpochMs: updated, LatestVersionSourceRevision: model.LatestVersionSourceRevision}
 }
 func toProtoDecisionDraft(draft application.DecisionDraft) *authoringv1.DecisionModelDraft {
 	updated := uint64(0)
@@ -303,7 +303,7 @@ func toProtoModel(model application.Model) *authoringv1.ProcessModel {
 	if !model.UpdatedAt.IsZero() && model.UpdatedAt.UnixMilli() > 0 {
 		updated = uint64(model.UpdatedAt.UnixMilli())
 	}
-	return &authoringv1.ProcessModel{Id: model.ID, TenantId: model.TenantID, ModelKey: model.ModelKey, Name: model.Name, Category: model.Category, Description: model.Description, Status: model.Status, Revision: model.Revision, LatestVersionId: model.LatestVersionID, CreatedAtEpochMs: created, UpdatedAtEpochMs: updated, IsDeleted: model.IsDeleted, LatestVersionSourceRevision: model.LatestVersionSourceRevision}
+	return &authoringv1.ProcessModel{Id: model.ID, TenantId: model.TenantID, ProjectId: model.ProjectID, ModelKey: model.ModelKey, Name: model.Name, Category: model.Category, Description: model.Description, Status: model.Status, Revision: model.Revision, LatestVersionId: model.LatestVersionID, CreatedAtEpochMs: created, UpdatedAtEpochMs: updated, IsDeleted: model.IsDeleted, LatestVersionSourceRevision: model.LatestVersionSourceRevision}
 }
 
 func toProtoDraft(draft application.Draft) *authoringv1.ProcessModelDraft {

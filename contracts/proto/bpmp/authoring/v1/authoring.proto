@@ -36,6 +36,21 @@ service AuthoringService {
   rpc RollbackRuntimeDeployment(RollbackRuntimeDeploymentRequest) returns (RollbackRuntimeDeploymentResponse);
   rpc GetRuntimeDeployment(GetRuntimeDeploymentRequest) returns (GetRuntimeDeploymentResponse);
   rpc ListRuntimeDeployments(ListRuntimeDeploymentsRequest) returns (ListRuntimeDeploymentsResponse);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+  rpc UpdateProject(UpdateProjectRequest) returns (UpdateProjectResponse);
+  rpc ArchiveProject(ArchiveProjectRequest) returns (ArchiveProjectResponse);
+  rpc ListKeywordProfiles(ListKeywordProfilesRequest) returns (ListKeywordProfilesResponse);
+  rpc GetKeywordProfile(GetKeywordProfileRequest) returns (GetKeywordProfileResponse);
+  rpc CreateKeywordProfile(CreateKeywordProfileRequest) returns (CreateKeywordProfileResponse);
+  rpc UpdateKeywordProfile(UpdateKeywordProfileRequest) returns (UpdateKeywordProfileResponse);
+  rpc DeleteKeywordProfile(DeleteKeywordProfileRequest) returns (DeleteKeywordProfileResponse);
+  rpc ListKeywordProfileAssignments(ListKeywordProfileAssignmentsRequest) returns (ListKeywordProfileAssignmentsResponse);
+  rpc CreateKeywordProfileAssignment(CreateKeywordProfileAssignmentRequest) returns (CreateKeywordProfileAssignmentResponse);
+  rpc UpdateKeywordProfileAssignment(UpdateKeywordProfileAssignmentRequest) returns (UpdateKeywordProfileAssignmentResponse);
+  rpc DeleteKeywordProfileAssignment(DeleteKeywordProfileAssignmentRequest) returns (DeleteKeywordProfileAssignmentResponse);
+  rpc ResolveKeywordProfile(ResolveKeywordProfileRequest) returns (ResolveKeywordProfileResponse);
 }
 
 message DeployProcessModelRequest {
@@ -92,9 +107,9 @@ message RuntimeDeployment {
   uint32 attempt_count = 20;
 }
 
-message ListFormsRequest { string tenant_id = 1; bpmp.authorization.v1.ActorProof actor_proof = 2; string page_token = 3; uint32 page_size = 4; string search = 5; }
+message ListFormsRequest { string tenant_id = 1; bpmp.authorization.v1.ActorProof actor_proof = 2; string page_token = 3; uint32 page_size = 4; string search = 5; string project_id = 6; }
 message ListFormsResponse { repeated FormDefinition forms = 1; string next_page_token = 2; }
-message CreateFormRequest { string tenant_id = 1; string command_id = 2; string idempotency_key = 3; string correlation_id = 4; bpmp.authorization.v1.ActorProof actor_proof = 5; string form_key = 6; string name = 7; string schema_json = 8; string ui_schema_json = 9; }
+message CreateFormRequest { string tenant_id = 1; string command_id = 2; string idempotency_key = 3; string correlation_id = 4; bpmp.authorization.v1.ActorProof actor_proof = 5; string form_key = 6; string name = 7; string schema_json = 8; string ui_schema_json = 9; string project_id = 10; }
 message CreateFormResponse { FormDefinition form = 1; FormDraft draft = 2; bool replayed = 3; }
 message GetFormRequest { string tenant_id = 1; string form_id = 2; bpmp.authorization.v1.ActorProof actor_proof = 3; }
 message GetFormResponse { FormDefinition form = 1; FormDraft draft = 2; }
@@ -110,14 +125,14 @@ message ListFormVersionsRequest { string tenant_id = 1; string form_id = 2; bpmp
 message ListFormVersionsResponse { repeated FormVersionSummary versions = 1; string next_page_token = 2; }
 message GetFormVersionRequest { string tenant_id = 1; string form_id = 2; string version_id = 3; bpmp.authorization.v1.ActorProof actor_proof = 4; }
 message GetFormVersionResponse { FormVersion version = 1; }
-message FormDefinition { string id = 1; string tenant_id = 2; string form_key = 3; string name = 4; int64 revision = 5; string status = 6; string latest_version_id = 7; uint64 updated_at_epoch_ms = 8; }
+message FormDefinition { string id = 1; string tenant_id = 2; string form_key = 3; string name = 4; int64 revision = 5; string status = 6; string latest_version_id = 7; uint64 updated_at_epoch_ms = 8; string project_id = 9; }
 message FormDraft { string form_id = 1; int64 revision = 2; string schema_json = 3; string ui_schema_json = 4; string validation_status = 5; repeated CompilerDiagnostic diagnostics = 6; uint64 updated_at_epoch_ms = 7; }
 message FormVersion { string id = 1; string tenant_id = 2; string form_id = 3; uint64 version_num = 4; int64 source_revision = 5; string schema_json = 6; string ui_schema_json = 7; bytes content_hash = 8; string created_by = 9; uint64 created_at_epoch_ms = 10; string version_tag = 11; string summary = 12; }
 message FormVersionSummary { string id = 1; string tenant_id = 2; string form_id = 3; uint64 version_num = 4; int64 source_revision = 5; string created_by = 6; uint64 created_at_epoch_ms = 7; string version_tag = 8; string summary = 9; }
 
-message ListDecisionModelsRequest { string tenant_id = 1; bpmp.authorization.v1.ActorProof actor_proof = 2; string page_token = 3; uint32 page_size = 4; string search = 5; }
+message ListDecisionModelsRequest { string tenant_id = 1; bpmp.authorization.v1.ActorProof actor_proof = 2; string page_token = 3; uint32 page_size = 4; string search = 5; string project_id = 6; }
 message ListDecisionModelsResponse { repeated DecisionModel models = 1; string next_page_token = 2; }
-message CreateDecisionModelRequest { string tenant_id = 1; string command_id = 2; string idempotency_key = 3; string correlation_id = 4; bpmp.authorization.v1.ActorProof actor_proof = 5; string model_key = 6; string name = 7; string description = 8; string initial_dmn_xml = 9; }
+message CreateDecisionModelRequest { string tenant_id = 1; string command_id = 2; string idempotency_key = 3; string correlation_id = 4; bpmp.authorization.v1.ActorProof actor_proof = 5; string model_key = 6; string name = 7; string description = 8; string initial_dmn_xml = 9; string project_id = 10; }
 message GetDecisionModelRequest { string tenant_id = 1; string decision_model_id = 2; bpmp.authorization.v1.ActorProof actor_proof = 3; }
 message SaveDecisionModelDraftRequest { string tenant_id = 1; string decision_model_id = 2; string command_id = 3; string idempotency_key = 4; string correlation_id = 5; bpmp.authorization.v1.ActorProof actor_proof = 6; int64 expected_revision = 7; string dmn_xml = 8; }
 message ValidateDecisionModelDraftRequest { string tenant_id = 1; string decision_model_id = 2; bpmp.authorization.v1.ActorProof actor_proof = 3; int64 expected_revision = 4; string command_id = 5; string idempotency_key = 6; string correlation_id = 7; }
@@ -125,7 +140,7 @@ message CreateDecisionModelResponse { DecisionModel model = 1; DecisionModelDraf
 message GetDecisionModelResponse { DecisionModel model = 1; DecisionModelDraft draft = 2; }
 message SaveDecisionModelDraftResponse { DecisionModelDraft draft = 1; bool replayed = 2; }
 message ValidateDecisionModelDraftResponse { string decision_model_id = 1; int64 revision = 2; bool valid = 3; repeated CompilerDiagnostic diagnostics = 4; }
-message DecisionModel { string id = 1; string tenant_id = 2; string model_key = 3; string name = 4; string description = 5; string status = 6; int64 revision = 7; uint64 created_at_epoch_ms = 8; uint64 updated_at_epoch_ms = 9; int64 latest_version_source_revision = 10; }
+message DecisionModel { string id = 1; string tenant_id = 2; string model_key = 3; string name = 4; string description = 5; string status = 6; int64 revision = 7; uint64 created_at_epoch_ms = 8; uint64 updated_at_epoch_ms = 9; int64 latest_version_source_revision = 10; string project_id = 11; }
 message DecisionModelDraft { string decision_model_id = 1; int64 revision = 2; string dmn_xml = 3; string validation_status = 4; repeated CompilerDiagnostic diagnostics = 5; uint64 updated_at_epoch_ms = 6; }
 message CheckinDecisionModelRequest { string tenant_id = 1; string decision_model_id = 2; string command_id = 3; string idempotency_key = 4; string correlation_id = 5; bpmp.authorization.v1.ActorProof actor_proof = 6; int64 expected_revision = 7; string revision_digest = 8; string version_tag = 9; string summary = 10; }
 message CheckinDecisionModelResponse { DecisionModelVersion version = 1; bool replayed = 2; }
@@ -142,6 +157,7 @@ message ListProcessModelsRequest {
   string page_token = 3;
   uint32 page_size = 4;
   string search = 5;
+  string project_id = 6;
 }
 
 message ListProcessModelsResponse {
@@ -160,6 +176,7 @@ message CreateProcessModelRequest {
   string category = 8;
   string description = 9;
   string initial_bpmn_xml = 10;
+  string project_id = 11;
 }
 
 message GetProcessModelRequest {
@@ -244,6 +261,7 @@ message ProcessModel {
   uint64 updated_at_epoch_ms = 11;
   bool is_deleted = 12;
   int64 latest_version_source_revision = 13;
+  string project_id = 14;
 }
 
 message ProcessModelDraft {
@@ -283,4 +301,286 @@ message CompilerDiagnostic {
   string element_id = 4;
   uint64 line = 5;
   uint64 column = 6;
+}
+
+message AuthoringProject {
+  string id = 1;
+  string tenant_id = 2;
+  string project_key = 3;
+  string name = 4;
+  string description = 5;
+  string status = 6;
+  int64 revision = 7;
+  uint64 process_model_count = 8;
+  uint64 decision_model_count = 9;
+  uint64 form_count = 10;
+  uint64 keyword_profile_count = 11;
+  uint64 created_at_epoch_ms = 12;
+  uint64 updated_at_epoch_ms = 13;
+}
+
+message ListProjectsRequest {
+  string tenant_id = 1;
+  bpmp.authorization.v1.ActorProof actor_proof = 2;
+  string page_token = 3;
+  uint32 page_size = 4;
+  string search = 5;
+  bool include_archived = 6;
+}
+
+message ListProjectsResponse {
+  repeated AuthoringProject projects = 1;
+  string next_page_token = 2;
+}
+
+message GetProjectRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  bpmp.authorization.v1.ActorProof actor_proof = 3;
+}
+
+message GetProjectResponse {
+  AuthoringProject project = 1;
+}
+
+message CreateProjectRequest {
+  string tenant_id = 1;
+  string command_id = 2;
+  string idempotency_key = 3;
+  string correlation_id = 4;
+  bpmp.authorization.v1.ActorProof actor_proof = 5;
+  string project_key = 6;
+  string name = 7;
+  string description = 8;
+}
+
+message CreateProjectResponse {
+  AuthoringProject project = 1;
+  bool replayed = 2;
+}
+
+message UpdateProjectRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  string command_id = 3;
+  string idempotency_key = 4;
+  string correlation_id = 5;
+  bpmp.authorization.v1.ActorProof actor_proof = 6;
+  int64 expected_revision = 7;
+  string name = 8;
+  string description = 9;
+}
+
+message UpdateProjectResponse {
+  AuthoringProject project = 1;
+  bool replayed = 2;
+}
+
+message ArchiveProjectRequest {
+  string tenant_id = 1;
+  string project_id = 2;
+  string command_id = 3;
+  string idempotency_key = 4;
+  string correlation_id = 5;
+  bpmp.authorization.v1.ActorProof actor_proof = 6;
+  int64 expected_revision = 7;
+}
+
+message ArchiveProjectResponse {
+  AuthoringProject project = 1;
+  bool replayed = 2;
+}
+
+message KeywordProfileItem {
+  string keyword = 1;
+  string label = 2;
+  string format = 3;
+  uint32 width_px = 4;
+  string align = 5;
+  uint32 order = 6;
+  bool visible = 7;
+  bool sortable = 8;
+  bool searchable = 9;
+}
+
+message KeywordProfile {
+  string id = 1;
+  string tenant_id = 2;
+  string project_id = 3;
+  string process_model_id = 4;
+  string name = 5;
+  string description = 6;
+  uint32 content_max_line = 7;
+  repeated KeywordProfileItem items = 8;
+  int64 revision = 9;
+  uint64 created_at_epoch_ms = 10;
+  uint64 updated_at_epoch_ms = 11;
+}
+
+message KeywordProfileAssignment {
+  string id = 1;
+  string tenant_id = 2;
+  string profile_id = 3;
+  string profile_name = 4;
+  string scope_type = 5;
+  string scope_id = 6;
+  uint64 created_at_epoch_ms = 7;
+  uint64 updated_at_epoch_ms = 8;
+}
+
+message ListKeywordProfilesRequest {
+  string tenant_id = 1;
+  bpmp.authorization.v1.ActorProof actor_proof = 2;
+  string project_id = 3;
+  string process_model_id = 4;
+  string search = 5;
+  string page_token = 6;
+  uint32 page_size = 7;
+}
+
+message ListKeywordProfilesResponse {
+  repeated KeywordProfile profiles = 1;
+  string next_page_token = 2;
+}
+
+message GetKeywordProfileRequest {
+  string tenant_id = 1;
+  string profile_id = 2;
+  bpmp.authorization.v1.ActorProof actor_proof = 3;
+}
+
+message GetKeywordProfileResponse {
+  KeywordProfile profile = 1;
+}
+
+message CreateKeywordProfileRequest {
+  string tenant_id = 1;
+  string command_id = 2;
+  string idempotency_key = 3;
+  string correlation_id = 4;
+  bpmp.authorization.v1.ActorProof actor_proof = 5;
+  string project_id = 6;
+  string process_model_id = 7;
+  string name = 8;
+  string description = 9;
+  uint32 content_max_line = 10;
+  repeated KeywordProfileItem items = 11;
+}
+
+message CreateKeywordProfileResponse {
+  KeywordProfile profile = 1;
+  bool replayed = 2;
+}
+
+message UpdateKeywordProfileRequest {
+  string tenant_id = 1;
+  string profile_id = 2;
+  string command_id = 3;
+  string idempotency_key = 4;
+  string correlation_id = 5;
+  bpmp.authorization.v1.ActorProof actor_proof = 6;
+  int64 expected_revision = 7;
+  string project_id = 8;
+  string process_model_id = 9;
+  string name = 10;
+  string description = 11;
+  uint32 content_max_line = 12;
+  repeated KeywordProfileItem items = 13;
+}
+
+message UpdateKeywordProfileResponse {
+  KeywordProfile profile = 1;
+  bool replayed = 2;
+}
+
+message DeleteKeywordProfileRequest {
+  string tenant_id = 1;
+  string profile_id = 2;
+  string command_id = 3;
+  string idempotency_key = 4;
+  string correlation_id = 5;
+  bpmp.authorization.v1.ActorProof actor_proof = 6;
+}
+
+message DeleteKeywordProfileResponse {
+  bool deleted = 1;
+  bool replayed = 2;
+}
+
+message ListKeywordProfileAssignmentsRequest {
+  string tenant_id = 1;
+  bpmp.authorization.v1.ActorProof actor_proof = 2;
+  string profile_id = 3;
+  string scope_type = 4;
+  string search_scope_id = 5;
+  string page_token = 6;
+  uint32 page_size = 7;
+}
+
+message ListKeywordProfileAssignmentsResponse {
+  repeated KeywordProfileAssignment assignments = 1;
+  string next_page_token = 2;
+}
+
+message CreateKeywordProfileAssignmentRequest {
+  string tenant_id = 1;
+  string command_id = 2;
+  string idempotency_key = 3;
+  string correlation_id = 4;
+  bpmp.authorization.v1.ActorProof actor_proof = 5;
+  string profile_id = 6;
+  string scope_type = 7;
+  string scope_id = 8;
+}
+
+message CreateKeywordProfileAssignmentResponse {
+  KeywordProfileAssignment assignment = 1;
+  bool replayed = 2;
+}
+
+message UpdateKeywordProfileAssignmentRequest {
+  string tenant_id = 1;
+  string assignment_id = 2;
+  string command_id = 3;
+  string idempotency_key = 4;
+  string correlation_id = 5;
+  bpmp.authorization.v1.ActorProof actor_proof = 6;
+  string profile_id = 7;
+  string scope_type = 8;
+  string scope_id = 9;
+}
+
+message UpdateKeywordProfileAssignmentResponse {
+  KeywordProfileAssignment assignment = 1;
+  bool replayed = 2;
+}
+
+message DeleteKeywordProfileAssignmentRequest {
+  string tenant_id = 1;
+  string assignment_id = 2;
+  string command_id = 3;
+  string idempotency_key = 4;
+  string correlation_id = 5;
+  bpmp.authorization.v1.ActorProof actor_proof = 6;
+}
+
+message DeleteKeywordProfileAssignmentResponse {
+  bool deleted = 1;
+  bool replayed = 2;
+}
+
+message ResolveKeywordProfileRequest {
+  string tenant_id = 1;
+  bpmp.authorization.v1.ActorProof actor_proof = 2;
+  string project_id = 3;
+  string process_model_id = 4;
+  string workflow_type = 5;
+  string user_id = 6;
+  repeated string group_ids = 7;
+}
+
+message ResolveKeywordProfileResponse {
+  KeywordProfile profile = 1;
+  string matched_scope_type = 2;
+  string matched_scope_id = 3;
 }

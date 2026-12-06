@@ -75,6 +75,7 @@ fn authorization() -> EmbeddedAuthorizationProvider {
                 action: "START".into(),
                 effect: AuthorizationPolicyEffect::Allow.into(),
                 priority: 10,
+                project_id: String::new(),
             },
             AuthorizationPolicyGrant {
                 grant_id: "allow-complete-user".into(),
@@ -87,6 +88,7 @@ fn authorization() -> EmbeddedAuthorizationProvider {
                 action: "COMPLETE_USER_TASK".into(),
                 effect: AuthorizationPolicyEffect::Allow.into(),
                 priority: 10,
+                project_id: String::new(),
             },
             AuthorizationPolicyGrant {
                 grant_id: "allow-boundary-trigger".into(),
@@ -99,6 +101,7 @@ fn authorization() -> EmbeddedAuthorizationProvider {
                 action: "TRIGGER_BOUNDARY_EVENT".into(),
                 effect: AuthorizationPolicyEffect::Allow.into(),
                 priority: 10,
+                project_id: String::new(),
             },
         ],
         catalog_version: 0,

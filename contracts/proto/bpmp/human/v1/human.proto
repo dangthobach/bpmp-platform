@@ -60,6 +60,7 @@ message AssignmentPolicy {
   string config_version = 9;
   int64 version = 10;
   bool is_deleted = 11;
+  string project_id = 12;
 }
 
 message ListAssignmentPoliciesRequest {
@@ -69,6 +70,7 @@ message ListAssignmentPoliciesRequest {
   string workflow_type = 4;
   string workflow_version = 5;
   bpmp.authorization.v1.ActorProof actor_proof = 6;
+  string project_id = 7;
 }
 
 message ListAssignmentPoliciesResponse {
@@ -92,6 +94,7 @@ message UpsertAssignmentPolicyRequest {
   string config_version = 13;
   int64 expected_version = 14;
   bpmp.authorization.v1.ActorProof actor_proof = 15;
+  string project_id = 16;
 }
 
 message UpsertAssignmentPolicyResponse {
@@ -116,6 +119,12 @@ enum WorkItemListScope {
   WORK_ITEM_LIST_SCOPE_GROUP_QUEUE = 3;
 }
 
+message WorkItemAttributeFilter {
+  string key = 1;
+  string operator = 2;
+  string value = 3;
+}
+
 message ListWorkItemsRequest {
   string tenant_id = 1;
   uint32 page_size = 2;
@@ -133,6 +142,13 @@ message ListWorkItemsRequest {
   bool include_completed = 14;
   string sort_by = 15;
   string sort_dir = 16;
+  string workflow_version = 17;
+  string status = 18;
+  string assignee_id = 19;
+  string candidate_group = 20;
+  repeated string keyword_fields = 21;
+  repeated WorkItemAttributeFilter attribute_filters = 22;
+  string project_id = 23;
 }
 
 message ListWorkItemsResponse {
@@ -158,11 +174,36 @@ message ApplicationFacetCount {
   uint64 count = 3;
 }
 
+message WorkflowTypeFacetCount {
+  string workflow_type = 1;
+  uint64 count = 2;
+}
+
+message NodeFacetCount {
+  string workflow_type = 1;
+  string node_id = 2;
+  uint64 count = 3;
+}
+
+message StatusFacetCount {
+  string status = 1;
+  uint64 count = 2;
+}
+
+message ProjectFacetCount {
+  string project_id = 1;
+  uint64 count = 2;
+}
+
 message GetWorkItemFacetsResponse {
   uint64 my_count = 1;
   uint64 total_count = 2;
   repeated ProductFacetCount by_product = 3;
   repeated ApplicationFacetCount by_application = 4;
+  repeated WorkflowTypeFacetCount by_workflow_type = 5;
+  repeated NodeFacetCount by_node_id = 6;
+  repeated StatusFacetCount by_status = 7;
+  repeated ProjectFacetCount by_project = 8;
 }
 
 message CompleteWorkItemRequest {
@@ -227,6 +268,8 @@ message WorkItem {
   string created_by = 23;
   uint64 created_at_epoch_ms = 24;
   uint64 updated_at_epoch_ms = 25;
+  string custom_attributes_json = 26;
+  string project_id = 27;
 }
 
 message GetCaseRequest {

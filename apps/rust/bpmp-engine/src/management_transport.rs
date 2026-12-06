@@ -6,18 +6,23 @@ use bpmp_contracts::engine::v1::engine_management_service_server::{
 };
 use bpmp_contracts::engine::v1::{
     ActiveTimerView, ActivityMigrationMapping as WireActivityMigrationMapping,
-    BroadcastSignalRequest, BroadcastSignalResponse, EnqueueBoundarySignalRequest,
-    EnqueueBoundarySignalResponse, ListActiveTimersRequest, ListActiveTimersResponse,
-    ManagementSignalKind, MigrateProcessInstanceRequest, MigrateProcessInstanceResponse,
-    MigrationValidationIssue as WireMigrationValidationIssue, ReplayDeadLetterRequest,
-    ReplayDeadLetterResponse, RescheduleTimerRequest, RescheduleTimerResponse,
-    RunCompensationRequest, RunCompensationResponse, RunLifecycleMaintenanceRequest,
-    RunLifecycleMaintenanceResponse, ValidateProcessMigrationRequest,
-    ValidateProcessMigrationResponse,
+    BatchOperationItemReceipt as WireBatchOperationItemReceipt,
+    BatchOperationKind as WireBatchOperationKind,
+    BatchOperationStatus as WireBatchOperationStatus, BatchOperationView, BroadcastSignalRequest,
+    BroadcastSignalResponse, CancelBatchOperationRequest, CancelBatchOperationResponse,
+    CreateBatchOperationRequest, CreateBatchOperationResponse, EnqueueBoundarySignalRequest,
+    EnqueueBoundarySignalResponse, GetBatchOperationRequest, GetBatchOperationResponse,
+    ListActiveTimersRequest, ListActiveTimersResponse, ListBatchOperationsRequest,
+    ListBatchOperationsResponse, ManagementSignalKind, MigrateProcessInstanceRequest,
+    MigrateProcessInstanceResponse, MigrationValidationIssue as WireMigrationValidationIssue,
+    ReplayDeadLetterRequest, ReplayDeadLetterResponse, RescheduleTimerRequest,
+    RescheduleTimerResponse, RunCompensationRequest, RunCompensationResponse,
+    RunLifecycleMaintenanceRequest, RunLifecycleMaintenanceResponse,
+    ValidateProcessMigrationRequest, ValidateProcessMigrationResponse,
 };
 use bpmp_domain_core::{
     Command, CommandId, CorrelationId, IdempotencyKey, InstanceId, MigrationValidationReport,
-    NodeId, ProcessMigrationPlan, TenantId, WorkflowType, WorkflowVersion, rehydrate,
+    NodeId, ProcessMigrationPlan, ProjectId, TenantId, WorkflowType, WorkflowVersion, rehydrate,
 };
 use bpmp_transport_observability::WorkloadAuthorization;
 use thiserror::Error;
@@ -25,11 +30,13 @@ use tonic::{Request, Response, Status};
 
 use crate::transport::map_workflow_variables;
 use crate::{
-    ActorProofKind, AuthorizationProviderPort, AuthorizedCommand, BoundaryDispatchCredentialsPort,
-    BoundaryDispatchRequest, BoundaryDispatchSource, BoundaryPolicyHandle, BoundaryRuntimeError,
-    BoundaryRuntimeStorePort, BoundarySignal, BoundarySignalKind, BoundarySubscriptionKey,
-    BranchScopeResolverPort, CommandDefinitionProviderPort, CompensationExecutorPort,
-    CompensationRunOutcome, CompensationRuntime, CompensationRuntimeError, CompensationStorePort,
+    ActorProofKind, AuthorizationProviderPort, AuthorizedCommand, BatchOperationError,
+    BatchOperationKind, BatchOperationRecord, BatchOperationStatus, BatchOperationStorePort,
+    BoundaryDispatchCredentialsPort, BoundaryDispatchRequest, BoundaryDispatchSource,
+    BoundaryPolicyHandle, BoundaryRuntimeError, BoundaryRuntimeStorePort, BoundarySignal,
+    BoundarySignalKind, BoundarySubscriptionKey, BranchScopeResolverPort,
+    CommandDefinitionProviderPort, CompensationExecutorPort, CompensationRunOutcome,
+    CompensationRuntime, CompensationRuntimeError, CompensationStorePort,
     ConfigurationProviderPort, DeadLetterReplayError, DeadLetterReplayExecutorPort,
     DeadLetterReplayOutcome, DeadLetterReplayRuntime, DeadLetterReplayStorePort, Engine,
     HandleOutcome, LifecycleMaintenancePolicy, LifecycleMaintenancePort,
@@ -71,6 +78,7 @@ pub struct GrpcEngineManagementService<B, D, DE, C, CE> {
     workload_authorization: Option<WorkloadAuthorization>,
     migration_service: Option<Arc<dyn ProcessMigrationServicePort>>,
     lifecycle_maintenance: Option<Arc<dyn LifecycleMaintenancePort>>,
+    batch_store: Option<Arc<dyn BatchOperationStorePort>>,
 }
 
 impl<B, D, DE, C, CE> Clone for GrpcEngineManagementService<B, D, DE, C, CE> {
@@ -83,6 +91,7 @@ impl<B, D, DE, C, CE> Clone for GrpcEngineManagementService<B, D, DE, C, CE> {
             workload_authorization: self.workload_authorization.clone(),
             migration_service: self.migration_service.clone(),
             lifecycle_maintenance: self.lifecycle_maintenance.clone(),
+            batch_store: self.batch_store.clone(),
         }
     }
 }
@@ -109,6 +118,7 @@ where
             workload_authorization: None,
             migration_service: None,
             lifecycle_maintenance: None,
+            batch_store: None,
         }
     }
 
@@ -133,6 +143,12 @@ where
         lifecycle_maintenance: Arc<dyn LifecycleMaintenancePort>,
     ) -> Self {
         self.lifecycle_maintenance = Some(lifecycle_maintenance);
+        self
+    }
+
+    #[must_use]
+    pub fn with_batch_store(mut self, batch_store: Arc<dyn BatchOperationStorePort>) -> Self {
+        self.batch_store = Some(batch_store);
         self
     }
 
@@ -638,6 +654,238 @@ where
         .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
         .map(Response::new)
         .map_err(Status::from)
+    }
+
+    async fn create_batch_operation(
+        &self,
+        request: Request<CreateBatchOperationRequest>,
+    ) -> Result<Response<CreateBatchOperationResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/CreateBatchOperation",
+        )?;
+        let Some(store) = self.batch_store.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented("batch operations store is not configured"));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let tenant_id = TenantId::new(payload.tenant_id)
+                .map_err(|_| ManagementTransportError::InvalidField("tenant_id"))?;
+            let project_id = ProjectId::new(payload.project_id)
+                .map_err(|_| ManagementTransportError::InvalidField("project_id"))?;
+            if payload.batch_id.trim().is_empty() {
+                return Err(ManagementTransportError::InvalidField("batch_id"));
+            }
+            let kind = match WireBatchOperationKind::try_from(payload.kind) {
+                Ok(WireBatchOperationKind::MigrateInstances) => BatchOperationKind::MigrateInstances,
+                Ok(WireBatchOperationKind::CancelInstances) => BatchOperationKind::CancelInstances,
+                Ok(WireBatchOperationKind::SuspendInstances) => BatchOperationKind::SuspendInstances,
+                Ok(WireBatchOperationKind::ResumeInstances) => BatchOperationKind::ResumeInstances,
+                Ok(WireBatchOperationKind::BroadcastSignal) => BatchOperationKind::BroadcastSignal,
+                _ => return Err(ManagementTransportError::InvalidField("kind")),
+            };
+            let instance_ids: Vec<InstanceId> = payload
+                .instance_ids
+                .into_iter()
+                .map(|raw| {
+                    InstanceId::new(raw)
+                        .map_err(|_| ManagementTransportError::InvalidField("instance_ids"))
+                })
+                .collect::<Result<_, _>>()?;
+            if instance_ids.is_empty() {
+                return Err(ManagementTransportError::InvalidField("instance_ids"));
+            }
+            let mut activity_mappings = BTreeMap::new();
+            for m in payload.activity_mappings {
+                activity_mappings.insert(m.from_node_id, m.to_node_id);
+            }
+            let record = BatchOperationRecord {
+                batch_id: payload.batch_id,
+                tenant_id,
+                project_id,
+                kind,
+                status: BatchOperationStatus::Pending,
+                instance_ids,
+                workflow_type: (!payload.workflow_type.trim().is_empty())
+                    .then_some(payload.workflow_type),
+                target_workflow_version: (!payload.target_workflow_version.trim().is_empty())
+                    .then_some(payload.target_workflow_version),
+                activity_mappings,
+                signal_ref: (!payload.signal_ref.trim().is_empty()).then_some(payload.signal_ref),
+                reason: (!payload.reason.trim().is_empty()).then_some(payload.reason),
+                processed_items: 0,
+                succeeded_items: 0,
+                failed_items: 0,
+                created_at_epoch_ms: payload.occurred_at_epoch_ms,
+                updated_at_epoch_ms: payload.occurred_at_epoch_ms,
+                receipts: Vec::new(),
+            };
+            let (saved, duplicate) = store
+                .create_batch(record)
+                .map_err(map_batch_error)?;
+            Ok::<_, ManagementTransportError>(CreateBatchOperationResponse {
+                batch: Some(batch_to_wire(&saved)),
+                duplicate,
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+
+    async fn get_batch_operation(
+        &self,
+        request: Request<GetBatchOperationRequest>,
+    ) -> Result<Response<GetBatchOperationResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/GetBatchOperation",
+        )?;
+        let Some(store) = self.batch_store.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented("batch operations store is not configured"));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let tenant_id = TenantId::new(payload.tenant_id)
+                .map_err(|_| ManagementTransportError::InvalidField("tenant_id"))?;
+            let project_id = ProjectId::new(payload.project_id)
+                .map_err(|_| ManagementTransportError::InvalidField("project_id"))?;
+            let batch = store
+                .get_batch(&tenant_id, &project_id, &payload.batch_id)
+                .map_err(map_batch_error)?;
+            Ok::<_, ManagementTransportError>(GetBatchOperationResponse {
+                batch: Some(batch_to_wire(&batch)),
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+
+    async fn list_batch_operations(
+        &self,
+        request: Request<ListBatchOperationsRequest>,
+    ) -> Result<Response<ListBatchOperationsResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/ListBatchOperations",
+        )?;
+        let Some(store) = self.batch_store.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented("batch operations store is not configured"));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let tenant_id = TenantId::new(payload.tenant_id)
+                .map_err(|_| ManagementTransportError::InvalidField("tenant_id"))?;
+            let project_id = ProjectId::new(payload.project_id)
+                .map_err(|_| ManagementTransportError::InvalidField("project_id"))?;
+            let limit = if payload.limit == 0 {
+                50
+            } else {
+                payload.limit as usize
+            };
+            let batches = store
+                .list_batches(&tenant_id, &project_id, limit)
+                .map_err(map_batch_error)?;
+            Ok::<_, ManagementTransportError>(ListBatchOperationsResponse {
+                batches: batches.iter().map(batch_to_wire).collect(),
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+
+    async fn cancel_batch_operation(
+        &self,
+        request: Request<CancelBatchOperationRequest>,
+    ) -> Result<Response<CancelBatchOperationResponse>, Status> {
+        self.authorize(
+            &request,
+            "/bpmp.engine.v1.EngineManagementService/CancelBatchOperation",
+        )?;
+        let Some(store) = self.batch_store.as_ref().map(Arc::clone) else {
+            return Err(Status::unimplemented("batch operations store is not configured"));
+        };
+        let payload = request.into_inner();
+        tokio::task::spawn_blocking(move || {
+            let tenant_id = TenantId::new(payload.tenant_id)
+                .map_err(|_| ManagementTransportError::InvalidField("tenant_id"))?;
+            let project_id = ProjectId::new(payload.project_id)
+                .map_err(|_| ManagementTransportError::InvalidField("project_id"))?;
+            let mut batch = store
+                .get_batch(&tenant_id, &project_id, &payload.batch_id)
+                .map_err(map_batch_error)?;
+            if matches!(
+                batch.status,
+                BatchOperationStatus::Completed | BatchOperationStatus::PartiallyFailed
+            ) {
+                return Err(ManagementTransportError::Conflict(
+                    "batch operation is already terminal".into(),
+                ));
+            }
+            batch.status = BatchOperationStatus::Cancelled;
+            batch.updated_at_epoch_ms = payload.occurred_at_epoch_ms;
+            store.save_batch(batch.clone()).map_err(map_batch_error)?;
+            Ok::<_, ManagementTransportError>(CancelBatchOperationResponse {
+                batch: Some(batch_to_wire(&batch)),
+            })
+        })
+        .await
+        .map_err(|error| Status::internal(format!("management worker failed: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
+    }
+}
+
+fn map_batch_error(error: BatchOperationError) -> ManagementTransportError {
+    match error {
+        BatchOperationError::InvalidField(f) => ManagementTransportError::InvalidField(f),
+        BatchOperationError::NotFound(m) => ManagementTransportError::NotFound(m),
+        BatchOperationError::InvalidState(m) => ManagementTransportError::Conflict(m),
+        BatchOperationError::Storage(m) => ManagementTransportError::Unavailable(m),
+    }
+}
+
+fn batch_to_wire(batch: &BatchOperationRecord) -> BatchOperationView {
+    BatchOperationView {
+        batch_id: batch.batch_id.clone(),
+        tenant_id: batch.tenant_id.to_string(),
+        project_id: batch.project_id.to_string(),
+        kind: match batch.kind {
+            BatchOperationKind::MigrateInstances => WireBatchOperationKind::MigrateInstances as i32,
+            BatchOperationKind::CancelInstances => WireBatchOperationKind::CancelInstances as i32,
+            BatchOperationKind::SuspendInstances => WireBatchOperationKind::SuspendInstances as i32,
+            BatchOperationKind::ResumeInstances => WireBatchOperationKind::ResumeInstances as i32,
+            BatchOperationKind::BroadcastSignal => WireBatchOperationKind::BroadcastSignal as i32,
+        },
+        status: match batch.status {
+            BatchOperationStatus::Pending => WireBatchOperationStatus::Pending as i32,
+            BatchOperationStatus::Running => WireBatchOperationStatus::Running as i32,
+            BatchOperationStatus::Completed => WireBatchOperationStatus::Completed as i32,
+            BatchOperationStatus::PartiallyFailed => {
+                WireBatchOperationStatus::PartiallyFailed as i32
+            }
+            BatchOperationStatus::Cancelled => WireBatchOperationStatus::Cancelled as i32,
+        },
+        total_items: batch.total_items(),
+        processed_items: batch.processed_items,
+        succeeded_items: batch.succeeded_items,
+        failed_items: batch.failed_items,
+        created_at_epoch_ms: batch.created_at_epoch_ms,
+        updated_at_epoch_ms: batch.updated_at_epoch_ms,
+        receipts: batch
+            .receipts
+            .iter()
+            .map(|r| WireBatchOperationItemReceipt {
+                instance_id: r.instance_id.to_string(),
+                succeeded: r.succeeded,
+                error_message: r.error_message.clone().unwrap_or_default(),
+            })
+            .collect(),
     }
 }
 

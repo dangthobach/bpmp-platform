@@ -77,11 +77,11 @@ func (s *Store) ProjectActivation(ctx context.Context, activation domain.Activat
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO work_items
         (tenant_id,work_item_id,activation_event_id,instance_id,workflow_type,workflow_version,node_id,task_type,
-         assignment_policy_ref,assignee_id,candidate_group,form_key,status,sla_deadline,escalation_policy_ref,delegation_depth,version,created_at,updated_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,$14,NULLIF($15,''),$16,$17,$18,$18)`,
+         assignment_policy_ref,assignee_id,candidate_group,form_key,status,sla_deadline,escalation_policy_ref,delegation_depth,version,created_at,updated_at,project_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,$14,NULLIF($15,''),$16,$17,$18,$18,NULLIF($19,''))`,
 		item.TenantID, item.ID, item.ActivationEventID, item.InstanceID, item.WorkflowType, item.WorkflowVersion,
 		item.NodeID, item.TaskType, item.AssignmentPolicyRef, item.Assignment.AssigneeID, item.Assignment.CandidateGroup,
-		item.FormKey, item.Status, item.SLADeadline, item.EscalationPolicyRef, item.DelegationDepth, item.Version, item.CreatedAt)
+		item.FormKey, item.Status, item.SLADeadline, item.EscalationPolicyRef, item.DelegationDepth, item.Version, item.CreatedAt, item.ProjectID)
 	if err != nil {
 		return domain.WorkItem{}, false, err
 	}
@@ -145,14 +145,14 @@ func (s *Store) UpsertAssignmentPolicy(ctx context.Context, policy domain.Assign
 	}
 	if expectedVersion == 0 {
 		policy.Version = 1
-		err = tx.QueryRow(ctx, `INSERT INTO assignment_policies(tenant_id,policy_ref,workflow_type,workflow_version,node_id,assignee_id,candidate_group,sla_duration_ms,escalation_policy_ref,config_version,version,is_deleted,created_at,created_by,updated_at,updated_by)
-			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),$10,1,false,$11,$12,$11,$12)
-			ON CONFLICT DO NOTHING RETURNING version`, policy.TenantID, policy.Reference, policy.WorkflowType, policy.WorkflowVersion, policy.NodeID, policy.Assignment.AssigneeID, policy.Assignment.CandidateGroup, int64(policy.SLADuration/time.Millisecond), policy.EscalationPolicyRef, policy.ConfigVersion, at, actorID).Scan(&policy.Version)
+		err = tx.QueryRow(ctx, `INSERT INTO assignment_policies(tenant_id,policy_ref,workflow_type,workflow_version,node_id,assignee_id,candidate_group,sla_duration_ms,escalation_policy_ref,config_version,project_id,version,is_deleted,created_at,created_by,updated_at,updated_by)
+			VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),$10,$11,1,false,$12,$13,$12,$13)
+			ON CONFLICT DO NOTHING RETURNING version`, policy.TenantID, policy.Reference, policy.WorkflowType, policy.WorkflowVersion, policy.NodeID, policy.Assignment.AssigneeID, policy.Assignment.CandidateGroup, int64(policy.SLADuration/time.Millisecond), policy.EscalationPolicyRef, policy.ConfigVersion, policy.ProjectID, at, actorID).Scan(&policy.Version)
 	} else {
 		err = tx.QueryRow(ctx, `UPDATE assignment_policies SET assignee_id=NULLIF($6,''),candidate_group=NULLIF($7,''),sla_duration_ms=$8,
-			escalation_policy_ref=NULLIF($9,''),config_version=$10,version=version+1,updated_at=$11,updated_by=$12
-			WHERE tenant_id=$1 AND policy_ref=$2 AND workflow_type=$3 AND workflow_version=$4 AND node_id=$5 AND version=$13 AND NOT is_deleted
-			RETURNING version`, policy.TenantID, policy.Reference, policy.WorkflowType, policy.WorkflowVersion, policy.NodeID, policy.Assignment.AssigneeID, policy.Assignment.CandidateGroup, int64(policy.SLADuration/time.Millisecond), policy.EscalationPolicyRef, policy.ConfigVersion, at, actorID, expectedVersion).Scan(&policy.Version)
+			escalation_policy_ref=NULLIF($9,''),config_version=$10,project_id=COALESCE(NULLIF($11,''),project_id),version=version+1,updated_at=$12,updated_by=$13
+			WHERE tenant_id=$1 AND policy_ref=$2 AND workflow_type=$3 AND workflow_version=$4 AND node_id=$5 AND version=$14 AND NOT is_deleted
+			RETURNING version`, policy.TenantID, policy.Reference, policy.WorkflowType, policy.WorkflowVersion, policy.NodeID, policy.Assignment.AssigneeID, policy.Assignment.CandidateGroup, int64(policy.SLADuration/time.Millisecond), policy.EscalationPolicyRef, policy.ConfigVersion, policy.ProjectID, at, actorID, expectedVersion).Scan(&policy.Version)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.AssignmentPolicy{}, false, application.ErrVersionConflict
@@ -445,20 +445,20 @@ func (s *Store) transitionPlanItem(ctx context.Context, tenantID, caseID, itemID
 const workItemSelect = `SELECT tenant_id,work_item_id,activation_event_id,instance_id,workflow_type,workflow_version,node_id,task_type,
  assignment_policy_ref,COALESCE(assignee_id,''),COALESCE(candidate_group,''),COALESCE(form_key,''),status,COALESCE(decision,''),
  COALESCE(completion_command_id,''),COALESCE(completion_payload_digest,''),delegation_depth,sla_deadline,COALESCE(escalation_policy_ref,''),version,created_at,updated_at,
- COALESCE(record_code,''),COALESCE(product_code,''),COALESCE(application_code,''),COALESCE(customer_code,''),COALESCE(customer_name,''),COALESCE(branch_code,''),COALESCE(branch_name,''),COALESCE(created_by,'') FROM work_items`
+ COALESCE(record_code,''),COALESCE(product_code,''),COALESCE(application_code,''),COALESCE(customer_code,''),COALESCE(customer_name,''),COALESCE(branch_code,''),COALESCE(branch_name,''),COALESCE(created_by,''),COALESCE(custom_attributes::text,'{}'),COALESCE(project_id,'') FROM work_items`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanWorkItem(row rowScanner) (domain.WorkItem, error) {
 	var w domain.WorkItem
-	err := row.Scan(&w.TenantID, &w.ID, &w.ActivationEventID, &w.InstanceID, &w.WorkflowType, &w.WorkflowVersion, &w.NodeID, &w.TaskType, &w.AssignmentPolicyRef, &w.Assignment.AssigneeID, &w.Assignment.CandidateGroup, &w.FormKey, &w.Status, &w.Decision, &w.CompletionCommandID, &w.CompletionPayloadDigest, &w.DelegationDepth, &w.SLADeadline, &w.EscalationPolicyRef, &w.Version, &w.CreatedAt, &w.UpdatedAt, &w.RecordCode, &w.ProductCode, &w.ApplicationCode, &w.CustomerCode, &w.CustomerName, &w.BranchCode, &w.BranchName, &w.CreatedBy)
+	err := row.Scan(&w.TenantID, &w.ID, &w.ActivationEventID, &w.InstanceID, &w.WorkflowType, &w.WorkflowVersion, &w.NodeID, &w.TaskType, &w.AssignmentPolicyRef, &w.Assignment.AssigneeID, &w.Assignment.CandidateGroup, &w.FormKey, &w.Status, &w.Decision, &w.CompletionCommandID, &w.CompletionPayloadDigest, &w.DelegationDepth, &w.SLADeadline, &w.EscalationPolicyRef, &w.Version, &w.CreatedAt, &w.UpdatedAt, &w.RecordCode, &w.ProductCode, &w.ApplicationCode, &w.CustomerCode, &w.CustomerName, &w.BranchCode, &w.BranchName, &w.CreatedBy, &w.CustomAttributesJSON, &w.ProjectID)
 	return w, err
 }
 
 func loadPolicy(ctx context.Context, tx pgx.Tx, a domain.Activation) (domain.AssignmentPolicy, error) {
 	var p domain.AssignmentPolicy
 	var ms int64
-	err := tx.QueryRow(ctx, `SELECT tenant_id,policy_ref,workflow_type,workflow_version,node_id,COALESCE(assignee_id,''),COALESCE(candidate_group,''),sla_duration_ms,COALESCE(escalation_policy_ref,''),config_version,version FROM assignment_policies WHERE tenant_id=$1 AND policy_ref=$2 AND workflow_type=$3 AND workflow_version=$4 AND node_id=$5 AND NOT is_deleted`, a.TenantID, a.AssignmentPolicyRef, a.WorkflowType, a.WorkflowVersion, a.NodeID).Scan(&p.TenantID, &p.Reference, &p.WorkflowType, &p.WorkflowVersion, &p.NodeID, &p.Assignment.AssigneeID, &p.Assignment.CandidateGroup, &ms, &p.EscalationPolicyRef, &p.ConfigVersion, &p.Version)
+	err := tx.QueryRow(ctx, `SELECT tenant_id,policy_ref,workflow_type,workflow_version,node_id,COALESCE(assignee_id,''),COALESCE(candidate_group,''),sla_duration_ms,COALESCE(escalation_policy_ref,''),config_version,COALESCE(project_id,''),version FROM assignment_policies WHERE tenant_id=$1 AND policy_ref=$2 AND workflow_type=$3 AND workflow_version=$4 AND node_id=$5 AND NOT is_deleted`, a.TenantID, a.AssignmentPolicyRef, a.WorkflowType, a.WorkflowVersion, a.NodeID).Scan(&p.TenantID, &p.Reference, &p.WorkflowType, &p.WorkflowVersion, &p.NodeID, &p.Assignment.AssigneeID, &p.Assignment.CandidateGroup, &ms, &p.EscalationPolicyRef, &p.ConfigVersion, &p.ProjectID, &p.Version)
 	p.SLADuration = time.Duration(ms) * time.Millisecond
 	return p, err
 }

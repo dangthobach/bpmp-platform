@@ -31,10 +31,10 @@ type assignmentPolicyQuery struct {
 	pageSize                      int
 }
 
-func (q *assignmentPolicyQuery) ListAssignmentPolicies(_ context.Context, tenantID, workflowType, workflowVersion string, pageSize int, _ *application.AssignmentPolicyCursor) ([]domain.AssignmentPolicy, *application.AssignmentPolicyCursor, error) {
+func (q *assignmentPolicyQuery) ListAssignmentPolicies(_ context.Context, tenantID, workflowType, workflowVersion, projectID string, pageSize int, _ *application.AssignmentPolicyCursor) ([]domain.AssignmentPolicy, *application.AssignmentPolicyCursor, error) {
 	q.called = tenantID == "tenant-a"
 	q.workflowType, q.workflowVersion, q.pageSize = workflowType, workflowVersion, pageSize
-	return []domain.AssignmentPolicy{{TenantID: tenantID, Reference: "review-default", WorkflowType: workflowType, WorkflowVersion: workflowVersion, NodeID: "review", Assignment: domain.Assignment{CandidateGroup: "finance"}, ConfigVersion: "cfg-1", Version: 2}}, nil, nil
+	return []domain.AssignmentPolicy{{TenantID: tenantID, Reference: "review-default", WorkflowType: workflowType, WorkflowVersion: workflowVersion, ProjectID: projectID, NodeID: "review", Assignment: domain.Assignment{CandidateGroup: "finance"}, ConfigVersion: "cfg-1", Version: 2}}, nil, nil
 }
 
 var testPolicy = application.RuntimePolicyProviderFunc(func(string) (application.RuntimePolicy, error) {

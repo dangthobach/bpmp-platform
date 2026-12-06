@@ -1086,6 +1086,7 @@ mod tests {
                     encryption_key_scope: key_scope.clone(),
                     workflow_type: workflow_type.clone(),
                     workflow_version: workflow_version.clone(),
+                    project_id: None,
                 },
                 event: DomainEvent::WorkflowCompleted {
                     occurred_at_epoch_ms: sequence,

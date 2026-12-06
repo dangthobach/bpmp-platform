@@ -172,6 +172,7 @@ fn bench_rocksdb_secondary_indices_and_lifecycle(c: &mut Criterion) {
                 encryption_key_scope: KeyScope::new("tenant-bench/op").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
+                project_id: None,
             },
             event: DomainEvent::WorkflowCompleted {
                 occurred_at_epoch_ms: 1_000,

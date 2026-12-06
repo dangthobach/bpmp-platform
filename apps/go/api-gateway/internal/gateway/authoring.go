@@ -39,7 +39,7 @@ func (h *Handler) listProcessModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response, err := invokeUpstream(h, upstreamContext(r, scope), scope, authoringDependency, func(ctx context.Context) (*authoringv1.ListProcessModelsResponse, error) {
-		return h.authoring.ListProcessModels(ctx, &authoringv1.ListProcessModelsRequest{TenantId: scope.tenantID, ActorProof: actorProof(scope), PageSize: pageSize, PageToken: r.URL.Query().Get("page_token"), Search: r.URL.Query().Get("search")})
+		return h.authoring.ListProcessModels(ctx, &authoringv1.ListProcessModelsRequest{TenantId: scope.tenantID, ProjectId: r.URL.Query().Get("project_id"), ActorProof: actorProof(scope), PageSize: pageSize, PageToken: r.URL.Query().Get("page_token"), Search: r.URL.Query().Get("search")})
 	})
 	if err != nil {
 		writeAuthoringError(w, err)
@@ -323,7 +323,7 @@ func (h *Handler) listDecisionModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response, err := invokeUpstream(h, upstreamContext(r, scope), scope, authoringDependency, func(ctx context.Context) (*authoringv1.ListDecisionModelsResponse, error) {
-		return h.authoring.ListDecisionModels(ctx, &authoringv1.ListDecisionModelsRequest{TenantId: scope.tenantID, ActorProof: actorProof(scope), PageSize: pageSize, PageToken: r.URL.Query().Get("page_token"), Search: r.URL.Query().Get("search")})
+		return h.authoring.ListDecisionModels(ctx, &authoringv1.ListDecisionModelsRequest{TenantId: scope.tenantID, ProjectId: r.URL.Query().Get("project_id"), ActorProof: actorProof(scope), PageSize: pageSize, PageToken: r.URL.Query().Get("page_token"), Search: r.URL.Query().Get("search")})
 	})
 	if err != nil {
 		writeAuthoringError(w, err)

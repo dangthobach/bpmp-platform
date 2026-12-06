@@ -26,6 +26,7 @@ pub struct AuthorizationRequest<'a> {
     pub workflow_version: &'a WorkflowVersion,
     pub active_node_id: &'a str,
     pub action: &'a str,
+    pub project_id: Option<&'a str>,
     pub resource: Option<ResourceAuthorizationContext<'a>>,
 }
 

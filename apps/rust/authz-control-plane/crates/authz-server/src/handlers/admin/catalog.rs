@@ -124,6 +124,8 @@ struct ResourcePolicyGrant {
     #[serde(default)]
     resource_scope_ids: Vec<String>,
     #[serde(default)]
+    project_scope_ids: Vec<String>,
+    #[serde(default)]
     tenant_scope: bool,
     #[serde(default)]
     readable_fields: Vec<String>,
@@ -951,7 +953,8 @@ fn validate_policy_grants(snapshot: &Value) -> Result<(), ApiError> {
         let narrower_scope = !grant.branch_scope_ids.is_empty()
             || !grant.queue_scope_ids.is_empty()
             || grant.own_scope
-            || !grant.resource_scope_ids.is_empty();
+            || !grant.resource_scope_ids.is_empty()
+            || !grant.project_scope_ids.is_empty();
         if grant.tenant_scope == narrower_scope {
             return Err(invalid_snapshot(
                 "each policy grant must explicitly choose tenant scope or at least one narrower scope",
@@ -1113,6 +1116,7 @@ fn resource_grants(snapshot: &Value) -> Result<Vec<AuthorizationResourceGrant>, 
                 queue_scope_ids: grant.queue_scope_ids,
                 own_scope: grant.own_scope,
                 resource_scope_ids: grant.resource_scope_ids,
+                project_scope_ids: grant.project_scope_ids,
                 tenant_scope: grant.tenant_scope,
                 readable_fields: grant.readable_fields,
                 writable_fields: grant.writable_fields,

@@ -33,6 +33,7 @@ message CompileBpmnRequest {
   repeated CompileSource decision_models = 8;
   repeated CompileSource case_models = 9;
   CompilerProfile profile = 10;
+  string project_id = 11;
 }
 
 message CompileBpmnResponse {

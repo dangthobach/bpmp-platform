@@ -19,6 +19,7 @@ const (
 	ScopePlatform                 ScopeType = "PLATFORM"
 	ScopeEnvironment              ScopeType = "ENVIRONMENT"
 	ScopeTenant                   ScopeType = "TENANT"
+	ScopeProject                  ScopeType = "PROJECT"
 	ScopeWorkflowType             ScopeType = "WORKFLOW_TYPE"
 	ScopeWorkflowVersion          ScopeType = "WORKFLOW_VERSION"
 	ScopeApprovedInstanceOverride ScopeType = "APPROVED_INSTANCE_OVERRIDE"
@@ -140,7 +141,7 @@ func ValidateScope(scope Scope) error {
 			return ErrInvalid
 		}
 		return nil
-	case ScopePlatform, ScopeEnvironment, ScopeTenant, ScopeWorkflowType,
+	case ScopePlatform, ScopeEnvironment, ScopeTenant, ScopeProject, ScopeWorkflowType,
 		ScopeApprovedInstanceOverride:
 		return nil
 	default:

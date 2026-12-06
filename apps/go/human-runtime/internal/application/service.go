@@ -282,6 +282,7 @@ func (s *Service) UpsertAssignmentPolicy(ctx context.Context, request UpsertAssi
 	p.Assignment.CandidateGroup = strings.TrimSpace(p.Assignment.CandidateGroup)
 	p.EscalationPolicyRef = strings.TrimSpace(p.EscalationPolicyRef)
 	p.ConfigVersion = strings.TrimSpace(p.ConfigVersion)
+	p.ProjectID = strings.TrimSpace(p.ProjectID)
 	digestInput := struct {
 		TenantID, ActorID string
 		Policy            domain.AssignmentPolicy

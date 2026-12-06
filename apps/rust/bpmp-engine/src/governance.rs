@@ -125,6 +125,7 @@ pub fn prepare_abort_and_reconcile(
             encryption_key_scope: context.operational_key_scope.clone(),
             workflow_type: context.workflow_type.clone(),
             workflow_version: context.workflow_version.clone(),
+            project_id: None,
         },
         event: bpmp_domain_core::DomainEvent::WorkflowTerminatedForCompliance {
             policy_id: request.policy_id.clone(),

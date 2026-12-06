@@ -37,6 +37,17 @@ pub fn validate_migration_plan(
             ),
         });
     }
+    if source.project_id != target.project_id {
+        issues.push(MigrationValidationIssue {
+            code: "PROJECT_MISMATCH".into(),
+            node_id: None,
+            detail: format!(
+                "source project {:?} differs from target project {:?}",
+                source.project_id.as_ref().map(crate::ProjectId::as_str),
+                target.project_id.as_ref().map(crate::ProjectId::as_str)
+            ),
+        });
+    }
     if source.workflow_type != target.workflow_type {
         issues.push(MigrationValidationIssue {
             code: "WORKFLOW_TYPE_MISMATCH".into(),

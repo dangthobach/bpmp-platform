@@ -1,5 +1,11 @@
 import type { ReactNode } from "react";
-import { Box, Button, Chip, Stack, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, FormControl, InputLabel, MenuItem, Select, Stack, TextField, Typography } from "@ods/shared-ui";
+
+export interface NavbarProjectOption {
+  id: string;
+  name: string;
+  project_key?: string;
+}
 
 interface Props {
   title: string;
@@ -11,6 +17,9 @@ interface Props {
   tenantTitle?: string | undefined;
   actorLabel?: string | undefined;
   actorTitle?: string | undefined;
+  projects?: readonly NavbarProjectOption[] | undefined;
+  activeProjectId?: string | undefined;
+  onSelectProject?: ((projectId: string) => void) | undefined;
   onModuleSearch(value: string): void;
   onRefresh(): void;
   onOpenNotifications?: (() => void) | undefined;
@@ -27,6 +36,9 @@ export function WorkspaceNavbar({
   tenantTitle,
   actorLabel,
   actorTitle,
+  projects,
+  activeProjectId,
+  onSelectProject,
   onModuleSearch,
   onRefresh,
   onOpenNotifications,
@@ -41,6 +53,22 @@ export function WorkspaceNavbar({
     </Stack>
     <Stack direction="row" spacing={1} alignItems="center">
       {canSearchModules && <TextField size="small" label="Find a module" value={moduleSearch} onChange={(event) => onModuleSearch(event.target.value)} sx={{ width: { xs: 145, sm: 220 } }} />}
+      {onSelectProject && projects && projects.length > 0 && (
+        <FormControl size="small" sx={{ minWidth: 180 }}>
+          <InputLabel id="ods-global-project-select">Service / Project</InputLabel>
+          <Select
+            labelId="ods-global-project-select"
+            label="Service / Project"
+            value={activeProjectId ?? ""}
+            onChange={(event) => onSelectProject(String(event.target.value))}
+          >
+            <MenuItem value="">All Projects</MenuItem>
+            {projects.map((p) => (
+              <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+      )}
       {tenantLabel && <Chip size="small" label={tenantLabel} color="success" variant="outlined" title={tenantTitle} />}
       {actorLabel && <Chip size="small" label={actorLabel} variant="outlined" title={actorTitle} />}
       {onOpenNotifications && (

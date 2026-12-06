@@ -16,7 +16,7 @@ type stubOfferingRepo struct {
 func (s *stubOfferingRepo) CreateOffering(context.Context, ServiceOffering, *ServiceOfferingVersion, string) (OfferingDetail, error) {
 	return OfferingDetail{}, nil
 }
-func (s *stubOfferingRepo) ListOfferings(context.Context, uuid.UUID, string, int) ([]ServiceOffering, error) {
+func (s *stubOfferingRepo) ListOfferings(context.Context, uuid.UUID, string, string, int) ([]ServiceOffering, error) {
 	return nil, nil
 }
 func (s *stubOfferingRepo) GetOfferingDetail(context.Context, uuid.UUID, uuid.UUID) (OfferingDetail, error) {

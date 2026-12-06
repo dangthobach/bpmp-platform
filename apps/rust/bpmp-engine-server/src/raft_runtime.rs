@@ -1609,6 +1609,7 @@ mod tests {
                     encryption_key_scope: scope.clone(),
                     workflow_type: workflow.clone(),
                     workflow_version: version.clone(),
+                }    project_id: None,
                 },
                 event: DomainEvent::WorkflowStarted {
                     tenant_id: tenant.clone(),

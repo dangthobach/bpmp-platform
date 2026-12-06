@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import type { PlatformServices } from "@ods/mfe-contract";
 import {
@@ -46,6 +46,7 @@ interface OfferingVersion {
 
 interface OfferingItem {
   id: string;
+  project_id?: string;
   code: string;
   name: string;
   description?: string;
@@ -81,7 +82,18 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
 
-  const offerings = useSWR(["studio-offerings"], async () => send<{ offerings: OfferingItem[] }>(platform.callApi, "GET", "/v1/service-offerings?limit=50"));
+  const [selectedProjectId, setSelectedProjectId] = useState(platform.activeProjectId ?? "");
+  useEffect(() => {
+    if (platform.activeProjectId !== undefined) setSelectedProjectId(platform.activeProjectId);
+  }, [platform.activeProjectId]);
+
+  const offerings = useSWR(["studio-offerings", selectedProjectId], async () =>
+    send<{ offerings: OfferingItem[] }>(
+      platform.callApi,
+      "GET",
+      selectedProjectId ? `/v1/service-offerings?limit=50&project_id=${encodeURIComponent(selectedProjectId)}` : "/v1/service-offerings?limit=50",
+    ),
+  );
   const detail = useSWR(selectedId ? ["studio-offering-detail", selectedId] : null, async () => send<OfferingDetail>(platform.callApi, "GET", `/v1/service-offerings/${encodeURIComponent(selectedId)}`));
   const processes = useSWR(["studio-offering-processes"], async () => send(platform.callApi, "GET", "/v1/authoring/process-models"));
   const forms = useSWR(["studio-offering-forms"], async () => send(platform.callApi, "GET", "/v1/authoring/forms"));
@@ -149,6 +161,7 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
       return;
     }
     const res = await send<OfferingDetail>(platform.callApi, "POST", "/v1/service-offerings", {
+      project_id: selectedProjectId,
       code: code.trim(),
       name: name.trim(),
       description: description.trim(),

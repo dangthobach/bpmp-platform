@@ -2,15 +2,19 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/domain"
 )
+
+var validAttrKeyRegex = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`)
 
 func (s *Store) ListAssignmentGroups(ctx context.Context, tenantID string) ([]application.AssignmentGroup, error) {
 	rows, err := s.pool.Query(ctx, `SELECT candidate_group, count(*) FROM assignment_policies
@@ -39,7 +43,7 @@ func (s *Store) ListAssignmentGroups(ctx context.Context, tenantID string) ([]ap
 	return groups, nil
 }
 
-func (s *Store) ListAssignmentPolicies(ctx context.Context, tenantID, workflowType, workflowVersion string, limit int, cursor *application.AssignmentPolicyCursor) ([]domain.AssignmentPolicy, *application.AssignmentPolicyCursor, error) {
+func (s *Store) ListAssignmentPolicies(ctx context.Context, tenantID, workflowType, workflowVersion, projectID string, limit int, cursor *application.AssignmentPolicyCursor) ([]domain.AssignmentPolicy, *application.AssignmentPolicyCursor, error) {
 	if limit <= 0 {
 		return nil, nil, errors.New("assignment policy query limit must be normalized")
 	}
@@ -48,10 +52,10 @@ func (s *Store) ListAssignmentPolicies(ctx context.Context, tenantID, workflowTy
 		policyRef, cursorWorkflowType, cursorWorkflowVersion, cursorNodeID = cursor.PolicyRef, cursor.WorkflowType, cursor.WorkflowVersion, cursor.NodeID
 	}
 	rows, err := s.pool.Query(ctx, `SELECT policy_ref,workflow_type,workflow_version,node_id,COALESCE(assignee_id,''),
-		COALESCE(candidate_group,''),sla_duration_ms,COALESCE(escalation_policy_ref,''),config_version,version
+		COALESCE(candidate_group,''),sla_duration_ms,COALESCE(escalation_policy_ref,''),config_version,COALESCE(project_id,''),version
 		FROM assignment_policies WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR workflow_type=$2)
-		AND ($3='' OR workflow_version=$3) AND ($4='' OR (policy_ref,workflow_type,workflow_version,node_id)>($4,$5,$6,$7))
-		ORDER BY policy_ref,workflow_type,workflow_version,node_id LIMIT $8`, tenantID, workflowType, workflowVersion,
+		AND ($3='' OR workflow_version=$3) AND ($4='' OR project_id=$4) AND ($5='' OR (policy_ref,workflow_type,workflow_version,node_id)>($5,$6,$7,$8))
+		ORDER BY policy_ref,workflow_type,workflow_version,node_id LIMIT $9`, tenantID, workflowType, workflowVersion, projectID,
 		policyRef, cursorWorkflowType, cursorWorkflowVersion, cursorNodeID, limit+1)
 	if err != nil {
 		return nil, nil, err
@@ -64,7 +68,7 @@ func (s *Store) ListAssignmentPolicies(ctx context.Context, tenantID, workflowTy
 		policy.TenantID = tenantID
 		if err = rows.Scan(&policy.Reference, &policy.WorkflowType, &policy.WorkflowVersion, &policy.NodeID,
 			&policy.Assignment.AssigneeID, &policy.Assignment.CandidateGroup, &slaMilliseconds,
-			&policy.EscalationPolicyRef, &policy.ConfigVersion, &policy.Version); err != nil {
+			&policy.EscalationPolicyRef, &policy.ConfigVersion, &policy.ProjectID, &policy.Version); err != nil {
 			return nil, nil, err
 		}
 		if slaMilliseconds < 0 || slaMilliseconds > math.MaxInt64/int64(time.Millisecond) {
@@ -161,7 +165,14 @@ func (s *Store) ListWorkItemsFiltered(
 	}
 
 	clauses := []string{"tenant_id = $1", "NOT is_deleted"}
-	if filter.IncludeCompleted {
+	if st := strings.ToUpper(strings.TrimSpace(filter.Status)); st != "" && st != "ALL" {
+		switch st {
+		case "ACTIVE", "COMPLETION_REQUESTED", "COMPLETED", "CANCELLED":
+			clauses = append(clauses, fmt.Sprintf("status = %s", nextArg(st)))
+		default:
+			return nil, nil, 0, errors.New("work-item status filter is invalid")
+		}
+	} else if filter.IncludeCompleted {
 		clauses = append(clauses, "status IN ('ACTIVE','COMPLETION_REQUESTED','COMPLETED')")
 	} else {
 		clauses = append(clauses, "status IN ('ACTIVE','COMPLETION_REQUESTED')")
@@ -181,6 +192,9 @@ func (s *Store) ListWorkItemsFiltered(
 		return nil, nil, 0, errors.New("work-item list scope is invalid")
 	}
 
+	if v := strings.TrimSpace(filter.ProjectID); v != "" {
+		clauses = append(clauses, fmt.Sprintf("project_id = %s", nextArg(v)))
+	}
 	if v := strings.TrimSpace(filter.ProductCode); v != "" {
 		clauses = append(clauses, fmt.Sprintf("product_code = %s", nextArg(v)))
 	}
@@ -190,8 +204,17 @@ func (s *Store) ListWorkItemsFiltered(
 	if v := strings.TrimSpace(filter.WorkflowType); v != "" {
 		clauses = append(clauses, fmt.Sprintf("workflow_type = %s", nextArg(v)))
 	}
+	if v := strings.TrimSpace(filter.WorkflowVersion); v != "" {
+		clauses = append(clauses, fmt.Sprintf("workflow_version = %s", nextArg(v)))
+	}
 	if v := strings.TrimSpace(filter.NodeID); v != "" {
 		clauses = append(clauses, fmt.Sprintf("node_id = %s", nextArg(v)))
+	}
+	if v := strings.TrimSpace(filter.AssigneeID); v != "" {
+		clauses = append(clauses, fmt.Sprintf("assignee_id = %s", nextArg(v)))
+	}
+	if v := strings.TrimSpace(filter.CandidateGroup); v != "" {
+		clauses = append(clauses, fmt.Sprintf("candidate_group = %s", nextArg(v)))
 	}
 
 	timeCol := "created_at"
@@ -210,10 +233,42 @@ func (s *Store) ListWorkItemsFiltered(
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
 		pattern := "%" + kw + "%"
 		p := nextArg(pattern)
-		clauses = append(clauses, fmt.Sprintf(
-			"(record_code ILIKE %s OR work_item_id ILIKE %s OR instance_id ILIKE %s OR customer_code ILIKE %s OR customer_name ILIKE %s OR branch_code ILIKE %s OR branch_name ILIKE %s OR node_id ILIKE %s)",
-			p, p, p, p, p, p, p, p,
-		))
+		if len(filter.KeywordFields) > 0 {
+			orParts := make([]string, 0, len(filter.KeywordFields))
+			for _, field := range filter.KeywordFields {
+				if expr := workItemSearchExpr(field, nextArg); expr != "" {
+					orParts = append(orParts, fmt.Sprintf("%s ILIKE %s", expr, p))
+				}
+			}
+			if len(orParts) > 0 {
+				clauses = append(clauses, "("+strings.Join(orParts, " OR ")+")")
+			}
+		} else {
+			clauses = append(clauses, fmt.Sprintf(
+				"(record_code ILIKE %s OR work_item_id ILIKE %s OR instance_id ILIKE %s OR customer_code ILIKE %s OR customer_name ILIKE %s OR branch_code ILIKE %s OR branch_name ILIKE %s OR node_id ILIKE %s OR custom_attributes::text ILIKE %s)",
+				p, p, p, p, p, p, p, p, p,
+			))
+		}
+	}
+	for _, af := range filter.AttributeFilters {
+		key := strings.TrimSpace(af.Key)
+		if !validAttrKeyRegex.MatchString(key) {
+			return nil, nil, 0, errors.New("work-item attribute filter key is invalid")
+		}
+		kParam := nextArg(key)
+		switch strings.ToUpper(strings.TrimSpace(af.Operator)) {
+		case "", "EQ":
+			vParam := nextArg(af.Value)
+			clauses = append(clauses, fmt.Sprintf("COALESCE(custom_attributes->>%s,'') = %s", kParam, vParam))
+		case "NEQ":
+			vParam := nextArg(af.Value)
+			clauses = append(clauses, fmt.Sprintf("COALESCE(custom_attributes->>%s,'') <> %s", kParam, vParam))
+		case "CONTAINS":
+			vParam := nextArg("%" + af.Value + "%")
+			clauses = append(clauses, fmt.Sprintf("COALESCE(custom_attributes->>%s,'') ILIKE %s", kParam, vParam))
+		default:
+			return nil, nil, 0, errors.New("work-item attribute filter operator is invalid")
+		}
 	}
 
 	baseWhere := strings.Join(clauses, " AND ")
@@ -222,43 +277,36 @@ func (s *Store) ListWorkItemsFiltered(
 		return nil, nil, 0, err
 	}
 
-	sortCol := "updated_at"
-	switch strings.ToLower(strings.TrimSpace(filter.SortBy)) {
-	case "created_at", "started_at", "startedat":
-		sortCol = "created_at"
-	case "record_code", "recordcode":
-		sortCol = "record_code"
-	case "customer_code", "customercode":
-		sortCol = "customer_code"
-	case "customer_name", "customername":
-		sortCol = "customer_name"
-	case "branch_code", "branchcode":
-		sortCol = "branch_code"
-	case "branch_name", "branchname":
-		sortCol = "branch_name"
-	case "node_id", "taskname", "task_name":
-		sortCol = "node_id"
-	case "created_by", "createdby":
-		sortCol = "created_by"
-	}
+	sortExpr, sortCanonical, isTimestampSort := resolveWorkItemSort(filter.SortBy, nextArg)
 	sortDir := "DESC"
 	if strings.EqualFold(strings.TrimSpace(filter.SortDir), "asc") {
 		sortDir = "ASC"
 	}
 
 	pageClauses := append([]string(nil), clauses...)
-	if cursor != nil && sortCol == "updated_at" {
-		ct := nextArg(cursor.UpdatedAt)
-		cid := nextArg(cursor.WorkItemID)
+	if cursor != nil && cursor.WorkItemID != "" {
 		op := "<"
 		if sortDir == "ASC" {
 			op = ">"
 		}
-		pageClauses = append(pageClauses, fmt.Sprintf("(updated_at, work_item_id) %s (%s::timestamptz, %s::text)", op, ct, cid))
+		cid := nextArg(cursor.WorkItemID)
+		if isTimestampSort {
+			cursorTS := cursor.UpdatedAt
+			if cursor.SortValue != "" {
+				if parsed, parseErr := time.Parse(time.RFC3339Nano, cursor.SortValue); parseErr == nil {
+					cursorTS = parsed
+				}
+			}
+			ct := nextArg(cursorTS)
+			pageClauses = append(pageClauses, fmt.Sprintf("(%s, work_item_id) %s (%s::timestamptz, %s::text)", sortExpr, op, ct, cid))
+		} else {
+			cv := nextArg(cursor.SortValue)
+			pageClauses = append(pageClauses, fmt.Sprintf("(%s, work_item_id) %s (%s::text, %s::text)", sortExpr, op, cv, cid))
+		}
 	}
 	limitParam := nextArg(limit + 1)
 	query := fmt.Sprintf("%s WHERE %s ORDER BY %s %s, work_item_id %s LIMIT %s",
-		workItemSelect, strings.Join(pageClauses, " AND "), sortCol, sortDir, sortDir, limitParam)
+		workItemSelect, strings.Join(pageClauses, " AND "), sortExpr, sortDir, sortDir, limitParam)
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -276,7 +324,17 @@ func (s *Store) ListWorkItemsFiltered(
 	if err = rows.Err(); err != nil {
 		return nil, nil, 0, err
 	}
-	items, next := application.BuildWorkItemPage(items, limit)
+	var next *application.PageCursor
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		next = &application.PageCursor{
+			UpdatedAt:  last.UpdatedAt,
+			WorkItemID: last.ID,
+			SortBy:     sortCanonical,
+			SortValue:  extractWorkItemSortValue(last, sortCanonical),
+		}
+	}
 	if totalCount < 0 {
 		totalCount = 0
 	}
@@ -373,7 +431,241 @@ func (s *Store) GetWorkItemFacets(
 	if err = appRows.Err(); err != nil {
 		return facets, err
 	}
+
+	wfRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT workflow_type, COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+		  AND workflow_type <> ''
+		GROUP BY workflow_type
+		ORDER BY workflow_type`, statusClause),
+		tenantID, actorID, groups,
+	)
+	if err != nil {
+		return facets, err
+	}
+	defer wfRows.Close()
+	for wfRows.Next() {
+		var wt string
+		var cnt int64
+		if scanErr := wfRows.Scan(&wt, &cnt); scanErr != nil {
+			return facets, scanErr
+		}
+		if cnt > 0 {
+			facets.ByWorkflowType = append(facets.ByWorkflowType, application.WorkflowTypeFacetCount{WorkflowType: wt, Count: uint64(cnt)})
+		}
+	}
+	if err = wfRows.Err(); err != nil {
+		return facets, err
+	}
+
+	nodeRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT workflow_type, node_id, COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+		  AND node_id <> ''
+		GROUP BY workflow_type, node_id
+		ORDER BY workflow_type, node_id`, statusClause),
+		tenantID, actorID, groups,
+	)
+	if err != nil {
+		return facets, err
+	}
+	defer nodeRows.Close()
+	for nodeRows.Next() {
+		var wt, nid string
+		var cnt int64
+		if scanErr := nodeRows.Scan(&wt, &nid, &cnt); scanErr != nil {
+			return facets, scanErr
+		}
+		if cnt > 0 {
+			facets.ByNodeID = append(facets.ByNodeID, application.NodeFacetCount{WorkflowType: wt, NodeID: nid, Count: uint64(cnt)})
+		}
+	}
+	if err = nodeRows.Err(); err != nil {
+		return facets, err
+	}
+
+	statusRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT status, COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+		GROUP BY status
+		ORDER BY status`, statusClause),
+		tenantID, actorID, groups,
+	)
+	if err != nil {
+		return facets, err
+	}
+	defer statusRows.Close()
+	for statusRows.Next() {
+		var st string
+		var cnt int64
+		if scanErr := statusRows.Scan(&st, &cnt); scanErr != nil {
+			return facets, scanErr
+		}
+		if cnt > 0 {
+			facets.ByStatus = append(facets.ByStatus, application.StatusFacetCount{Status: st, Count: uint64(cnt)})
+		}
+	}
+	if err = statusRows.Err(); err != nil {
+		return facets, err
+	}
+
+	projRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT project_id, COUNT(*)
+		FROM work_items
+		WHERE tenant_id = $1 AND NOT is_deleted AND %s
+		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+		  AND project_id <> ''
+		GROUP BY project_id
+		ORDER BY project_id`, statusClause),
+		tenantID, actorID, groups,
+	)
+	if err != nil {
+		return facets, err
+	}
+	defer projRows.Close()
+	for projRows.Next() {
+		var pid string
+		var cnt int64
+		if scanErr := projRows.Scan(&pid, &cnt); scanErr != nil {
+			return facets, scanErr
+		}
+		if cnt > 0 {
+			facets.ByProject = append(facets.ByProject, application.ProjectFacetCount{ProjectID: pid, Count: uint64(cnt)})
+		}
+	}
+	if err = projRows.Err(); err != nil {
+		return facets, err
+	}
 	return facets, nil
+}
+
+func workItemSearchExpr(field string, nextArg func(any) string) string {
+	trimmed := strings.TrimSpace(field)
+	switch strings.ToLower(trimmed) {
+	case "record_code", "recordcode":
+		return "COALESCE(record_code,'')"
+	case "work_item_id", "workitemid", "id":
+		return "work_item_id"
+	case "instance_id", "processinstancekey", "instanceid":
+		return "instance_id"
+	case "workflow_type", "workflowtype":
+		return "workflow_type"
+	case "node_id", "currentstep", "task_name", "taskname":
+		return "node_id"
+	case "assignee", "assignee_id", "assigneeid":
+		return "COALESCE(assignee_id,'')"
+	case "candidate_group", "candidategroup":
+		return "COALESCE(candidate_group,'')"
+	case "customer_code", "customercode":
+		return "COALESCE(customer_code,'')"
+	case "customer_name", "customername":
+		return "COALESCE(customer_name,'')"
+	case "branch_code", "branchcode":
+		return "COALESCE(branch_code,'')"
+	case "branch_name", "branchname":
+		return "COALESCE(branch_name,'')"
+	case "created_by", "startedby", "createdby":
+		return "COALESCE(created_by,'')"
+	default:
+		key := strings.TrimPrefix(trimmed, "attr:")
+		if validAttrKeyRegex.MatchString(key) {
+			return fmt.Sprintf("COALESCE(custom_attributes->>%s,'')", nextArg(key))
+		}
+		return ""
+	}
+}
+
+func resolveWorkItemSort(sortBy string, nextArg func(any) string) (expr string, canonical string, isTimestamp bool) {
+	trimmed := strings.TrimSpace(sortBy)
+	if strings.HasPrefix(trimmed, "attr:") {
+		key := strings.TrimPrefix(trimmed, "attr:")
+		if validAttrKeyRegex.MatchString(key) {
+			return fmt.Sprintf("COALESCE(custom_attributes->>%s,'')", nextArg(key)), "attr:" + key, false
+		}
+	}
+	switch strings.ToLower(trimmed) {
+	case "", "updated_at", "updatedat":
+		return "updated_at", "updated_at", true
+	case "created_at", "createdat", "started_at", "startedat":
+		return "created_at", "created_at", true
+	case "sla_deadline", "sladeadline", "due_soon":
+		return "COALESCE(sla_deadline, '9999-12-31T23:59:59Z'::timestamptz)", "sla_deadline", true
+	case "record_code", "recordcode":
+		return "COALESCE(record_code,'')", "record_code", false
+	case "customer_code", "customercode":
+		return "COALESCE(customer_code,'')", "customer_code", false
+	case "customer_name", "customername":
+		return "COALESCE(customer_name,'')", "customer_name", false
+	case "branch_code", "branchcode":
+		return "COALESCE(branch_code,'')", "branch_code", false
+	case "branch_name", "branchname":
+		return "COALESCE(branch_name,'')", "branch_name", false
+	case "node_id", "taskname", "task_name", "currentstep":
+		return "COALESCE(node_id,'')", "node_id", false
+	case "created_by", "createdby", "startedby":
+		return "COALESCE(created_by,'')", "created_by", false
+	case "status":
+		return "status", "status", false
+	case "workflow_type", "workflowtype":
+		return "workflow_type", "workflow_type", false
+	case "assignee", "assignee_id", "assigneeid":
+		return "COALESCE(assignee_id,'')", "assignee_id", false
+	default:
+		if validAttrKeyRegex.MatchString(trimmed) {
+			return fmt.Sprintf("COALESCE(custom_attributes->>%s,'')", nextArg(trimmed)), "attr:" + trimmed, false
+		}
+		return "updated_at", "updated_at", true
+	}
+}
+
+func extractWorkItemSortValue(w domain.WorkItem, canonical string) string {
+	switch canonical {
+	case "updated_at":
+		return w.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	case "created_at":
+		return w.CreatedAt.UTC().Format(time.RFC3339Nano)
+	case "sla_deadline":
+		if w.SLADeadline != nil {
+			return w.SLADeadline.UTC().Format(time.RFC3339Nano)
+		}
+		return "9999-12-31T23:59:59Z"
+	case "record_code":
+		return w.RecordCode
+	case "customer_code":
+		return w.CustomerCode
+	case "customer_name":
+		return w.CustomerName
+	case "branch_code":
+		return w.BranchCode
+	case "branch_name":
+		return w.BranchName
+	case "node_id":
+		return w.NodeID
+	case "created_by":
+		return w.CreatedBy
+	case "status":
+		return string(w.Status)
+	case "workflow_type":
+		return w.WorkflowType
+	case "assignee_id":
+		return w.Assignment.AssigneeID
+	default:
+		if strings.HasPrefix(canonical, "attr:") && w.CustomAttributesJSON != "" {
+			var attrs map[string]any
+			if json.Unmarshal([]byte(w.CustomAttributesJSON), &attrs) == nil {
+				if v, ok := attrs[strings.TrimPrefix(canonical, "attr:")]; ok && v != nil {
+					return fmt.Sprint(v)
+				}
+			}
+		}
+		return ""
+	}
 }
 
 func (s *Store) GetCase(ctx context.Context, tenantID, caseID string) (application.CaseView, error) {

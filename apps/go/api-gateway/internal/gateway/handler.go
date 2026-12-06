@@ -32,6 +32,7 @@ import (
 
 type Handler struct {
 	engine             ports.Engine
+	engineManagement   enginev1.EngineManagementServiceClient
 	human              ports.HumanRuntime
 	projection         ports.Projection
 	authoring          ports.Authoring
@@ -331,6 +332,15 @@ var publicOperationDefinitions = []publicOperationDefinition{
 	{PublicOperation{http.MethodPost, "/v1/access/catalog/versions/{versionID}/publish", "publishAuthorizationCatalog"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodGet, "/v1/access/catalog/versions/{versionID}/bundle", "downloadAuthorizationBundle"}, (*Handler).authorizationCatalog, false},
 	{PublicOperation{http.MethodPost, "/v1/workflows/{workflowType}/instances", "startWorkflow"}, (*Handler).startWorkflow, false},
+	{PublicOperation{http.MethodPost, "/v1/engine/batches", "createBatchOperation"}, (*Handler).createBatchOperation, false},
+	{PublicOperation{http.MethodGet, "/v1/engine/batches", "listBatchOperations"}, (*Handler).listBatchOperations, false},
+	{PublicOperation{http.MethodGet, "/v1/engine/batches/{batchID}", "getBatchOperation"}, (*Handler).getBatchOperation, false},
+	{PublicOperation{http.MethodPost, "/v1/engine/batches/{batchID}/cancel", "cancelBatchOperation"}, (*Handler).cancelBatchOperation, false},
+	{PublicOperation{http.MethodPost, "/v1/engine/instances/{instanceID}/modify", "modifyWorkflowInstance"}, (*Handler).modifyWorkflowInstance, false},
+	{PublicOperation{http.MethodPost, "/v1/engine/instances/{instanceID}/migrate", "migrateProcessInstance"}, (*Handler).migrateProcessInstance, false},
+	{PublicOperation{http.MethodPost, "/v1/engine/signals/broadcast", "broadcastSignal"}, (*Handler).broadcastSignal, false},
+	{PublicOperation{http.MethodGet, "/v1/engine/timers", "listActiveTimers"}, (*Handler).listActiveTimers, false},
+	{PublicOperation{http.MethodPost, "/v1/engine/timers/reschedule", "rescheduleTimer"}, (*Handler).rescheduleTimer, false},
 	{PublicOperation{http.MethodGet, "/v1/work-items", "listWorkItems"}, (*Handler).listWorkItems, false},
 	{PublicOperation{http.MethodGet, "/v1/work-items/facets", "getWorkItemFacets"}, (*Handler).getWorkItemFacets, false},
 	{PublicOperation{http.MethodGet, "/v1/authoring/process-models", "listProcessModels"}, (*Handler).listProcessModels, false},
@@ -362,6 +372,22 @@ var publicOperationDefinitions = []publicOperationDefinition{
 	{PublicOperation{http.MethodPost, "/v1/authoring/forms/{formID}/versions", "publishForm"}, (*Handler).publishForm, false},
 	{PublicOperation{http.MethodGet, "/v1/authoring/forms/{formID}/versions", "listFormVersions"}, (*Handler).listFormVersions, false},
 	{PublicOperation{http.MethodGet, "/v1/authoring/forms/{formID}/versions/{versionID}", "getFormVersion"}, (*Handler).getFormVersion, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/projects", "listProjects"}, (*Handler).listProjects, false},
+	{PublicOperation{http.MethodPost, "/v1/authoring/projects", "createProject"}, (*Handler).createProject, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/projects/{projectID}", "getProject"}, (*Handler).getProject, false},
+	{PublicOperation{http.MethodPut, "/v1/authoring/projects/{projectID}", "updateProject"}, (*Handler).updateProject, false},
+	{PublicOperation{http.MethodDelete, "/v1/authoring/projects/{projectID}", "archiveProject"}, (*Handler).archiveProject, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/keyword-profiles/resolve", "resolveKeywordProfile"}, (*Handler).resolveKeywordProfile, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/keyword-profiles", "listKeywordProfiles"}, (*Handler).listKeywordProfiles, false},
+	{PublicOperation{http.MethodPost, "/v1/authoring/keyword-profiles", "createKeywordProfile"}, (*Handler).createKeywordProfile, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/keyword-profiles/{profileID}", "getKeywordProfile"}, (*Handler).getKeywordProfile, false},
+	{PublicOperation{http.MethodPut, "/v1/authoring/keyword-profiles/{profileID}", "updateKeywordProfile"}, (*Handler).updateKeywordProfile, false},
+	{PublicOperation{http.MethodDelete, "/v1/authoring/keyword-profiles/{profileID}", "deleteKeywordProfile"}, (*Handler).deleteKeywordProfile, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/keyword-profile-assignments", "listKeywordProfileAssignments"}, (*Handler).listKeywordProfileAssignments, false},
+	{PublicOperation{http.MethodPost, "/v1/authoring/keyword-profile-assignments", "createKeywordProfileAssignment"}, (*Handler).createKeywordProfileAssignment, false},
+	{PublicOperation{http.MethodPut, "/v1/authoring/keyword-profile-assignments/{assignmentID}", "updateKeywordProfileAssignment"}, (*Handler).updateKeywordProfileAssignment, false},
+	{PublicOperation{http.MethodDelete, "/v1/authoring/keyword-profile-assignments/{assignmentID}", "deleteKeywordProfileAssignment"}, (*Handler).deleteKeywordProfileAssignment, false},
+	{PublicOperation{http.MethodGet, "/v1/process-instances/{instanceID}", "getProcessInstance"}, (*Handler).getProcessInstance, false},
 	{PublicOperation{http.MethodGet, "/v1/work-items/{workItemID}", "getWorkItem"}, (*Handler).getWorkItem, false},
 	{PublicOperation{http.MethodGet, "/v1/work-items/{workItemID}/history", "getWorkItemHistory"}, (*Handler).getWorkItemHistory, false},
 	{PublicOperation{http.MethodPost, "/v1/work-items/bulk", "bulkMutateWorkItems"}, (*Handler).bulkMutateWorkItems, false},
@@ -912,6 +938,14 @@ func (h *Handler) listWorkItems(w http.ResponseWriter, r *http.Request) {
 		toEpochMS = parsed
 	}
 	includeCompleted := strings.EqualFold(strings.TrimSpace(q.Get("include_completed")), "true")
+	var keywordFields []string
+	for _, rawField := range q["keyword_fields"] {
+		for _, part := range strings.Split(rawField, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				keywordFields = append(keywordFields, trimmed)
+			}
+		}
+	}
 
 	response, err := invokeUpstream(h, upstreamContext(r, scope), scope, humanDependency,
 		func(ctx context.Context) (*humanv1.ListWorkItemsResponse, error) {
@@ -921,21 +955,27 @@ func (h *Handler) listWorkItems(w http.ResponseWriter, r *http.Request) {
 				PageToken:        q.Get("page_token"),
 				ActorProof:       actorProof(scope),
 				Scope:            listScope,
+				ProjectId:        strings.TrimSpace(q.Get("project_id")),
 				ProductCode:      strings.TrimSpace(q.Get("product_code")),
 				ApplicationCode:  strings.TrimSpace(q.Get("application_code")),
 				WorkflowType:     strings.TrimSpace(q.Get("workflow_type")),
+				WorkflowVersion:  strings.TrimSpace(q.Get("workflow_version")),
 				NodeId:           strings.TrimSpace(q.Get("node_id")),
+				Status:           strings.TrimSpace(q.Get("status")),
+				AssigneeId:       strings.TrimSpace(q.Get("assignee_id")),
+				CandidateGroup:   strings.TrimSpace(q.Get("candidate_group")),
 				TimeType:         strings.TrimSpace(q.Get("time_type")),
 				FromEpochMs:      fromEpochMS,
 				ToEpochMs:        toEpochMS,
 				Keyword:          strings.TrimSpace(q.Get("keyword")),
+				KeywordFields:    keywordFields,
 				IncludeCompleted: includeCompleted,
 				SortBy:           strings.TrimSpace(q.Get("sort_by")),
 				SortDir:          strings.TrimSpace(q.Get("sort_dir")),
 			})
 		})
 	if err != nil {
-		writeError(w, errUpstream)
+		writeHumanRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -959,7 +999,7 @@ func (h *Handler) getWorkItemFacets(w http.ResponseWriter, r *http.Request) {
 				})
 			})
 		if callErr != nil {
-			writeError(w, errUpstream)
+			writeHumanRuntimeError(w, callErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, response)

@@ -185,7 +185,7 @@ func (s *Service) processRuntimeDeployment(ctx context.Context, repository Runti
 			return
 		}
 		artifact, err := s.deploymentCompiler.CompileRuntimeArtifact(ctx, RuntimeArtifactRequest{
-			TenantID: deployment.TenantID, ProcessModelID: deployment.ProcessModelID,
+			TenantID: deployment.TenantID, ProcessModelID: deployment.ProcessModelID, ProjectID: version.ProjectID,
 			SourceRevision: version.SourceRevision, WorkflowVersion: version.ID,
 			BPMNSourceName: version.ID + ".bpmn", BPMNXML: version.BPMNXML,
 		})

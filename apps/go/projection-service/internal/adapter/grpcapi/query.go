@@ -589,11 +589,38 @@ func invalidWireQuery(path, rule, message string) error {
 	return &application.QueryValidationError{Violations: []application.QueryViolation{{Path: path, Rule: rule, Message: message}}}
 }
 
+func fromWireProcessField(field projectionv1.ProcessField) application.ProcessField {
+	switch field {
+	case projectionv1.ProcessField_PROCESS_FIELD_RECORD_CODE:
+		return application.ProcessRecordCode
+	case projectionv1.ProcessField_PROCESS_FIELD_CUSTOM_ATTRIBUTE:
+		return application.ProcessCustomAttribute
+	case projectionv1.ProcessField_PROCESS_FIELD_PROJECT_ID:
+		return application.ProcessProjectID
+	default:
+		return application.ProcessField(field)
+	}
+}
+
+func toWireProcessField(field application.ProcessField) projectionv1.ProcessField {
+	switch field {
+	case application.ProcessRecordCode:
+		return projectionv1.ProcessField_PROCESS_FIELD_RECORD_CODE
+	case application.ProcessCustomAttribute:
+		return projectionv1.ProcessField_PROCESS_FIELD_CUSTOM_ATTRIBUTE
+	case application.ProcessProjectID:
+		return projectionv1.ProcessField_PROCESS_FIELD_PROJECT_ID
+	default:
+		return projectionv1.ProcessField(field)
+	}
+}
+
 func fromWireSort(sort *projectionv1.ProcessSort) application.ProcessSort {
 	return application.ProcessSort{
-		Field: application.ProcessField(sort.GetField()), Direction: application.SortDirection(sort.GetDirection()),
+		Field: fromWireProcessField(sort.GetField()), Direction: application.SortDirection(sort.GetDirection()),
 		TextTransform: application.TextTransform(sort.GetTextTransform()), Coalesce: fromWireOptionalValue(sort.GetCoalesceValue()),
 		NumericTransform: application.NumericTransform(sort.GetNumericTransform()), DateTransform: application.DateTransform(sort.GetDateTransform()),
+		AttributeKey: sort.GetAttributeKey(),
 	}
 }
 
@@ -616,9 +643,10 @@ func toWireSorts(sorts []application.ProcessSort) []*projectionv1.ProcessSort {
 	result := make([]*projectionv1.ProcessSort, 0, len(sorts))
 	for _, sort := range sorts {
 		result = append(result, &projectionv1.ProcessSort{
-			Field: projectionv1.ProcessField(sort.Field), Direction: projectionv1.SortDirection(sort.Direction),
+			Field: toWireProcessField(sort.Field), Direction: projectionv1.SortDirection(sort.Direction),
 			TextTransform: projectionv1.TextTransform(sort.TextTransform), NumericTransform: projectionv1.NumericTransform(sort.NumericTransform),
 			DateTransform: projectionv1.DateTransform(sort.DateTransform), CoalesceValue: toWireQueryValue(sort.Coalesce),
+			AttributeKey: sort.AttributeKey,
 		})
 	}
 	return result
@@ -709,12 +737,13 @@ func fromWireProcessExpression(
 			return nil, err
 		}
 		result.Predicate = &application.ProcessPredicate{
-			Field:    application.ProcessField(value.Predicate.GetField()),
+			Field:    fromWireProcessField(value.Predicate.GetField()),
 			Operator: application.Comparison(value.Predicate.GetOperator()), Values: values,
 			TextTransform:    application.TextTransform(value.Predicate.GetTextTransform()),
 			Coalesce:         fromWireOptionalValue(value.Predicate.GetCoalesceValue()),
 			NumericTransform: application.NumericTransform(value.Predicate.GetNumericTransform()),
 			DateTransform:    application.DateTransform(value.Predicate.GetDateTransform()),
+			AttributeKey:     value.Predicate.GetAttributeKey(),
 		}
 	case *projectionv1.ProcessExpression_Group:
 		if value.Group == nil {

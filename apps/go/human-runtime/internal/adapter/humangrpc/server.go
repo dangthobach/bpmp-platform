@@ -102,13 +102,31 @@ func (s *Server) ListWorkItems(ctx context.Context, r *humanv1.ListWorkItemsRequ
 	for group := range identity.Groups {
 		groups = append(groups, group)
 	}
+	attrFilters := make([]application.WorkItemAttributeFilter, 0, len(r.GetAttributeFilters()))
+	for _, af := range r.GetAttributeFilters() {
+		if af == nil {
+			continue
+		}
+		attrFilters = append(attrFilters, application.WorkItemAttributeFilter{
+			Key:      strings.TrimSpace(af.GetKey()),
+			Operator: strings.TrimSpace(af.GetOperator()),
+			Value:    af.GetValue(),
+		})
+	}
 	filter := application.WorkItemFilter{
+		ProjectID:        strings.TrimSpace(r.GetProjectId()),
 		ProductCode:      strings.TrimSpace(r.GetProductCode()),
 		ApplicationCode:  strings.TrimSpace(r.GetApplicationCode()),
 		WorkflowType:     strings.TrimSpace(r.GetWorkflowType()),
+		WorkflowVersion:  strings.TrimSpace(r.GetWorkflowVersion()),
 		NodeID:           strings.TrimSpace(r.GetNodeId()),
+		Status:           strings.TrimSpace(r.GetStatus()),
+		AssigneeID:       strings.TrimSpace(r.GetAssigneeId()),
+		CandidateGroup:   strings.TrimSpace(r.GetCandidateGroup()),
 		TimeType:         strings.TrimSpace(r.GetTimeType()),
 		Keyword:          strings.TrimSpace(r.GetKeyword()),
+		KeywordFields:    r.GetKeywordFields(),
+		AttributeFilters: attrFilters,
 		IncludeCompleted: r.GetIncludeCompleted(),
 		SortBy:           strings.TrimSpace(r.GetSortBy()),
 		SortDir:          strings.TrimSpace(r.GetSortDir()),
@@ -179,11 +197,31 @@ func (s *Server) GetWorkItemFacets(ctx context.Context, r *humanv1.GetWorkItemFa
 		for _, a := range facets.ByApplication {
 			byApp = append(byApp, &humanv1.ApplicationFacetCount{ProductCode: a.ProductCode, ApplicationCode: a.ApplicationCode, Count: a.Count})
 		}
+		byWorkflow := make([]*humanv1.WorkflowTypeFacetCount, 0, len(facets.ByWorkflowType))
+		for _, w := range facets.ByWorkflowType {
+			byWorkflow = append(byWorkflow, &humanv1.WorkflowTypeFacetCount{WorkflowType: w.WorkflowType, Count: w.Count})
+		}
+		byNode := make([]*humanv1.NodeFacetCount, 0, len(facets.ByNodeID))
+		for _, n := range facets.ByNodeID {
+			byNode = append(byNode, &humanv1.NodeFacetCount{WorkflowType: n.WorkflowType, NodeId: n.NodeID, Count: n.Count})
+		}
+		byStatus := make([]*humanv1.StatusFacetCount, 0, len(facets.ByStatus))
+		for _, st := range facets.ByStatus {
+			byStatus = append(byStatus, &humanv1.StatusFacetCount{Status: st.Status, Count: st.Count})
+		}
+		byProject := make([]*humanv1.ProjectFacetCount, 0, len(facets.ByProject))
+		for _, pr := range facets.ByProject {
+			byProject = append(byProject, &humanv1.ProjectFacetCount{ProjectId: pr.ProjectID, Count: pr.Count})
+		}
 		return &humanv1.GetWorkItemFacetsResponse{
-			MyCount:       facets.MyCount,
-			TotalCount:    facets.TotalCount,
-			ByProduct:     byProduct,
-			ByApplication: byApp,
+			MyCount:        facets.MyCount,
+			TotalCount:     facets.TotalCount,
+			ByProduct:      byProduct,
+			ByApplication:  byApp,
+			ByWorkflowType: byWorkflow,
+			ByNodeId:       byNode,
+			ByStatus:       byStatus,
+			ByProject:      byProject,
 		}, nil
 	}
 	// Fallback aggregation for lightweight in-memory query ports
@@ -580,7 +618,7 @@ func (s *Server) ListAssignmentPolicies(ctx context.Context, r *humanv1.ListAssi
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "runtime policy invalid")
 	}
-	items, next, err := query.ListAssignmentPolicies(ctx, r.GetTenantId(), r.GetWorkflowType(), r.GetWorkflowVersion(), pageSize, cursor)
+	items, next, err := query.ListAssignmentPolicies(ctx, r.GetTenantId(), r.GetWorkflowType(), r.GetWorkflowVersion(), strings.TrimSpace(r.GetProjectId()), pageSize, cursor)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "query assignment policies")
 	}
@@ -608,7 +646,7 @@ func (s *Server) UpsertAssignmentPolicy(ctx context.Context, r *humanv1.UpsertAs
 		ExpectedVersion: r.GetExpectedVersion(), OccurredAt: now,
 		Policy: domain.AssignmentPolicy{TenantID: r.GetTenantId(), Reference: r.GetPolicyRef(), WorkflowType: r.GetWorkflowType(), WorkflowVersion: r.GetWorkflowVersion(), NodeID: r.GetNodeId(),
 			Assignment: domain.Assignment{AssigneeID: r.GetAssigneeId(), CandidateGroup: r.GetCandidateGroup()}, SLADuration: time.Duration(r.GetSlaDurationMs()) * time.Millisecond,
-			EscalationPolicyRef: r.GetEscalationPolicyRef(), ConfigVersion: r.GetConfigVersion()},
+			EscalationPolicyRef: r.GetEscalationPolicyRef(), ConfigVersion: r.GetConfigVersion(), ProjectID: strings.TrimSpace(r.GetProjectId())},
 	})
 	if err != nil {
 		return nil, mapError(err)
@@ -619,7 +657,7 @@ func (s *Server) UpsertAssignmentPolicy(ctx context.Context, r *humanv1.UpsertAs
 func toProtoAssignmentPolicy(policy domain.AssignmentPolicy) *humanv1.AssignmentPolicy {
 	return &humanv1.AssignmentPolicy{PolicyRef: policy.Reference, WorkflowType: policy.WorkflowType, WorkflowVersion: policy.WorkflowVersion, NodeId: policy.NodeID,
 		AssigneeId: policy.Assignment.AssigneeID, CandidateGroup: policy.Assignment.CandidateGroup, SlaDurationMs: uint64(policy.SLADuration / time.Millisecond),
-		EscalationPolicyRef: policy.EscalationPolicyRef, ConfigVersion: policy.ConfigVersion, Version: policy.Version}
+		EscalationPolicyRef: policy.EscalationPolicyRef, ConfigVersion: policy.ConfigVersion, ProjectId: policy.ProjectID, Version: policy.Version}
 }
 
 func encodeAssignmentPolicyCursor(cursor *application.AssignmentPolicyCursor) string {
@@ -700,6 +738,8 @@ func toProtoWorkItem(w domain.WorkItem) *humanv1.WorkItem {
 		CustomerCode: w.CustomerCode, CustomerName: w.CustomerName,
 		BranchCode: w.BranchCode, BranchName: w.BranchName, CreatedBy: w.CreatedBy,
 		CreatedAtEpochMs: createdAt, UpdatedAtEpochMs: updatedAt,
+		CustomAttributesJson: w.CustomAttributesJSON,
+		ProjectId: w.ProjectID,
 	}
 }
 func mapError(err error) error {

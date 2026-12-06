@@ -460,6 +460,7 @@ mod tests {
                 encryption_key_scope: scope.clone(),
                 workflow_type: wf.clone(),
                 workflow_version: ver.clone(),
+                project_id: None,
             },
             event,
         };

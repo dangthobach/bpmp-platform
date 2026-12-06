@@ -23,7 +23,7 @@ func (h *handler) listOfferings(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "invalid_limit")
 		return
 	}
-	items, err := h.offerings.List(r.Context(), tenant, r.URL.Query().Get("status"), limit)
+	items, err := h.offerings.List(r.Context(), tenant, r.URL.Query().Get("status"), r.URL.Query().Get("project_id"), limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -42,6 +42,7 @@ func (h *handler) createOffering(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var body struct {
+		ProjectID            string          `json:"project_id"`
 		Code                 string          `json:"code"`
 		Name                 string          `json:"name"`
 		Description          string          `json:"description"`
@@ -62,6 +63,7 @@ func (h *handler) createOffering(w http.ResponseWriter, r *http.Request) {
 	}
 	req := application.CreateOfferingRequest{
 		TenantID:     tenant,
+		ProjectID:    body.ProjectID,
 		ActorID:      actor,
 		Code:         body.Code,
 		Name:         body.Name,

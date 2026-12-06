@@ -4363,3 +4363,156 @@ fn concurrent_multi_instance_retains_isolated_per_iteration_scopes() {
         ]))
     );
 }
+
+#[test]
+fn migration_rejects_cross_project_target_and_accepts_same_project() {
+    let start = id(NodeId::new, "start");
+    let task = id(NodeId::new, "review");
+    let end = id(NodeId::new, "end");
+    let nodes = vec![
+        (start.clone(), Node::Start { next: task.clone() }),
+        (
+            task.clone(),
+            Node::ServiceTask {
+                task_type: id(TaskType::new, "review-svc"),
+                next: end.clone(),
+            },
+        ),
+        (end, Node::End),
+    ];
+    let source = WorkflowDefinition::new(
+        id(TenantId::new, "tenant-a"),
+        id(WorkflowType::new, "loan"),
+        id(WorkflowVersion::new, "1"),
+        start.clone(),
+        nodes.clone(),
+    )
+    .unwrap()
+    .with_project_id(id(crate::ProjectId::new, "proj-sme"));
+
+    let target_wrong_project = WorkflowDefinition::new(
+        id(TenantId::new, "tenant-a"),
+        id(WorkflowType::new, "loan"),
+        id(WorkflowVersion::new, "2"),
+        start.clone(),
+        nodes.clone(),
+    )
+    .unwrap()
+    .with_project_id(id(crate::ProjectId::new, "proj-retail"));
+
+    let target_same_project = WorkflowDefinition::new(
+        id(TenantId::new, "tenant-a"),
+        id(WorkflowType::new, "loan"),
+        id(WorkflowVersion::new, "2"),
+        start,
+        nodes,
+    )
+    .unwrap()
+    .with_project_id(id(crate::ProjectId::new, "proj-sme"));
+
+    let cfg = configuration(64);
+    let empty = BTreeMap::new();
+    let e1 = decide(
+        &source,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: id(TenantId::new, "tenant-a"),
+            occurred_at_epoch_ms: 10,
+        },
+        DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        },
+    )
+    .unwrap();
+    let state = rehydrate(None, &e1);
+
+    let plan = ProcessMigrationPlan {
+        target_workflow_version: id(WorkflowVersion::new, "2"),
+        activity_mappings: BTreeMap::new(),
+        additional_variables: BTreeMap::new(),
+        update_boundary_subscriptions: false,
+    };
+
+    let bad = validate_migration_plan(&source, &target_wrong_project, &state, &plan);
+    assert!(!bad.valid);
+    assert!(bad.issues.iter().any(|issue| issue.code == "PROJECT_MISMATCH"));
+
+    let ok = validate_migration_plan(&source, &target_same_project, &state, &plan);
+    assert!(ok.valid, "same project migration must succeed: {:?}", ok.issues);
+}
+
+#[test]
+fn modify_workflow_instance_moves_active_token_and_replays_deterministically() {
+    let start = id(NodeId::new, "start");
+    let step_a = id(NodeId::new, "step-a");
+    let step_b = id(NodeId::new, "step-b");
+    let end = id(NodeId::new, "end");
+    let def = WorkflowDefinition::new(
+        id(TenantId::new, "tenant-a"),
+        id(WorkflowType::new, "ops-mod"),
+        id(WorkflowVersion::new, "1"),
+        start.clone(),
+        vec![
+            (start, Node::Start { next: step_a.clone() }),
+            (
+                step_a.clone(),
+                Node::ServiceTask {
+                    task_type: id(TaskType::new, "svc-a"),
+                    next: step_b.clone(),
+                },
+            ),
+            (
+                step_b.clone(),
+                Node::ServiceTask {
+                    task_type: id(TaskType::new, "svc-b"),
+                    next: end.clone(),
+                },
+            ),
+            (end, Node::End),
+        ],
+    )
+    .unwrap();
+
+    let cfg = configuration(64);
+    let empty = BTreeMap::new();
+    let e1 = decide(
+        &def,
+        &InstanceState::default(),
+        &Command::StartWorkflow {
+            tenant_id: id(TenantId::new, "tenant-a"),
+            occurred_at_epoch_ms: 10,
+        },
+        DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        },
+    )
+    .unwrap();
+    let s1 = rehydrate(None, &e1);
+    assert_eq!(s1.active_tokens.get(&step_a), Some(&1));
+
+    let e2 = decide(
+        &def,
+        &s1,
+        &Command::ModifyWorkflowInstance {
+            cancel_node_ids: vec![step_a.clone()],
+            activate_node_ids: vec![step_b.clone()],
+            variables: BTreeMap::from([("moved_by".into(), WorkflowValue::String("ops".into()))]),
+            reason: "manual reroute".into(),
+            occurred_at_epoch_ms: 20,
+        },
+        DecisionContext {
+            configuration: &cfg,
+            variables: &empty,
+        },
+    )
+    .unwrap();
+    let s2 = rehydrate(Some(s1), &e2);
+    assert!(!s2.active_tokens.contains_key(&step_a));
+    assert_eq!(s2.active_tokens.get(&step_b), Some(&1));
+    assert_eq!(
+        s2.variables.get("moved_by"),
+        Some(&WorkflowValue::String("ops".into()))
+    );
+}
