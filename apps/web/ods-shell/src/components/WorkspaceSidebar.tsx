@@ -33,6 +33,8 @@ interface Props {
   collapsed: boolean;
   onSelect(remote: RemoteCatalogEntry): void;
   onToggleCollapsed(): void;
+  onOpenIntake?: (() => void) | undefined;
+  intakeActive?: boolean | undefined;
   /** Optional storage namespace (e.g., tenantId:actorId) for per-user sidebar preferences. */
   preferencesKey?: string;
   /** Optional metadata overrides for custom categories, icons, descriptions, or search keywords. */
@@ -71,6 +73,8 @@ export function WorkspaceSidebar({
   collapsed,
   onSelect,
   onToggleCollapsed,
+  onOpenIntake,
+  intakeActive = false,
   preferencesKey = "ods-shell:sidebar:v1",
   moduleMetadataOverrides,
 }: Props): ReactNode {
@@ -406,6 +410,27 @@ export function WorkspaceSidebar({
               ) : null}
             </Button>
           </Tooltip>
+          {onOpenIntake ? (
+            <Tooltip title={collapsed ? "Tạo hồ sơ" : ""} placement="right">
+              <Button
+                type="button"
+                variant={intakeActive ? "contained" : "outlined"}
+                color="success"
+                fullWidth
+                size="small"
+                onClick={onOpenIntake}
+                sx={{
+                  mt: 1,
+                  justifyContent: collapsed ? "center" : "flex-start",
+                  fontWeight: 750,
+                  borderRadius: 2,
+                  py: 0.75,
+                }}
+              >
+                {collapsed ? "+" : "+ Tạo hồ sơ"}
+              </Button>
+            </Tooltip>
+          ) : null}
         </Box>
 
         {/* Navigation Scroll Area */}

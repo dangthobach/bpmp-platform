@@ -22,8 +22,8 @@ func (s *stubOfferingRepo) ListOfferings(context.Context, uuid.UUID, string, str
 func (s *stubOfferingRepo) GetOfferingDetail(context.Context, uuid.UUID, uuid.UUID) (OfferingDetail, error) {
 	return OfferingDetail{}, nil
 }
-func (s *stubOfferingRepo) CreateOfferingVersion(context.Context, ServiceOfferingVersion) (ServiceOfferingVersion, error) {
-	return ServiceOfferingVersion{}, nil
+func (s *stubOfferingRepo) CreateOfferingVersion(_ context.Context, v ServiceOfferingVersion) (ServiceOfferingVersion, error) {
+	return v, nil
 }
 func (s *stubOfferingRepo) PublishOfferingVersion(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, time.Time) (ServiceOfferingVersion, error) {
 	return ServiceOfferingVersion{}, nil
@@ -126,5 +126,45 @@ func TestCreateCaseRejectsUnpublishedOfferingVersion(t *testing.T) {
 	})
 	if err != ErrConflict {
 		t.Fatalf("expected ErrConflict for draft offering, got %v", err)
+	}
+}
+
+func TestOfferingIntakeModeValidationFailClosed(t *testing.T) {
+	now := time.Now().UTC()
+	svc, err := NewOfferingService(&stubOfferingRepo{}, func() time.Time { return now }, uuid.New)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID, offeringID := uuid.New(), uuid.New()
+
+	// Valid FEDERATED_MFE
+	ver, err := svc.CreateVersion(context.Background(), CreateOfferingVersionRequest{
+		TenantID: tenantID, OfferingID: offeringID, ActorID: "admin",
+		WorkflowType: "sme-loan", WorkflowVersion: "1",
+		IntakeMode: IntakeModeFederatedMFE, MFERemoteName: "sme-loan-mfe", MFERoutePath: "/sme-loan/create",
+		RequiredCapabilities: []string{"case.create"},
+	})
+	if err != nil || ver.IntakeMode != IntakeModeFederatedMFE {
+		t.Fatalf("expected valid FEDERATED_MFE, got ver=%+v err=%v", ver, err)
+	}
+
+	// Open redirect attempt must fail closed
+	for _, badPath := range []string{"//evil.example/phish", "/sme/../secret", "https://evil.example/create", "relative/path"} {
+		if _, err = svc.CreateVersion(context.Background(), CreateOfferingVersionRequest{
+			TenantID: tenantID, OfferingID: offeringID, ActorID: "admin",
+			WorkflowType: "sme-loan", WorkflowVersion: "1",
+			IntakeMode: IntakeModeFederatedMFE, MFERemoteName: "sme-loan-mfe", MFERoutePath: badPath,
+		}); err != ErrInvalid {
+			t.Fatalf("expected ErrInvalid for bad mfe_route_path %q, got %v", badPath, err)
+		}
+	}
+
+	// Non-HTTPS EXTERNAL_URL must fail closed
+	if _, err = svc.CreateVersion(context.Background(), CreateOfferingVersionRequest{
+		TenantID: tenantID, OfferingID: offeringID, ActorID: "admin",
+		WorkflowType: "legacy", WorkflowVersion: "1",
+		IntakeMode: IntakeModeExternalURL, ExternalURL: "http://insecure.example/create",
+	}); err != ErrInvalid {
+		t.Fatalf("expected ErrInvalid for http external_url, got %v", err)
 	}
 }

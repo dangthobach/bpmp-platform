@@ -13,6 +13,20 @@ export interface PlatformSession {
   roles?: readonly string[];
 }
 
+export interface CaseIntakeLaunchContext {
+  offeringId: string;
+  offeringVersionId: string;
+  offeringCode: string;
+  offeringName: string;
+  projectId: string;
+  workflowType: string;
+  workflowVersion: string;
+  intakeFormKey?: string;
+  slaPolicyRef?: string;
+  intakeConfig?: Record<string, unknown>;
+  returnTo: string;
+}
+
 export interface PlatformServices {
   callApi: CallApi;
   navigate(path: string): void;
@@ -20,6 +34,66 @@ export interface PlatformServices {
   session?: PlatformSession | null;
   activeProjectId?: string;
   setActiveProjectId?(projectId: string): void;
+  availableRemotes?: readonly RemoteCatalogEntry[];
+  launchCaseIntake?(context: CaseIntakeLaunchContext, targetPath: string): void;
+}
+
+export function buildCaseIntakeUrl(basePath: string, context: CaseIntakeLaunchContext): string {
+  const cleanPath = basePath.startsWith("/") ? basePath : `/${basePath}`;
+  const params = new URLSearchParams();
+  params.set("offeringId", context.offeringId);
+  params.set("offeringVersionId", context.offeringVersionId);
+  params.set("offeringCode", context.offeringCode);
+  if (context.projectId) params.set("projectId", context.projectId);
+  params.set("workflowType", context.workflowType);
+  params.set("workflowVersion", context.workflowVersion);
+  if (context.intakeFormKey) params.set("intakeFormKey", context.intakeFormKey);
+  if (context.slaPolicyRef) params.set("slaPolicyRef", context.slaPolicyRef);
+  if (context.returnTo) params.set("returnTo", context.returnTo);
+  return `${cleanPath}?${params.toString()}`;
+}
+
+export function persistCaseIntakeLaunchContext(context: CaseIntakeLaunchContext): void {
+  if (typeof window === "undefined" || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.setItem(`ods:intake:${context.offeringVersionId}`, JSON.stringify(context));
+  } catch {
+    // Ignore storage quota/privacy restrictions
+  }
+}
+
+export function readCaseIntakeLaunchContext(search?: string): CaseIntakeLaunchContext | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(search ?? window.location.search);
+  const offeringVersionId = params.get("offeringVersionId") ?? "";
+  if (!offeringVersionId) return null;
+  let stored: Partial<CaseIntakeLaunchContext> = {};
+  try {
+    const raw = window.sessionStorage?.getItem(`ods:intake:${offeringVersionId}`);
+    if (raw) stored = JSON.parse(raw) as Partial<CaseIntakeLaunchContext>;
+  } catch {
+    stored = {};
+  }
+  const offeringId = params.get("offeringId") ?? stored.offeringId ?? "";
+  const offeringCode = params.get("offeringCode") ?? stored.offeringCode ?? "";
+  const workflowType = params.get("workflowType") ?? stored.workflowType ?? "";
+  const workflowVersion = params.get("workflowVersion") ?? stored.workflowVersion ?? "";
+  if (!workflowType || !workflowVersion) return null;
+  const intakeFormKey = params.get("intakeFormKey") ?? stored.intakeFormKey;
+  const slaPolicyRef = params.get("slaPolicyRef") ?? stored.slaPolicyRef;
+  return {
+    offeringId,
+    offeringVersionId,
+    offeringCode,
+    offeringName: stored.offeringName ?? offeringCode,
+    projectId: params.get("projectId") ?? stored.projectId ?? "",
+    workflowType,
+    workflowVersion,
+    ...(intakeFormKey ? { intakeFormKey } : {}),
+    ...(slaPolicyRef ? { slaPolicyRef } : {}),
+    ...(stored.intakeConfig ? { intakeConfig: stored.intakeConfig } : {}),
+    returnTo: params.get("returnTo") ?? stored.returnTo ?? "/intake",
+  };
 }
 
 export interface RemoteRouteProps {

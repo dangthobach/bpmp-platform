@@ -51,6 +51,14 @@ func (h *handler) createOffering(w http.ResponseWriter, r *http.Request) {
 		WorkflowVersion      string          `json:"workflow_version"`
 		IntakeFormKey        string          `json:"intake_form_key"`
 		SLAPolicyRef         string          `json:"sla_policy_ref"`
+		IntakeMode           string          `json:"intake_mode"`
+		MFERemoteName        string          `json:"mfe_remote_name"`
+		MFERoutePath         string          `json:"mfe_route_path"`
+		ExternalURL          string          `json:"external_url"`
+		RequiredCapabilities []string        `json:"required_capabilities"`
+		IconKey              string          `json:"icon_key"`
+		DisplayOrder         int             `json:"display_order"`
+		IntakeConfig         json.RawMessage `json:"intake_config"`
 		DocumentRequirements json.RawMessage `json:"document_requirements"`
 		NotificationConfig   json.RawMessage `json:"notification_config"`
 		MDMMetadata          json.RawMessage `json:"mdm_metadata"`
@@ -76,6 +84,14 @@ func (h *handler) createOffering(w http.ResponseWriter, r *http.Request) {
 			WorkflowVersion:      body.WorkflowVersion,
 			IntakeFormKey:        body.IntakeFormKey,
 			SLAPolicyRef:         body.SLAPolicyRef,
+			IntakeMode:           body.IntakeMode,
+			MFERemoteName:        body.MFERemoteName,
+			MFERoutePath:         body.MFERoutePath,
+			ExternalURL:          body.ExternalURL,
+			RequiredCapabilities: body.RequiredCapabilities,
+			IconKey:              body.IconKey,
+			DisplayOrder:         body.DisplayOrder,
+			IntakeConfig:         body.IntakeConfig,
 			DocumentRequirements: body.DocumentRequirements,
 			NotificationConfig:   body.NotificationConfig,
 			MDMMetadata:          body.MDMMetadata,
@@ -131,6 +147,14 @@ func (h *handler) createOfferingVersion(w http.ResponseWriter, r *http.Request) 
 		WorkflowVersion      string          `json:"workflow_version"`
 		IntakeFormKey        string          `json:"intake_form_key"`
 		SLAPolicyRef         string          `json:"sla_policy_ref"`
+		IntakeMode           string          `json:"intake_mode"`
+		MFERemoteName        string          `json:"mfe_remote_name"`
+		MFERoutePath         string          `json:"mfe_route_path"`
+		ExternalURL          string          `json:"external_url"`
+		RequiredCapabilities []string        `json:"required_capabilities"`
+		IconKey              string          `json:"icon_key"`
+		DisplayOrder         int             `json:"display_order"`
+		IntakeConfig         json.RawMessage `json:"intake_config"`
 		DocumentRequirements json.RawMessage `json:"document_requirements"`
 		NotificationConfig   json.RawMessage `json:"notification_config"`
 		MDMMetadata          json.RawMessage `json:"mdm_metadata"`
@@ -149,6 +173,14 @@ func (h *handler) createOfferingVersion(w http.ResponseWriter, r *http.Request) 
 		WorkflowVersion:      body.WorkflowVersion,
 		IntakeFormKey:        body.IntakeFormKey,
 		SLAPolicyRef:         body.SLAPolicyRef,
+		IntakeMode:           body.IntakeMode,
+		MFERemoteName:        body.MFERemoteName,
+		MFERoutePath:         body.MFERoutePath,
+		ExternalURL:          body.ExternalURL,
+		RequiredCapabilities: body.RequiredCapabilities,
+		IconKey:              body.IconKey,
+		DisplayOrder:         body.DisplayOrder,
+		IntakeConfig:         body.IntakeConfig,
 		DocumentRequirements: body.DocumentRequirements,
 		NotificationConfig:   body.NotificationConfig,
 		MDMMetadata:          body.MDMMetadata,

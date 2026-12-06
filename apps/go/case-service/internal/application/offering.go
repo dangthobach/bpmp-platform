@@ -3,10 +3,20 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+)
+
+var validRemoteNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+const (
+	IntakeModeBuiltinForm  = "BUILTIN_FORM"
+	IntakeModeFederatedMFE = "FEDERATED_MFE"
+	IntakeModeExternalURL  = "EXTERNAL_URL"
 )
 
 type ServiceOffering struct {
@@ -35,6 +45,14 @@ type ServiceOfferingVersion struct {
 	WorkflowVersion      string          `json:"workflow_version"`
 	IntakeFormKey        string          `json:"intake_form_key,omitempty"`
 	SLAPolicyRef         string          `json:"sla_policy_ref,omitempty"`
+	IntakeMode           string          `json:"intake_mode"`
+	MFERemoteName        string          `json:"mfe_remote_name,omitempty"`
+	MFERoutePath         string          `json:"mfe_route_path,omitempty"`
+	ExternalURL          string          `json:"external_url,omitempty"`
+	RequiredCapabilities []string        `json:"required_capabilities,omitempty"`
+	IconKey              string          `json:"icon_key,omitempty"`
+	DisplayOrder         int             `json:"display_order"`
+	IntakeConfig         json.RawMessage `json:"intake_config,omitempty"`
 	DocumentRequirements json.RawMessage `json:"document_requirements,omitempty"`
 	NotificationConfig   json.RawMessage `json:"notification_config,omitempty"`
 	MDMMetadata          json.RawMessage `json:"mdm_metadata,omitempty"`
@@ -68,6 +86,14 @@ type CreateOfferingVersionRequest struct {
 	WorkflowVersion      string
 	IntakeFormKey        string
 	SLAPolicyRef         string
+	IntakeMode           string
+	MFERemoteName        string
+	MFERoutePath         string
+	ExternalURL          string
+	RequiredCapabilities []string
+	IconKey              string
+	DisplayOrder         int
+	IntakeConfig         json.RawMessage
 	DocumentRequirements json.RawMessage
 	NotificationConfig   json.RawMessage
 	MDMMetadata          json.RawMessage
@@ -143,6 +169,14 @@ func (s *OfferingService) Create(ctx context.Context, req CreateOfferingRequest)
 			WorkflowVersion:      req.InitialDraft.WorkflowVersion,
 			IntakeFormKey:        req.InitialDraft.IntakeFormKey,
 			SLAPolicyRef:         req.InitialDraft.SLAPolicyRef,
+			IntakeMode:           req.InitialDraft.IntakeMode,
+			MFERemoteName:        req.InitialDraft.MFERemoteName,
+			MFERoutePath:         req.InitialDraft.MFERoutePath,
+			ExternalURL:          req.InitialDraft.ExternalURL,
+			RequiredCapabilities: req.InitialDraft.RequiredCapabilities,
+			IconKey:              req.InitialDraft.IconKey,
+			DisplayOrder:         req.InitialDraft.DisplayOrder,
+			IntakeConfig:         req.InitialDraft.IntakeConfig,
 			DocumentRequirements: req.InitialDraft.DocumentRequirements,
 			NotificationConfig:   req.InitialDraft.NotificationConfig,
 			MDMMetadata:          req.InitialDraft.MDMMetadata,
@@ -206,11 +240,54 @@ func (s *OfferingService) buildVersion(req CreateOfferingVersionRequest, now tim
 	req.WorkflowVersion = strings.TrimSpace(req.WorkflowVersion)
 	req.IntakeFormKey = strings.TrimSpace(req.IntakeFormKey)
 	req.SLAPolicyRef = strings.TrimSpace(req.SLAPolicyRef)
+	req.IntakeMode = strings.ToUpper(strings.TrimSpace(req.IntakeMode))
+	if req.IntakeMode == "" {
+		req.IntakeMode = IntakeModeBuiltinForm
+	}
+	req.MFERemoteName = strings.TrimSpace(req.MFERemoteName)
+	req.MFERoutePath = strings.TrimSpace(req.MFERoutePath)
+	req.ExternalURL = strings.TrimSpace(req.ExternalURL)
+	req.IconKey = strings.TrimSpace(req.IconKey)
+	if req.IconKey == "" {
+		req.IconKey = "case"
+	}
+	if req.DisplayOrder <= 0 {
+		req.DisplayOrder = 100
+	}
+	switch req.IntakeMode {
+	case IntakeModeBuiltinForm:
+	case IntakeModeFederatedMFE:
+		if !validRemoteNamePattern.MatchString(req.MFERemoteName) {
+			return ServiceOfferingVersion{}, ErrInvalid
+		}
+		if !strings.HasPrefix(req.MFERoutePath, "/") || strings.HasPrefix(req.MFERoutePath, "//") ||
+			strings.Contains(req.MFERoutePath, "..") || strings.Contains(req.MFERoutePath, "://") ||
+			len(req.MFERoutePath) > 256 {
+			return ServiceOfferingVersion{}, ErrInvalid
+		}
+	case IntakeModeExternalURL:
+		parsed, parseErr := url.Parse(req.ExternalURL)
+		if parseErr != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.Host == "" || len(req.ExternalURL) > 512 {
+			return ServiceOfferingVersion{}, ErrInvalid
+		}
+	default:
+		return ServiceOfferingVersion{}, ErrInvalid
+	}
+	cleanedCaps := make([]string, 0, len(req.RequiredCapabilities))
+	for _, capVal := range req.RequiredCapabilities {
+		if trimmed := strings.TrimSpace(capVal); trimmed != "" {
+			cleanedCaps = append(cleanedCaps, trimmed)
+		}
+	}
 	if req.TenantID == uuid.Nil || req.OfferingID == uuid.Nil || req.ActorID == "" ||
 		req.WorkflowType == "" || req.WorkflowVersion == "" ||
 		len(req.WorkflowType) > 128 || len(req.WorkflowVersion) > 128 ||
 		len(req.IntakeFormKey) > 128 || len(req.SLAPolicyRef) > 128 {
 		return ServiceOfferingVersion{}, ErrInvalid
+	}
+	intakeCfg, err := normalizeJSON(req.IntakeConfig, "{}")
+	if err != nil {
+		return ServiceOfferingVersion{}, err
 	}
 	docs, err := normalizeJSON(req.DocumentRequirements, "[]")
 	if err != nil {
@@ -233,6 +310,14 @@ func (s *OfferingService) buildVersion(req CreateOfferingVersionRequest, now tim
 		WorkflowVersion:      req.WorkflowVersion,
 		IntakeFormKey:        req.IntakeFormKey,
 		SLAPolicyRef:         req.SLAPolicyRef,
+		IntakeMode:           req.IntakeMode,
+		MFERemoteName:        req.MFERemoteName,
+		MFERoutePath:         req.MFERoutePath,
+		ExternalURL:          req.ExternalURL,
+		RequiredCapabilities: cleanedCaps,
+		IconKey:              req.IconKey,
+		DisplayOrder:         req.DisplayOrder,
+		IntakeConfig:         intakeCfg,
 		DocumentRequirements: docs,
 		NotificationConfig:   notif,
 		MDMMetadata:          mdm,

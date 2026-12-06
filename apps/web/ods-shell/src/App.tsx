@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createCallApi } from "@ods/call-api";
-import type { PlatformServices, PlatformSession, RemoteCatalog } from "@ods/mfe-contract";
+import {
+  buildCaseIntakeUrl,
+  persistCaseIntakeLaunchContext,
+  type CaseIntakeLaunchContext,
+  type PlatformServices,
+  type PlatformSession,
+  type RemoteCatalog,
+} from "@ods/mfe-contract";
 import { Box, ErrorPanel, LoadingPanel, OdsThemeProvider, Page } from "@ods/shared-ui";
 import { initializeBrowserTelemetry, recordComponentError, startApiTrace } from "@ods/telemetry";
 import { loadShellConfig, type ShellConfig } from "./config";
@@ -40,6 +47,23 @@ export function App(): ReactNode {
       window.localStorage.setItem(`ods-shell:project:${session.tenantId}`, projectId);
     }
   };
+  const availableRemotesMemo = useMemo<RemoteCatalog["remotes"]>(() => {
+    if (state.status !== "ready") return [];
+    const grantedCapabilities = session && Array.isArray(session.capabilities)
+      ? new Set(session.capabilities)
+      : undefined;
+    return filterRemotesByCapabilities(state.catalog.remotes, grantedCapabilities, session?.roles);
+  }, [state, session]);
+
+  const launchCaseIntake = (context: CaseIntakeLaunchContext, targetPath: string) => {
+    if (context.projectId) {
+      setActiveProjectId(context.projectId);
+    }
+    persistCaseIntakeLaunchContext(context);
+    const url = buildCaseIntakeUrl(targetPath, context);
+    navigateShell(url);
+  };
+
   const platform = useMemo<PlatformServices>(() => ({
     callApi: createCallApi({
       defaultTimeoutMs: config?.apiTimeoutMs ?? 15_000,
@@ -52,7 +76,9 @@ export function App(): ReactNode {
     session,
     activeProjectId,
     setActiveProjectId,
-  }), [config?.apiTimeoutMs, config?.maxApiResponseBytes, session, activeProjectId]);
+    availableRemotes: availableRemotesMemo,
+    launchCaseIntake,
+  }), [config?.apiTimeoutMs, config?.maxApiResponseBytes, session, activeProjectId, availableRemotesMemo]);
 
   useEffect(() => {
     if (!session) {
@@ -166,12 +192,13 @@ export function App(): ReactNode {
   } else if (state.status === "failed") {
     content = <Page title="ODS unavailable"><ErrorPanel title="Application catalog could not be loaded" detail={state.error.message} onRetry={() => setAttempt((value) => value + 1)} /></Page>;
   } else {
-    const grantedCapabilities = session && Array.isArray(session.capabilities)
-      ? new Set(session.capabilities)
-      : undefined;
-    const remotes = filterRemotesByCapabilities(state.catalog.remotes, grantedCapabilities, session?.roles);
+    const remotes = availableRemotesMemo;
     availableRemotes = remotes;
-    const selected = resolveRemoteForPath(remotes, currentPath)
+    const intakeRemote = currentPath === "/intake" || currentPath.startsWith("/intake/")
+      ? remotes.find((remote) => remote.name === "case-mfe")
+      : undefined;
+    const selected = intakeRemote
+      ?? resolveRemoteForPath(remotes, currentPath)
       ?? remotes.find((remote) => remote.name === activeRemote)
       ?? remotes[0];
     selectedRemoteName = selected?.name;
@@ -198,6 +225,11 @@ export function App(): ReactNode {
       activeRemoteName={selectedRemoteName}
       collapsed={sidebarCollapsed}
       preferencesKey={session ? `ods-shell:sidebar:${session.tenantId}:${session.actorId}` : "ods-shell:sidebar:v1"}
+      onOpenIntake={availableRemotes.some((r) => r.name === "case-mfe") ? () => {
+        setActiveRemote("case-mfe");
+        navigateShell("/intake");
+      } : undefined}
+      intakeActive={currentPath === "/intake" || currentPath.startsWith("/intake/")}
       onSelect={(remote) => { setActiveRemote(remote.name); if (remote.routeBasePath !== undefined) navigateShell(remote.routeBasePath); }}
       onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
     />

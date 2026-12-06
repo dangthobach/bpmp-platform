@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
 import { Box, Button, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, TextField, Typography } from "@ods/shared-ui";
+import { ServiceIntakeCatalog, type IntakeOffering } from "./ServiceIntakeCatalog";
 
 interface CaseRecord {
   id: string;
@@ -40,6 +41,9 @@ interface CreateResponse { case: CaseRecord; duplicate: boolean }
 interface CreateIntent { body: { customer_ref: string; workflow_type: string; workflow_version: string; offering_version_id?: string }; key: string; commandId: string }
 
 function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
+  const [activeView, setActiveView] = useState<"intake" | "cases">(() =>
+    typeof window !== "undefined" && window.location.pathname.startsWith("/intake") ? "intake" : "cases",
+  );
   const [customerRef, setCustomerRef] = useState("");
   const [filter, setFilter] = useState("");
   const [offerings, setOfferings] = useState<OfferingSummary[]>([]);
@@ -135,6 +139,15 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     setNextProcessSequence(result.data.next_after_sequence ?? null);
   }, [platform]);
 
+  useEffect(() => {
+    const syncView = () => {
+      if (window.location.pathname.startsWith("/intake")) setActiveView("intake");
+      else if (window.location.pathname.startsWith("/cases")) setActiveView("cases");
+    };
+    window.addEventListener("popstate", syncView);
+    return () => window.removeEventListener("popstate", syncView);
+  }, []);
+
   useEffect(() => { void refreshList(); }, [refreshList]);
   useEffect(() => {
     let active = true;
@@ -150,6 +163,16 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
   useEffect(() => { if (selectedID) void refreshDetail(selectedID); }, [selectedID, refreshDetail]);
 
   const selectedOffering = offerings.find((o) => o.active_version?.id === selectedOfferingVersionId);
+
+  function handleSelectBuiltinOffering(offering: IntakeOffering): void {
+    const ver = offering.active_version;
+    if (ver) {
+      setSelectedOfferingVersionId(ver.id);
+      setWorkflowType(ver.workflow_type);
+      setWorkflowVersion(ver.workflow_version);
+    }
+    setActiveView("cases");
+  }
 
   async function createCase(): Promise<void> {
     const pending = intent ?? {
@@ -187,8 +210,21 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     } finally { setBusy(false); }
   }
 
-  return <Page title="Customer Cases">
+  return <Page title={activeView === "intake" ? "Tạo hồ sơ · Danh mục dịch vụ" : "Customer Cases"}>
     <Stack spacing={2}>
+      <Stack direction="row" spacing={1}>
+        <Button variant={activeView === "intake" ? "contained" : "outlined"} color="success" onClick={() => setActiveView("intake")}>
+          Tạo hồ sơ (Danh mục dịch vụ)
+        </Button>
+        <Button variant={activeView === "cases" ? "contained" : "outlined"} onClick={() => setActiveView("cases")}>
+          Quản lý Hồ sơ & Case 360
+        </Button>
+      </Stack>
+
+      {activeView === "intake" ? (
+        <ServiceIntakeCatalog platform={platform} onSelectBuiltinOffering={handleSelectBuiltinOffering} />
+      ) : (
+      <>
       <Paper sx={{ p: 2 }}><Stack spacing={2}>
         <Typography variant="h6">Create Case</Typography>
         {offerings.length > 0 ? (
@@ -266,6 +302,8 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
         {nextProcessSequence !== null ? <Button onClick={() => void loadMoreProcessEvents(view.case.id, nextProcessSequence)}>Load more Engine events</Button> : null}
       </Stack></Paper> : null}
       {error ? <ErrorPanel title="Case request failed" detail={error} onRetry={() => { void refreshList(); if (selectedID) void refreshDetail(selectedID); }} /> : null}
+      </>
+      )}
     </Stack>
   </Page>;
 }

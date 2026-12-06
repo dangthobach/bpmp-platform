@@ -41,6 +41,13 @@ interface OfferingVersion {
   workflow_version: string;
   intake_form_key?: string;
   sla_policy_ref?: string;
+  intake_mode?: string;
+  mfe_remote_name?: string;
+  mfe_route_path?: string;
+  external_url?: string;
+  required_capabilities?: string[];
+  icon_key?: string;
+  display_order?: number;
   document_requirements?: unknown;
 }
 
@@ -78,6 +85,12 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
   const [workflowVersion, setWorkflowVersion] = useState("1");
   const [intakeFormKey, setIntakeFormKey] = useState("");
   const [slaPolicyRef, setSlaPolicyRef] = useState("");
+  const [intakeMode, setIntakeMode] = useState<"FEDERATED_MFE" | "BUILTIN_FORM" | "EXTERNAL_URL">("FEDERATED_MFE");
+  const [mfeRemoteName, setMfeRemoteName] = useState("");
+  const [mfeRoutePath, setMfeRoutePath] = useState("");
+  const [externalUrl, setExternalUrl] = useState("");
+  const [requiredCapabilitiesCsv, setRequiredCapabilitiesCsv] = useState("");
+  const [displayOrder, setDisplayOrder] = useState("100");
   const [docReqJson, setDocReqJson] = useState("[]");
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
@@ -139,6 +152,13 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
     setWorkflowVersion(active?.workflow_version ?? "1");
     setIntakeFormKey(active?.intake_form_key ?? "");
     setSlaPolicyRef(active?.sla_policy_ref ?? "");
+    const mode = active?.intake_mode;
+    setIntakeMode(mode === "FEDERATED_MFE" || mode === "EXTERNAL_URL" || mode === "BUILTIN_FORM" ? mode : "BUILTIN_FORM");
+    setMfeRemoteName(active?.mfe_remote_name ?? "");
+    setMfeRoutePath(active?.mfe_route_path ?? "");
+    setExternalUrl(active?.external_url ?? "");
+    setRequiredCapabilitiesCsv((active?.required_capabilities ?? []).join(", "));
+    setDisplayOrder(String(active?.display_order ?? 100));
     setDocReqJson(active?.document_requirements ? JSON.stringify(active.document_requirements, null, 2) : "[]");
     setDialogMode("draft");
   }
@@ -172,6 +192,12 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
       workflow_version: workflowVersion.trim(),
       intake_form_key: intakeFormKey.trim(),
       sla_policy_ref: slaPolicyRef.trim(),
+      intake_mode: intakeMode,
+      mfe_remote_name: intakeMode === "FEDERATED_MFE" ? mfeRemoteName.trim() : "",
+      mfe_route_path: intakeMode === "FEDERATED_MFE" ? mfeRoutePath.trim() : "",
+      external_url: intakeMode === "EXTERNAL_URL" ? externalUrl.trim() : "",
+      required_capabilities: requiredCapabilitiesCsv.split(",").map((s) => s.trim()).filter(Boolean),
+      display_order: Number(displayOrder) || 100,
       document_requirements: docReqs,
     }, commandKey());
     if (!res.ok) {
@@ -198,6 +224,12 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
       workflow_version: workflowVersion.trim(),
       intake_form_key: intakeFormKey.trim(),
       sla_policy_ref: slaPolicyRef.trim(),
+      intake_mode: intakeMode,
+      mfe_remote_name: intakeMode === "FEDERATED_MFE" ? mfeRemoteName.trim() : "",
+      mfe_route_path: intakeMode === "FEDERATED_MFE" ? mfeRoutePath.trim() : "",
+      external_url: intakeMode === "EXTERNAL_URL" ? externalUrl.trim() : "",
+      required_capabilities: requiredCapabilitiesCsv.split(",").map((s) => s.trim()).filter(Boolean),
+      display_order: Number(displayOrder) || 100,
       document_requirements: docReqs,
     }, commandKey());
     if (!res.ok) {
@@ -507,6 +539,75 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
                 onChange={(e) => setWorkflowVersion(e.target.value)}
               />
             </Stack>
+
+            <Divider />
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              Cấu hình Đích Tạo Hồ Sơ (Case Intake Routing)
+            </Typography>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <FormControl size="small" fullWidth>
+                <InputLabel id="offering-intake-mode">Intake Mode</InputLabel>
+                <Select
+                  labelId="offering-intake-mode"
+                  label="Intake Mode"
+                  value={intakeMode}
+                  onChange={(e) => setIntakeMode(e.target.value as "FEDERATED_MFE" | "BUILTIN_FORM" | "EXTERNAL_URL")}
+                >
+                  <MenuItem value="FEDERATED_MFE">Federated MFE (Redirect sang MFE của Service)</MenuItem>
+                  <MenuItem value="BUILTIN_FORM">Built-in Dynamic Form (Form tích hợp)</MenuItem>
+                  <MenuItem value="EXTERNAL_URL">External HTTPS URL</MenuItem>
+                </Select>
+              </FormControl>
+              <TextField
+                label="Display Order"
+                type="number"
+                size="small"
+                sx={{ minWidth: 130 }}
+                value={displayOrder}
+                onChange={(e) => setDisplayOrder(e.target.value)}
+              />
+            </Stack>
+            {intakeMode === "FEDERATED_MFE" ? (
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                <TextField
+                  label="Target MFE Remote Name"
+                  placeholder="e.g. sme-loan-mfe"
+                  size="small"
+                  fullWidth
+                  required
+                  value={mfeRemoteName}
+                  onChange={(e) => setMfeRemoteName(e.target.value)}
+                />
+                <TextField
+                  label="MFE Create Route Path"
+                  placeholder="e.g. /sme-loan/create"
+                  size="small"
+                  fullWidth
+                  required
+                  value={mfeRoutePath}
+                  onChange={(e) => setMfeRoutePath(e.target.value)}
+                />
+              </Stack>
+            ) : null}
+            {intakeMode === "EXTERNAL_URL" ? (
+              <TextField
+                label="External HTTPS URL"
+                placeholder="https://service.bank.internal/intake"
+                size="small"
+                fullWidth
+                required
+                value={externalUrl}
+                onChange={(e) => setExternalUrl(e.target.value)}
+              />
+            ) : null}
+            <TextField
+              label="Required Capabilities (comma-separated, optional)"
+              placeholder="e.g. case.create, sme.loan.initiate"
+              size="small"
+              fullWidth
+              value={requiredCapabilitiesCsv}
+              onChange={(e) => setRequiredCapabilitiesCsv(e.target.value)}
+            />
 
             <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
               <FormControl size="small" fullWidth>
