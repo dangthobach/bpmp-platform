@@ -143,14 +143,16 @@ func (s *Store) Resolve(
 			(a.scope_type='APPROVED_INSTANCE_OVERRIDE' AND $7<>'' AND a.scope_reference=$7) OR
 			(a.scope_type='WORKFLOW_VERSION' AND a.scope_reference=$3 || ':' || $4) OR
 			(a.scope_type='WORKFLOW_TYPE' AND a.scope_reference=$3) OR
+			(a.scope_type='PROJECT' AND $8<>'' AND a.scope_reference=$8) OR
 			(a.scope_type='TENANT' AND a.scope_reference=$1) OR
 			(a.scope_type='ENVIRONMENT' AND a.scope_reference=$6) OR
 			(a.scope_type='PLATFORM' AND a.scope_reference=$5)
 		)
 		ORDER BY CASE a.scope_type
-			WHEN 'APPROVED_INSTANCE_OVERRIDE' THEN 6
-			WHEN 'WORKFLOW_VERSION' THEN 5
-			WHEN 'WORKFLOW_TYPE' THEN 4
+			WHEN 'APPROVED_INSTANCE_OVERRIDE' THEN 7
+			WHEN 'WORKFLOW_VERSION' THEN 6
+			WHEN 'WORKFLOW_TYPE' THEN 5
+			WHEN 'PROJECT' THEN 4
 			WHEN 'TENANT' THEN 3
 			WHEN 'ENVIRONMENT' THEN 2
 			WHEN 'PLATFORM' THEN 1
@@ -158,7 +160,7 @@ func (s *Store) Resolve(
 		LIMIT 1`
 	args := []any{
 		lookup.TenantID, lookup.Owner, lookup.WorkflowType, lookup.WorkflowVersion,
-		lookup.PlatformReference, lookup.EnvironmentReference, lookup.InstanceID,
+		lookup.PlatformReference, lookup.EnvironmentReference, lookup.InstanceID, lookup.ProjectID,
 	}
 	if lookup.ConfigVersion != "" {
 		query = `SELECT
@@ -169,19 +171,21 @@ func (s *Store) Resolve(
 			v.published_at,COALESCE(v.published_by,'')
 			FROM configuration_profiles p
 			JOIN configuration_versions v ON v.profile_id=p.id AND v.tenant_id=p.tenant_id
-			WHERE p.tenant_id=$1 AND p.owner=$2 AND v.config_version=$8 AND v.policy_version=$9
+			WHERE p.tenant_id=$1 AND p.owner=$2 AND v.config_version=$9 AND v.policy_version=$10
 				AND v.status IN ('PUBLISHED','RETIRED') AND (
 					(p.scope_type='APPROVED_INSTANCE_OVERRIDE' AND $7<>'' AND p.scope_reference=$7) OR
 					(p.scope_type='WORKFLOW_VERSION' AND p.scope_reference=$3 || ':' || $4) OR
 					(p.scope_type='WORKFLOW_TYPE' AND p.scope_reference=$3) OR
+					(p.scope_type='PROJECT' AND $8<>'' AND p.scope_reference=$8) OR
 					(p.scope_type='TENANT' AND p.scope_reference=$1) OR
 					(p.scope_type='ENVIRONMENT' AND p.scope_reference=$6) OR
 					(p.scope_type='PLATFORM' AND p.scope_reference=$5)
 				)
 			ORDER BY CASE p.scope_type
-				WHEN 'APPROVED_INSTANCE_OVERRIDE' THEN 6
-				WHEN 'WORKFLOW_VERSION' THEN 5
-				WHEN 'WORKFLOW_TYPE' THEN 4
+				WHEN 'APPROVED_INSTANCE_OVERRIDE' THEN 7
+				WHEN 'WORKFLOW_VERSION' THEN 6
+				WHEN 'WORKFLOW_TYPE' THEN 5
+				WHEN 'PROJECT' THEN 4
 				WHEN 'TENANT' THEN 3
 				WHEN 'ENVIRONMENT' THEN 2
 				WHEN 'PLATFORM' THEN 1

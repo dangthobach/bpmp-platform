@@ -506,7 +506,8 @@ func applyProjectionMigrations(ctx context.Context, pool *pgxpool.Pool, path str
 		}
 		if _, err = tx.Exec(ctx, `
 			INSERT INTO bpmp_schema_migrations(namespace,migration_id,checksum_sha256)
-			VALUES($1,$2,$3)`, projectionMigrationNamespace, migration.id, migration.checksum); err != nil {
+			VALUES($1,$2,$3)
+			ON CONFLICT (namespace,migration_id) DO NOTHING`, projectionMigrationNamespace, migration.id, migration.checksum); err != nil {
 			return fmt.Errorf("record projection migration %s: %w", migration.id, err)
 		}
 	}

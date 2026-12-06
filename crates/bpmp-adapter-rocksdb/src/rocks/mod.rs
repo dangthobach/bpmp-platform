@@ -1,3 +1,4 @@
+mod batch_store;
 mod boundary_store;
 mod governance_store;
 mod keys;
@@ -52,6 +53,7 @@ pub(super) const REMOTE_TASK_READY_INDEX_CF: &str = "remote_task_ready_index";
 pub(super) const REMOTE_TASK_LEASE_INDEX_CF: &str = "remote_task_lease_index";
 pub(super) const COMPENSATION_LEDGER_CF: &str = "compensation_ledger";
 pub(super) const DEAD_LETTER_REPLAYS_CF: &str = "dead_letter_replays";
+pub(super) const BATCH_OPERATIONS_CF: &str = "batch_operations";
 pub(super) const RECONCILIATION_WORK_ITEMS_CF: &str = "reconciliation_work_items";
 pub(super) const GOVERNANCE_AUDIT_CF: &str = "governance_audit";
 pub(super) const RUNTIME_DEPLOYMENT_EVENTS_CF: &str = "runtime_deployment_events";
@@ -94,6 +96,7 @@ pub(super) const fn authoritative_column_families() -> &'static [&'static str] {
         REMOTE_TASK_LEASE_INDEX_CF,
         COMPENSATION_LEDGER_CF,
         DEAD_LETTER_REPLAYS_CF,
+        BATCH_OPERATIONS_CF,
         RECONCILIATION_WORK_ITEMS_CF,
         GOVERNANCE_AUDIT_CF,
         RUNTIME_DEPLOYMENT_EVENTS_CF,
@@ -394,6 +397,7 @@ impl<C: PayloadCryptoPort> RocksDbWorkflowStore<C> {
             REMOTE_TASK_LEASE_INDEX_CF,
             COMPENSATION_LEDGER_CF,
             DEAD_LETTER_REPLAYS_CF,
+        BATCH_OPERATIONS_CF,
             RECONCILIATION_WORK_ITEMS_CF,
             GOVERNANCE_AUDIT_CF,
             RUNTIME_DEPLOYMENT_EVENTS_CF,

@@ -175,9 +175,18 @@ function formatCellValue(value: unknown, format: string): string {
   }
 }
 
-export function ProcessQueryWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
+import type { OperationPrefill } from "./EngineOperationsWorkspace";
+
+export function ProcessQueryWorkspace({
+  platform,
+  onOpenOperations,
+}: {
+  platform: PlatformServices;
+  onOpenOperations?: ((prefill: OperationPrefill) => void) | undefined;
+}): ReactNode {
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [models, setModels] = useState<ProcessModelOption[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState(platform.activeProjectId ?? "");
   useEffect(() => {
     if (platform.activeProjectId !== undefined) setSelectedProjectId(platform.activeProjectId);
@@ -506,10 +515,25 @@ export function ProcessQueryWorkspace({ platform }: { platform: PlatformServices
 
         {queryPlan ? <StatusPanel title="Ops Query Plan" detail={queryPlan} /> : null}
 
+        {onOpenOperations && selectedIds.length > 0 ? (
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1.5 }}>
+            <Chip size="small" color="primary" label={`${selectedIds.length} instance(s) selected`} />
+            <Button
+              size="small"
+              variant="contained"
+              onClick={() => onOpenOperations({ projectId: selectedProjectId, instanceIds: selectedIds })}
+            >
+              Run Batch Operation
+            </Button>
+            <Button size="small" variant="text" onClick={() => setSelectedIds([])}>Clear</Button>
+          </Stack>
+        ) : null}
+
         <TableContainer sx={{ mt: 1.5, border: "1px solid #e2e7e3", borderRadius: 1.5 }}>
           <Table size="small">
             <TableHead>
               <TableRow>
+                {onOpenOperations ? <TableCell sx={{ width: 40, fontWeight: 700 }}>Sel</TableCell> : null}
                 {visibleColumns.map((col) => (
                   <TableCell
                     key={col.keyword}
@@ -534,15 +558,26 @@ export function ProcessQueryWorkspace({ platform }: { platform: PlatformServices
             <TableBody>
               {instances.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={visibleColumns.length + 1} align="center" sx={{ py: 4 }}>
+                  <TableCell colSpan={visibleColumns.length + (onOpenOperations ? 2 : 1)} align="center" sx={{ py: 4 }}>
                     <Typography color="text.secondary">No process instances matched.</Typography>
                   </TableCell>
                 </TableRow>
               ) : (
                 instances.map((inst, idx) => {
                   const id = inst.instance_id ?? inst.workflow_instance_id ?? `inst-${idx}`;
+                  const checked = selectedIds.includes(id);
                   return (
                     <TableRow key={id} hover>
+                      {onOpenOperations ? (
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select instance ${id}`}
+                            checked={checked}
+                            onChange={(e) => setSelectedIds((prev) => (e.target.checked ? [...prev, id] : prev.filter((x) => x !== id)))}
+                          />
+                        </TableCell>
+                      ) : null}
                       {visibleColumns.map((col) => {
                         const val = extractProcessCellValue(inst, col.keyword);
                         const formatted = formatCellValue(val, col.format);
@@ -575,7 +610,23 @@ export function ProcessQueryWorkspace({ platform }: { platform: PlatformServices
                         );
                       })}
                       <TableCell align="right">
-                        <Button size="small" variant="outlined" onClick={() => void loadEvents(id)}>View Events</Button>
+                        <Stack direction="row" spacing={0.75} justifyContent="flex-end">
+                          <Button size="small" variant="outlined" onClick={() => void loadEvents(id)}>View Events</Button>
+                          {onOpenOperations && String(inst.status ?? "").toUpperCase() === "ACTIVE" ? (
+                            <Button
+                              size="small"
+                              variant="text"
+                              onClick={() => onOpenOperations({
+                                projectId: selectedProjectId,
+                                instanceId: id,
+                                workflowType: inst.workflow_type ?? "",
+                                workflowVersion: inst.workflow_version ?? "1",
+                              })}
+                            >
+                              Modify / Migrate
+                            </Button>
+                          ) : null}
+                        </Stack>
                       </TableCell>
                     </TableRow>
                   );

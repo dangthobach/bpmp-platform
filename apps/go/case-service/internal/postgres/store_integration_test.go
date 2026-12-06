@@ -51,7 +51,7 @@ func TestCreateCaseIdempotencyAndTransactionalOutbox(t *testing.T) {
 	if !ok {
 		t.Fatal("resolve migration path")
 	}
-	for _, name := range []string{"001_case_foundation.sql", "002_outbox_delivery.sql", "003_case_search.sql", "004_engine_event_inbox.sql", "005_service_offerings.sql", "006_service_offering_project_id.sql"} {
+	for _, name := range []string{"001_case_foundation.sql", "002_outbox_delivery.sql", "003_case_search.sql", "004_engine_event_inbox.sql", "005_service_offerings.sql", "006_service_offering_project_id.sql", "007_case_project_id.sql"} {
 		migration := filepath.Clean(filepath.Join(filepath.Dir(filename), "../../../../../db/case-service/migrations", name))
 		contents, readErr := os.ReadFile(migration)
 		if readErr != nil {
@@ -433,7 +433,7 @@ func TestCaseRetentionAndReconciliation(t *testing.T) {
 	if !ok {
 		t.Fatal("resolve migration path")
 	}
-	for _, name := range []string{"001_case_foundation.sql", "002_outbox_delivery.sql", "003_case_search.sql", "004_engine_event_inbox.sql", "005_service_offerings.sql", "006_service_offering_project_id.sql"} {
+	for _, name := range []string{"001_case_foundation.sql", "002_outbox_delivery.sql", "003_case_search.sql", "004_engine_event_inbox.sql", "005_service_offerings.sql", "006_service_offering_project_id.sql", "007_case_project_id.sql"} {
 		migration := filepath.Clean(filepath.Join(filepath.Dir(filename), "../../../../../db/case-service/migrations", name))
 		contents, readErr := os.ReadFile(migration)
 		if readErr != nil {

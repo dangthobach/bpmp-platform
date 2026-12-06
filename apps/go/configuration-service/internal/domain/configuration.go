@@ -98,6 +98,7 @@ type Version struct {
 
 type ResolutionLookup struct {
 	TenantID             string
+	ProjectID            string
 	Owner                Owner
 	WorkflowType         string
 	WorkflowVersion      string

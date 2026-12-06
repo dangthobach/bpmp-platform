@@ -33,6 +33,7 @@ func (s *Server) ResolveConfiguration(
 	}
 	resolved, err := s.service.Resolve(ctx, domain.ResolutionLookup{
 		TenantID:             request.GetTenantId(),
+		ProjectID:            request.GetProjectId(),
 		Owner:                ownerFromProto(request.GetOwner()),
 		WorkflowType:         request.GetWorkflowType(),
 		WorkflowVersion:      request.GetWorkflowVersion(),
@@ -133,6 +134,8 @@ func scopeType(value domain.ScopeType) configurationv1.ConfigurationScopeType {
 		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_ENVIRONMENT
 	case domain.ScopeTenant:
 		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_TENANT
+	case domain.ScopeProject:
+		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_PROJECT
 	case domain.ScopeWorkflowType:
 		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_WORKFLOW_TYPE
 	case domain.ScopeWorkflowVersion:

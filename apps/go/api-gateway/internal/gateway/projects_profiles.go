@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	authoringv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authoring/v1"
+	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	projectionv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/projection/v1"
 )
 
@@ -561,4 +562,98 @@ func (h *Handler) getProcessInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type readinessCheckItem struct {
+	Key     string `json:"key"`
+	Label   string `json:"label"`
+	Status  string `json:"status"`
+	Details string `json:"details"`
+}
+
+func (h *Handler) getProcessModelReadiness(w http.ResponseWriter, r *http.Request) {
+	setCorrelationHeader(w, r)
+	scope, err := h.authenticateQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !hasCapability(scope.capabilities, "authoring.getProcessModel") {
+		writeError(w, errForbidden)
+		return
+	}
+	if h.authoring == nil {
+		writeError(w, errUpstream)
+		return
+	}
+	modelID := strings.TrimSpace(r.PathValue("processModelID"))
+	if modelID == "" {
+		writeError(w, errInvalid)
+		return
+	}
+	modelResp, err := invokeUpstream(h, upstreamContext(r, scope), scope, authoringDependency, func(ctx context.Context) (*authoringv1.GetProcessModelResponse, error) {
+		return h.authoring.GetProcessModel(ctx, &authoringv1.GetProcessModelRequest{
+			TenantId: scope.tenantID, ProcessModelId: modelID, ActorProof: actorProof(scope),
+		})
+	})
+	if err != nil {
+		writeAuthoringError(w, err)
+		return
+	}
+	model := modelResp.GetModel()
+	projectID := strings.TrimSpace(model.GetProjectId())
+	checks := make([]readinessCheckItem, 0, 4)
+
+	if projectID != "" {
+		checks = append(checks, readinessCheckItem{Key: "project_scope", Label: "Project Scope", Status: "PASS", Details: "Bound to project " + projectID})
+	} else {
+		checks = append(checks, readinessCheckItem{Key: "project_scope", Label: "Project Scope", Status: "WARN", Details: "Model is not bound to a Project (Service) yet"})
+	}
+
+	validation := strings.ToUpper(strings.TrimSpace(modelResp.GetDraft().GetValidationStatus()))
+	if validation == "VALID" || validation == "PASSED" {
+		checks = append(checks, readinessCheckItem{Key: "bpmn_validation", Label: "BPMN Validation", Status: "PASS", Details: "Latest draft passed validation"})
+	} else {
+		checks = append(checks, readinessCheckItem{Key: "bpmn_validation", Label: "BPMN Validation", Status: "WARN", Details: "Draft validation status: " + validation})
+	}
+
+	if ext, ok := h.authoringExtendedClient(); ok {
+		kpResp, kpErr := invokeUpstream(h, upstreamContext(r, scope), scope, authoringDependency, func(ctx context.Context) (*authoringv1.ResolveKeywordProfileResponse, error) {
+			return ext.ResolveKeywordProfile(ctx, &authoringv1.ResolveKeywordProfileRequest{
+				TenantId: scope.tenantID, ProjectId: projectID, ProcessModelId: modelID, WorkflowType: model.GetModelKey(), ActorProof: actorProof(scope),
+			})
+		})
+		if kpErr == nil && kpResp != nil && kpResp.GetProfile() != nil {
+			checks = append(checks, readinessCheckItem{Key: "keyword_profile", Label: "Keyword Profile", Status: "PASS", Details: "Resolved profile: " + kpResp.GetProfile().GetName()})
+		} else {
+			checks = append(checks, readinessCheckItem{Key: "keyword_profile", Label: "Keyword Profile", Status: "WARN", Details: "No keyword profile assigned for this project/model"})
+		}
+	}
+
+	if polClient, ok := h.human.(assignmentPolicyHumanRuntime); ok {
+		polResp, polErr := invokeUpstream(h, upstreamContext(r, scope), scope, humanDependency, func(ctx context.Context) (*humanv1.ListAssignmentPoliciesResponse, error) {
+			return polClient.ListAssignmentPolicies(ctx, &humanv1.ListAssignmentPoliciesRequest{
+				TenantId: scope.tenantID, WorkflowType: model.GetModelKey(), ProjectId: projectID, PageSize: 20, ActorProof: actorProof(scope),
+			})
+		})
+		if polErr == nil && polResp != nil && len(polResp.GetPolicies()) > 0 {
+			checks = append(checks, readinessCheckItem{Key: "assignment_policies", Label: "Assignment Policies", Status: "PASS", Details: "Found configured human task routing policies"})
+		} else {
+			checks = append(checks, readinessCheckItem{Key: "assignment_policies", Label: "Assignment Policies", Status: "WARN", Details: "No assignment policy found for workflow " + model.GetModelKey()})
+		}
+	}
+
+	ready := true
+	for _, c := range checks {
+		if c.Status == "FAIL" {
+			ready = false
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"process_model_id": modelID,
+		"model_key":        model.GetModelKey(),
+		"project_id":       projectID,
+		"ready":            ready,
+		"checks":           checks,
+	})
 }

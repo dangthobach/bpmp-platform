@@ -66,7 +66,16 @@ export function AuthoringWorkspace({ platform }: { platform: PlatformServices })
 }
 
 function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
-  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [selectedProjectId, setSelectedProjectId] = useState(platform.activeProjectId ?? "");
+  useEffect(() => {
+    if (platform.activeProjectId !== undefined && platform.activeProjectId !== selectedProjectId) {
+      setSelectedProjectId(platform.activeProjectId);
+    }
+  }, [platform.activeProjectId]);
+  const selectProject = (pid: string) => {
+    setSelectedProjectId(pid);
+    platform.setActiveProjectId?.(pid);
+  };
   const [projectSearch, setProjectSearch] = useState("");
   const [newProjectKey, setNewProjectKey] = useState("");
   const [newProjectName, setNewProjectName] = useState("");
@@ -100,6 +109,7 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     : "/v1/authoring/process-models?page_size=50";
   const models = useSWR(["studio-process-models", selectedProjectId], async () => send(platform.callApi, "GET", modelsPath));
   const detail = useSWR(modelId ? ["studio-process-model", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}`));
+  const readiness = useSWR(modelId ? ["studio-process-readiness", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/readiness`));
   const versions = useSWR(modelId ? ["studio-process-versions", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/versions?page_size=50`));
   const deployments = useSWR(modelId ? ["studio-process-deployments", modelId] : null, async () => send(platform.callApi, "GET", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/deployments?page_size=50`));
   const deployment = useSWR(
@@ -413,7 +423,7 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                 type="button"
                 size="small"
                 variant={selectedProjectId === "" ? "contained" : "outlined"}
-                onClick={() => { setSelectedProjectId(""); setModelId(""); }}
+                onClick={() => { selectProject(""); setModelId(""); }}
               >
                 Tất cả Projects
               </Button>
@@ -426,7 +436,7 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                     type="button"
                     size="small"
                     variant={active ? "contained" : "outlined"}
-                    onClick={() => { setSelectedProjectId(pid); setModelId(""); setNotice(null); }}
+                    onClick={() => { selectProject(pid); setModelId(""); setNotice(null); }}
                   >
                     {String(proj.name ?? proj.project_key)} ({String(proj.process_model_count ?? 0)})
                   </Button>
@@ -555,6 +565,28 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
               />
             ) : null}
           </Stack>
+
+          {modelId && readiness.data?.ok && isRecord(readiness.data.data) && Array.isArray(readiness.data.data.checks) ? (
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 0.75, pt: 0.5 }}>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                Pre-Deploy Readiness:
+              </Typography>
+              {(readiness.data.data.checks as Array<Record<string, unknown>>).map((chk, idx) => {
+                const st = String(chk.status ?? "WARN");
+                const color = st === "PASS" ? "success" : st === "FAIL" ? "error" : "warning";
+                return (
+                  <Chip
+                    key={String(chk.key ?? idx)}
+                    size="small"
+                    variant="outlined"
+                    color={color}
+                    label={`${String(chk.label ?? chk.key)}: ${st}`}
+                    title={String(chk.details ?? "")}
+                  />
+                );
+              })}
+            </Stack>
+          ) : null}
         </Stack>
       </Paper>
 

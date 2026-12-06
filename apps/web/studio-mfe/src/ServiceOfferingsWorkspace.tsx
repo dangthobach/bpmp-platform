@@ -87,6 +87,7 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
     if (platform.activeProjectId !== undefined) setSelectedProjectId(platform.activeProjectId);
   }, [platform.activeProjectId]);
 
+  const projects = useSWR(["studio-offering-projects"], async () => send(platform.callApi, "GET", "/v1/authoring/projects?limit=100"));
   const offerings = useSWR(["studio-offerings", selectedProjectId], async () =>
     send<{ offerings: OfferingItem[] }>(
       platform.callApi,
@@ -107,6 +108,7 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
     return offeringList.filter((item) => item.name.toLowerCase().includes(q) || item.code.toLowerCase().includes(q) || (item.category_code ?? "").toLowerCase().includes(q));
   }, [offeringList, search]);
 
+  const projectRows = projects.data?.ok ? rows(projects.data.data, "projects", "items") : [];
   const processRows = processes.data?.ok ? rows(processes.data.data, "process_models", "models", "items") : [];
   const formRows = forms.data?.ok ? rows(forms.data.data, "forms", "items") : [];
   const slaRows = slaPolicies.data?.ok ? rows(slaPolicies.data.data, "policies", "items") : [];
@@ -435,6 +437,21 @@ export function ServiceOfferingsWorkspace({ platform }: { platform: PlatformServ
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="offering-project-label">Project (Service Scope)</InputLabel>
+                  <Select
+                    labelId="offering-project-label"
+                    label="Project (Service Scope)"
+                    value={selectedProjectId}
+                    onChange={(e) => setSelectedProjectId(String(e.target.value))}
+                  >
+                    <MenuItem value="">Tenant-wide</MenuItem>
+                    {projectRows.map((p) => {
+                      const val = String(p.id ?? "");
+                      return <MenuItem key={val} value={val}>{String(p.name ?? p.project_key ?? val)}</MenuItem>;
+                    })}
+                  </Select>
+                </FormControl>
                 <FormControl size="small" fullWidth>
                   <InputLabel id="offering-category-label">Category (MDM optional)</InputLabel>
                   <Select

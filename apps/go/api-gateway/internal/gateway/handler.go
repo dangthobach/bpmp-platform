@@ -346,6 +346,7 @@ var publicOperationDefinitions = []publicOperationDefinition{
 	{PublicOperation{http.MethodGet, "/v1/authoring/process-models", "listProcessModels"}, (*Handler).listProcessModels, false},
 	{PublicOperation{http.MethodPost, "/v1/authoring/process-models", "createProcessModel"}, (*Handler).createProcessModel, false},
 	{PublicOperation{http.MethodGet, "/v1/authoring/process-models/{processModelID}", "getProcessModel"}, (*Handler).getProcessModel, false},
+	{PublicOperation{http.MethodGet, "/v1/authoring/process-models/{processModelID}/readiness", "getProcessModelReadiness"}, (*Handler).getProcessModelReadiness, false},
 	{PublicOperation{http.MethodPut, "/v1/authoring/process-models/{processModelID}/draft", "saveProcessModelDraft"}, (*Handler).saveProcessModelDraft, false},
 	{PublicOperation{http.MethodPost, "/v1/authoring/process-models/{processModelID}/draft/validate", "validateProcessModelDraft"}, (*Handler).validateProcessModelDraft, false},
 	{PublicOperation{http.MethodPost, "/v1/authoring/process-models/{processModelID}/versions", "checkinProcessModel"}, (*Handler).checkinProcessModel, false},
@@ -1229,6 +1230,7 @@ func positiveUint32Query(r *http.Request, name string) (uint32, error) {
 }
 
 type startRequest struct {
+	ProjectID       string                     `json:"project_id,omitempty"`
 	InstanceID      string                     `json:"instance_id"`
 	WorkflowVersion string                     `json:"workflow_version"`
 	StartNodeID     string                     `json:"start_node_id"`
@@ -1269,7 +1271,7 @@ func (h *Handler) startWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUpstream)
 		return
 	}
-	envelope := &enginev1.CommandEnvelope{TenantId: scope.tenantID, InstanceId: body.InstanceID, CommandId: scope.commandID, IdempotencyKey: scope.idempotencyKey, CorrelationId: scope.correlationID, ActorId: scope.actorID, WorkflowType: workflowType, WorkflowVersion: body.WorkflowVersion, OccurredAtEpochMs: uint64(scope.occurredAt.UnixMilli()), EncryptionKeyScope: scope.runtimePolicy.EncryptionKeyScope, Command: &enginev1.CommandEnvelope_StartWorkflow{StartWorkflow: &enginev1.StartWorkflow{InitialVariables: initialVariables}}, AuthorizationContext: &authv1.AuthorizationContext{TenantId: scope.tenantID, CommandId: scope.commandID, CorrelationId: scope.correlationID, EvaluatedAtEpochMs: uint64(scope.occurredAt.UnixMilli()), ActorProof: actorProof(scope), WorkloadProof: &authv1.WorkloadProof{SignedProof: workload}, Resource: &authv1.TransitionResource{WorkflowType: workflowType, WorkflowVersion: body.WorkflowVersion, InstanceId: body.InstanceID, ActiveNodeId: body.StartNodeID, Action: "START"}}}
+	envelope := &enginev1.CommandEnvelope{TenantId: scope.tenantID, ProjectId: strings.TrimSpace(body.ProjectID), InstanceId: body.InstanceID, CommandId: scope.commandID, IdempotencyKey: scope.idempotencyKey, CorrelationId: scope.correlationID, ActorId: scope.actorID, WorkflowType: workflowType, WorkflowVersion: body.WorkflowVersion, OccurredAtEpochMs: uint64(scope.occurredAt.UnixMilli()), EncryptionKeyScope: scope.runtimePolicy.EncryptionKeyScope, Command: &enginev1.CommandEnvelope_StartWorkflow{StartWorkflow: &enginev1.StartWorkflow{InitialVariables: initialVariables}}, AuthorizationContext: &authv1.AuthorizationContext{TenantId: scope.tenantID, CommandId: scope.commandID, CorrelationId: scope.correlationID, EvaluatedAtEpochMs: uint64(scope.occurredAt.UnixMilli()), ActorProof: actorProof(scope), WorkloadProof: &authv1.WorkloadProof{SignedProof: workload}, Resource: &authv1.TransitionResource{WorkflowType: workflowType, WorkflowVersion: body.WorkflowVersion, InstanceId: body.InstanceID, ActiveNodeId: body.StartNodeID, Action: "START", ProjectId: strings.TrimSpace(body.ProjectID)}}}
 	receipt, err := invokeUpstream(h, upstreamContext(r, scope), scope, engineDependency,
 		func(ctx context.Context) (*enginev1.CommandReceipt, error) {
 			return h.engine.HandleCommand(ctx, envelope)

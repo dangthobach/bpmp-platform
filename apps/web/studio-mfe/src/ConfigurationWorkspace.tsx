@@ -44,6 +44,7 @@ const scopeTypes = [
   "PLATFORM",
   "ENVIRONMENT",
   "TENANT",
+  "PROJECT",
   "WORKFLOW_TYPE",
   "WORKFLOW_VERSION",
   "APPROVED_INSTANCE_OVERRIDE",
@@ -93,6 +94,12 @@ export function ConfigurationWorkspace({ platform }: { platform: PlatformService
   const [formDirty, setFormDirty] = useState(false);
 
   useEffect(() => {
+    if (form.scopeType === "PROJECT" && platform.activeProjectId) {
+      setForm((prev) => ({ ...prev, scopeReference: platform.activeProjectId ?? prev.scopeReference }));
+    }
+  }, [form.scopeType, platform.activeProjectId]);
+
+  useEffect(() => {
     if (!profileId && !formDirty && form.scopeType === "TENANT" && !form.scopeReference && platform.session?.tenantId) {
       setForm((current) => ({ ...current, scopeReference: platform.session?.tenantId ?? "" }));
     }
@@ -119,6 +126,12 @@ export function ConfigurationWorkspace({ platform }: { platform: PlatformService
   const profile = detail.data?.ok && isRecord(detail.data.data) && isRecord(detail.data.data.profile) ? detail.data.data.profile : {};
   const profileVersions = detail.data?.ok && isRecord(detail.data.data) ? rows(detail.data.data, "versions") : [];
   const aggregateVersion = Number(profile.aggregate_version ?? 0);
+
+  useEffect(() => {
+    if (form.scopeType === "PROJECT" && platform.activeProjectId) {
+      setForm((prev) => ({ ...prev, scopeReference: platform.activeProjectId ?? prev.scopeReference }));
+    }
+  }, [form.scopeType, platform.activeProjectId]);
 
   useEffect(() => {
     if (!profileId || formDirty || !detail.data?.ok || !isRecord(detail.data.data) || !isRecord(detail.data.data.profile)) return;

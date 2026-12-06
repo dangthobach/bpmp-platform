@@ -37,9 +37,10 @@ function IntegrationOpsWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [epSecretRef, setEpSecretRef] = useState("vault://secrets/integration/default");
 
   const refresh = useCallback(async () => {
+    const projectQuery = platform.activeProjectId ? `?project_id=${encodeURIComponent(platform.activeProjectId)}` : "";
     const [epRes, delRes] = await Promise.all([
-      platform.callApi<{ endpoints: EndpointRecord[] }>({ method: "GET", path: "/v1/admin/endpoints" }),
-      platform.callApi<{ deliveries: DeliveryRecord[] }>({ method: "GET", path: "/v1/admin/integration/deliveries" }),
+      platform.callApi<{ endpoints: EndpointRecord[] }>({ method: "GET", path: `/v1/admin/endpoints${projectQuery}` }),
+      platform.callApi<{ deliveries: DeliveryRecord[] }>({ method: "GET", path: `/v1/admin/integration/deliveries${projectQuery}` }),
     ]);
     if (!epRes.ok) {
       setError(epRes.problem.detail || epRes.problem.title);

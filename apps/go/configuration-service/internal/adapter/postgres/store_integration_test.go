@@ -47,6 +47,7 @@ func TestPostgresLifecycleAuditOutboxAndIdempotency(t *testing.T) {
 		"../../../../../../db/configuration-service/migrations/003_owner_and_tenant_readiness.sql",
 		"../../../../../../db/configuration-service/migrations/004_audit_effective_versions.sql",
 		"../../../../../../db/configuration-service/migrations/005_outbox_observability_context.sql",
+		"../../../../../../db/configuration-service/migrations/006_configuration_project_id.sql",
 	} {
 		migration, readErr := os.ReadFile(path)
 		if readErr != nil {
@@ -137,7 +138,7 @@ func TestPostgresLifecycleAuditOutboxAndIdempotency(t *testing.T) {
 	var requestID, correlationID, commandID, traceParent, traceState string
 	if err = pool.QueryRow(ctx, `SELECT request_id,correlation_id,command_id,trace_parent,trace_state
 		FROM configuration_outbox WHERE tenant_id='tenant-a'
-		ORDER BY created_at LIMIT 1`).Scan(&requestID, &correlationID, &commandID, &traceParent, &traceState); err != nil {
+		ORDER BY occurred_at LIMIT 1`).Scan(&requestID, &correlationID, &commandID, &traceParent, &traceState); err != nil {
 		t.Fatal(err)
 	}
 	if requestID != actor.RequestID || correlationID != actor.CorrelationID ||

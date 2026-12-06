@@ -53,8 +53,16 @@ function splitCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
-export function EngineOperationsWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
-  const [projectId, setProjectId] = useState(platform.activeProjectId ?? "");
+export interface OperationPrefill {
+  projectId?: string;
+  instanceIds?: string[];
+  instanceId?: string;
+  workflowType?: string;
+  workflowVersion?: string;
+}
+
+export function EngineOperationsWorkspace({ platform, prefill }: { platform: PlatformServices; prefill?: OperationPrefill | undefined }): ReactNode {
+  const [projectId, setProjectId] = useState(prefill?.projectId ?? platform.activeProjectId ?? "");
   useEffect(() => {
     if (platform.activeProjectId !== undefined) setProjectId(platform.activeProjectId);
   }, [platform.activeProjectId]);
@@ -81,6 +89,15 @@ export function EngineOperationsWorkspace({ platform }: { platform: PlatformServ
   // Signal Broadcast & Timer state
   const [signalRef, setSignalRef] = useState("");
   const [timerInstanceFilter, setTimerInstanceFilter] = useState("");
+
+  useEffect(() => {
+    if (!prefill) return;
+    if (prefill.projectId) setProjectId(prefill.projectId);
+    if (prefill.instanceIds && prefill.instanceIds.length > 0) setBatchInstances(prefill.instanceIds.join("\n"));
+    if (prefill.instanceId) setInstanceId(prefill.instanceId);
+    if (prefill.workflowType) setWfType(prefill.workflowType);
+    if (prefill.workflowVersion) setWfVersion(prefill.workflowVersion);
+  }, [prefill]);
 
   const projects = useSWR(["monitoring-ops-projects"], async () => {
     const res = await platform.callApi<{ projects?: ProjectOption[]; items?: ProjectOption[] }>({

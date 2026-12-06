@@ -16,9 +16,10 @@ use bpmp_contracts::raft::v1::{
     InstallSnapshotResponse as WireInstallSnapshotResponse, VoteRequest as WireVoteRequest,
     VoteResponse as WireVoteResponse,
 };
-use bpmp_domain_core::{ActorId, CommandId, IdempotencyKey, InstanceId, NodeId, TenantId};
+use bpmp_domain_core::{ActorId, CommandId, IdempotencyKey, InstanceId, NodeId, ProjectId, TenantId};
 use bpmp_engine::{
-    ActiveTimerInfo, BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort,
+    ActiveTimerInfo, BatchOperationError, BatchOperationRecord, BatchOperationStorePort,
+    BoundaryProjectionMutation, BoundaryRuntimeError, BoundaryRuntimeStorePort,
     BoundarySignal, BoundarySubscriptionKey, CallActivityRuntimeError,
     CallActivityRuntimeStorePort, ClaimedCorrelation, ClaimedTimer, CommitOutcome, CommitRequest,
     CommittedResult, DeadLetterEntry, DeadLetterReplayError, DeadLetterReplayStorePort,
@@ -1404,6 +1405,77 @@ where
                 Err(DeadLetterReplayError::Store("dead-letter replay conflicted".into()))
             }
             ApplyOutcome::Rejected { reason } => Err(DeadLetterReplayError::Store(reason)),
+        }
+    }
+}
+
+impl<C> BatchOperationStorePort for RaftWorkflowStore<C>
+where
+    C: PayloadCryptoPort + 'static,
+{
+    fn create_batch(
+        &self,
+        record: BatchOperationRecord,
+    ) -> Result<(BatchOperationRecord, bool), BatchOperationError> {
+        if record.batch_id.trim().is_empty() {
+            return Err(BatchOperationError::InvalidField("batch_id"));
+        }
+        if let Ok(existing) =
+            self.local
+                .get_batch(&record.tenant_id, &record.project_id, &record.batch_id)
+        {
+            return Ok((existing, true));
+        }
+        let batch = self.local.prepare_save_batch_operation(&record)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BatchOperationError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied => Ok((record, false)),
+            ApplyOutcome::Duplicate => {
+                let existing = self.local.get_batch(
+                    &record.tenant_id,
+                    &record.project_id,
+                    &record.batch_id,
+                )?;
+                Ok((existing, true))
+            }
+            ApplyOutcome::PreconditionFailed { .. } => Err(BatchOperationError::Store(
+                "batch operation creation conflicted".into(),
+            )),
+            ApplyOutcome::Rejected { reason } => Err(BatchOperationError::Store(reason)),
+        }
+    }
+
+    fn get_batch(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &ProjectId,
+        batch_id: &str,
+    ) -> Result<BatchOperationRecord, BatchOperationError> {
+        self.local.get_batch(tenant_id, project_id, batch_id)
+    }
+
+    fn list_batches(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &ProjectId,
+        limit: usize,
+    ) -> Result<Vec<BatchOperationRecord>, BatchOperationError> {
+        self.local.list_batches(tenant_id, project_id, limit)
+    }
+
+    fn save_batch(&self, record: BatchOperationRecord) -> Result<(), BatchOperationError> {
+        let batch = self.local.prepare_save_batch_operation(&record)?;
+        let response = self
+            .propose_prepared(batch)
+            .map_err(|error| BatchOperationError::Store(error.to_string()))?;
+        match response.outcome {
+            ApplyOutcome::Applied | ApplyOutcome::Duplicate => Ok(()),
+            ApplyOutcome::PreconditionFailed { .. } => Err(BatchOperationError::Store(
+                "batch operation update conflicted".into(),
+            )),
+            ApplyOutcome::Rejected { reason } => Err(BatchOperationError::Store(reason)),
         }
     }
 }

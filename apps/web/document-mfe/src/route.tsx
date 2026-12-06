@@ -43,7 +43,8 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [busy, setBusy] = useState(false);
 
   const loadDocuments = useCallback(async () => {
-    const res = await platform.callApi<ListResponse>({ method: "GET", path: "/v1/documents?limit=25" });
+    const projectQuery = platform.activeProjectId ? `&project_id=${encodeURIComponent(platform.activeProjectId)}` : "";
+    const res = await platform.callApi<ListResponse>({ method: "GET", path: `/v1/documents?limit=25${projectQuery}` });
     if (!res.ok) {
       setError(res.problem.detail || res.problem.title);
       return;
@@ -51,7 +52,7 @@ function DocumentWorkspace({ platform }: RemoteRouteProps): ReactNode {
     setDocuments(res.data.documents ?? []);
     setAsOf(res.data.as_of ?? "");
     setError("");
-  }, [platform]);
+  }, [platform, platform.activeProjectId]);
 
   useEffect(() => {
     void loadDocuments();

@@ -50,7 +50,9 @@ export function ArtifactWorkspace({ platform, kind }: { platform: PlatformServic
   const [failure, setFailure] = useState("");
   const retries = useRef(new Map<string, { fingerprint: string; key: string }>());
 
-  const list = useSWR(["studio-artifacts", kind], async () => send(platform.callApi, "GET", definition.list));
+  const projectId = platform.activeProjectId ?? "";
+  const listUrl = projectId ? `${definition.list}&project_id=${encodeURIComponent(projectId)}` : definition.list;
+  const list = useSWR(["studio-artifacts", kind, projectId], async () => send(platform.callApi, "GET", listUrl));
   const detailPath = `${definition.collection}/${encodeURIComponent(artifactId)}`;
   const detail = useSWR(artifactId ? ["studio-artifact", kind, artifactId] : null, async () => send(platform.callApi, "GET", detailPath));
   const versions = useSWR(artifactId ? ["studio-artifact-versions", kind, artifactId] : null, async () => send(platform.callApi, "GET", `${detailPath}/versions?page_size=50`));

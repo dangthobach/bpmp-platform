@@ -1122,6 +1122,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
     .with_workload_authorization(management_authorization)
     .with_migration_service(migration_service)
     .with_lifecycle_maintenance(store.clone())
+    .with_batch_store(raft_store.clone())
     .into_server(
         config.grpc.max_decoding_bytes,
         config.grpc.max_encoding_bytes,

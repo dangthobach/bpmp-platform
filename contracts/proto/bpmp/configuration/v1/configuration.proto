@@ -11,6 +11,7 @@ enum ConfigurationScopeType {
   CONFIGURATION_SCOPE_TYPE_WORKFLOW_TYPE = 4;
   CONFIGURATION_SCOPE_TYPE_WORKFLOW_VERSION = 5;
   CONFIGURATION_SCOPE_TYPE_APPROVED_INSTANCE_OVERRIDE = 6;
+  CONFIGURATION_SCOPE_TYPE_PROJECT = 7;
 }
 
 enum ConfigurationOwner {
@@ -338,6 +339,7 @@ message ResolveConfigurationRequest {
   // snapshot; leave both empty to resolve the current effective version.
   string config_version = 8;
   string policy_version = 9;
+  string project_id = 10;
 }
 
 message ResolveConfigurationResponse {

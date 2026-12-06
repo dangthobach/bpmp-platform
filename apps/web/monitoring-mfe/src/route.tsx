@@ -4,12 +4,18 @@ import { Button, Page, Stack } from "@ods/shared-ui";
 import { ProcessQueryWorkspace } from "./ProcessQueryWorkspace";
 import { SavedQueriesDashboardsWorkspace } from "./SavedQueriesDashboardsWorkspace";
 import { QueryExportsWorkspace } from "./QueryExportsWorkspace";
-import { EngineOperationsWorkspace } from "./EngineOperationsWorkspace";
+import { EngineOperationsWorkspace, type OperationPrefill } from "./EngineOperationsWorkspace";
 
 type MonitoringTab = "query" | "operations" | "saved" | "exports";
 
 function MonitoringWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [tab, setTab] = useState<MonitoringTab>("query");
+  const [prefill, setPrefill] = useState<OperationPrefill | undefined>(undefined);
+
+  function handleOpenOperations(next: OperationPrefill): void {
+    setPrefill(next);
+    setTab("operations");
+  }
 
   return (
     <Page title="Operations, Projection Query & Exports">
@@ -29,8 +35,8 @@ function MonitoringWorkspace({ platform }: RemoteRouteProps): ReactNode {
           </Button>
         </Stack>
 
-        {tab === "query" ? <ProcessQueryWorkspace platform={platform} /> : null}
-        {tab === "operations" ? <EngineOperationsWorkspace platform={platform} /> : null}
+        {tab === "query" ? <ProcessQueryWorkspace platform={platform} onOpenOperations={handleOpenOperations} /> : null}
+        {tab === "operations" ? <EngineOperationsWorkspace platform={platform} prefill={prefill} /> : null}
         {tab === "saved" ? <SavedQueriesDashboardsWorkspace platform={platform} /> : null}
         {tab === "exports" ? <QueryExportsWorkspace platform={platform} /> : null}
       </Stack>

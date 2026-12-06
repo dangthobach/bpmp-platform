@@ -5315,6 +5315,20 @@
           }
         }
       }
+    },
+    "/v1/authoring/process-models/{processModelID}/readiness": {
+      "get": {
+        "operationId": "getProcessModelReadiness",
+        "summary": "Evaluate pre-deploy readiness checklist for a process model",
+        "tags": [
+          "Authoring"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {

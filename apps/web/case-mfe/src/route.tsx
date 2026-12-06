@@ -138,14 +138,15 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
   useEffect(() => { void refreshList(); }, [refreshList]);
   useEffect(() => {
     let active = true;
-    void platform.callApi<{ offerings?: OfferingSummary[] }>({ method: "GET", path: "/v1/service-offerings?status=ACTIVE&limit=50" })
+    const projectQuery = platform.activeProjectId ? `&project_id=${encodeURIComponent(platform.activeProjectId)}` : "";
+    void platform.callApi<{ offerings?: OfferingSummary[] }>({ method: "GET", path: `/v1/service-offerings?status=ACTIVE&limit=50${projectQuery}` })
       .then((res) => {
         if (active && res.ok) {
           setOfferings((res.data.offerings ?? []).filter((o) => o.active_version !== undefined));
         }
       });
     return () => { active = false; };
-  }, [platform]);
+  }, [platform, platform.activeProjectId]);
   useEffect(() => { if (selectedID) void refreshDetail(selectedID); }, [selectedID, refreshDetail]);
 
   const selectedOffering = offerings.find((o) => o.active_version?.id === selectedOfferingVersionId);

@@ -251,6 +251,8 @@ func scopeToProto(scope domain.ScopeType) configurationv1.ConfigurationScopeType
 		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_ENVIRONMENT
 	case domain.ScopeTenant:
 		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_TENANT
+	case domain.ScopeProject:
+		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_PROJECT
 	case domain.ScopeWorkflowType:
 		return configurationv1.ConfigurationScopeType_CONFIGURATION_SCOPE_TYPE_WORKFLOW_TYPE
 	case domain.ScopeWorkflowVersion:

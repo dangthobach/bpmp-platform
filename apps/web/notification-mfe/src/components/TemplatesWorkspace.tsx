@@ -108,8 +108,9 @@ export function TemplatesWorkspace({
     if (filterStatus !== "ALL") params.set("status", filterStatus);
     if (filterTag !== "ALL") params.set("tag", filterTag);
     if (searchQuery.trim()) params.set("q", searchQuery.trim());
+    if (platform.activeProjectId) params.set("project_id", platform.activeProjectId);
     return `/v1/notifications/templates?${params.toString()}`;
-  }, [filterChannel, filterStatus, filterTag, searchQuery]);
+  }, [filterChannel, filterStatus, filterTag, searchQuery, platform.activeProjectId]);
 
   const templatesQuery = useSWR<TemplatesListResponse>(
     `notification-mfe:templates:${listQueryPath}`,
