@@ -29,7 +29,6 @@ node_modules/
 /apps/web/task-mfe/@mf-types/
 /apps/web/ods-shell/@mf-types/
 @mf-types/
-/.agents/
 clippy_output.txt
 check_output.txt
 __pycache__/
