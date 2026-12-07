@@ -50,7 +50,7 @@ export function useDirectoryLabels() {
 
   const usersQuery = useQuery({
     queryKey: ["identity-users-directory-lookup", identity?.tenantId],
-    queryFn: () => api.listIdentityUsers("", 200),
+    queryFn: () => api.listIdentityUsers("", 100),
     enabled: Boolean(identity),
     staleTime: 60_000,
     retry: false,

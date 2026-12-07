@@ -6,7 +6,6 @@ import {
   Box,
   Button,
   Chip,
-  Divider,
   LoadingPanel,
   Paper,
   SectionCard,
@@ -106,7 +105,9 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
 
   const [modelId, setModelId] = useState("");
   const [xml, setXml] = useState(starterBpmn);
-  const [editorMode, setEditorMode] = useState<"bpmnjs" | "modeler" | "source">("bpmnjs");
+  const [cmmnXml, setCmmnXml] = useState<string>(DEFAULT_CMMN_XML);
+  const [editorMode, setEditorMode] = useState<"bpmnjs" | "modeler" | "cmmnjs" | "source">("bpmnjs");
+  const [showCreateModel, setShowCreateModel] = useState(false);
   const [modelKey, setModelKey] = useState("");
   const [modelName, setModelName] = useState("");
   const createImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -441,8 +442,32 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     setXml(nextXml);
   }
 
+  const selectedProject = useMemo(
+    () => projectRows.find((p) => String(p.id ?? "") === selectedProjectId),
+    [projectRows, selectedProjectId],
+  );
+  const activeDeployment = useMemo(
+    () => deploymentRows.find((d) => String(d.status ?? "").toUpperCase() === "ACTIVE"),
+    [deploymentRows],
+  );
+
   return (
     <Stack spacing={2}>
+      <input
+        ref={createImportInputRef}
+        type="file"
+        accept=".bpmn,.xml"
+        style={{ display: "none" }}
+        onChange={(e) => void handleImportBpmnFile(e, "create-or-load")}
+      />
+      <input
+        ref={updateDraftInputRef}
+        type="file"
+        accept=".bpmn,.xml"
+        style={{ display: "none" }}
+        onChange={(e) => void handleImportBpmnFile(e, "update-draft")}
+      />
+
       {notice ? (
         <Alert severity={notice.kind === "alert" ? "error" : "success"} role={notice.kind} onClose={() => setNotice(null)}>
           {notice.text}
@@ -454,241 +479,447 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
         </Alert>
       ) : null}
 
-      {/* Project Hierarchy + Global Config + App Model Directory */}
-      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2.5, bgcolor: "#ffffff" }}>
-        <Stack spacing={1.5}>
-          <Stack direction={{ xs: "column", lg: "row" }} spacing={1.25} alignItems={{ lg: "center" }} justifyContent="space-between">
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
-                Projects ({projectRows.length}):
-              </Typography>
-              <TextField
-                size="small"
-                placeholder="Tìm kiếm dự án..."
-                value={projectSearch}
-                onChange={(e) => setProjectSearch(e.target.value)}
-                sx={{ minWidth: 180 }}
-              />
-              <Button
-                type="button"
-                size="small"
-                variant={selectedProjectId === "" ? "contained" : "outlined"}
-                onClick={() => { selectProject(""); setModelId(""); }}
-              >
-                Tất cả Projects
-              </Button>
-              {projectRows.map((proj) => {
-                const pid = String(proj.id ?? "");
-                const active = pid === selectedProjectId;
-                return (
-                  <Button
-                    key={pid}
-                    type="button"
+      {!modelId ? (
+        /* ==================== LIST VIEW (Projects & App Models Directory) ==================== */
+        <Stack spacing={2}>
+          <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 2.5, bgcolor: "#ffffff" }}>
+            <Stack spacing={1.5}>
+              <Stack direction={{ xs: "column", lg: "row" }} spacing={1.25} alignItems={{ lg: "center" }} justifyContent="space-between">
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                  <TextField
                     size="small"
-                    variant={active ? "contained" : "outlined"}
-                    onClick={() => { selectProject(pid); setModelId(""); setNotice(null); }}
-                  >
-                    {String(proj.name ?? proj.project_key)} ({String(proj.process_model_count ?? 0)})
+                    placeholder="Tìm kiếm dự án..."
+                    value={projectSearch}
+                    onChange={(e) => setProjectSearch(e.target.value)}
+                    sx={{ minWidth: 260 }}
+                  />
+                  <Button type="button" size="small" variant="contained" onClick={() => void projectsSwr.mutate()}>
+                    Tìm kiếm
                   </Button>
-                );
-              })}
-            </Stack>
+                  {selectedProjectId ? (
+                    <Chip
+                      size="small"
+                      color="success"
+                      variant="outlined"
+                      label={`Đang lọc: ${String(selectedProject?.name ?? selectedProject?.project_key ?? selectedProjectId)}`}
+                      onDelete={() => selectProject("")}
+                    />
+                  ) : null}
+                </Stack>
 
-            <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0, flexWrap: "wrap", rowGap: 0.75 }}>
-              <Button
-                type="button"
-                size="small"
-                variant="outlined"
-                onClick={() => {
-                  setKeywordProfilesScoped(false);
-                  setShowKeywordProfiles(true);
-                }}
-              >
-                Global Config (Key Profiles)
-              </Button>
-              <Button type="button" size="small" variant="contained" onClick={() => setShowCreateProject((v) => !v)}>
-                {showCreateProject ? "Đóng form Project" : "+ Thêm mới Project"}
-              </Button>
-            </Stack>
-          </Stack>
-
-          {showCreateProject ? (
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }}>
-              <TextField size="small" label="Project key" placeholder="vd: SME" value={newProjectKey} onChange={(e) => setNewProjectKey(e.target.value)} />
-              <TextField size="small" label="Tên dự án" placeholder="vd: Khối Doanh Nghiệp SME" value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} />
-              <TextField size="small" label="Mô tả" placeholder="Mô tả dự án" value={newProjectDesc} onChange={(e) => setNewProjectDesc(e.target.value)} />
-              <Button type="button" size="small" variant="contained" disabled={!newProjectKey.trim() || !newProjectName.trim()} onClick={() => void createProject()}>
-                Tạo Project
-              </Button>
-            </Stack>
-          ) : null}
-
-          <Divider />
-
-          <Stack direction={{ xs: "column", lg: "row" }} spacing={1.5} alignItems={{ lg: "center" }} justifyContent="space-between">
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 750, mr: 0.5 }}>
-                App Models ({modelRows.length}):
-              </Typography>
-              {models.isLoading ? <LoadingPanel label="Loading models..." /> : null}
-              {modelRows.map((item, index) => {
-                const id = String(item.id ?? index);
-                const active = id === modelId;
-                return (
+                <Stack direction="row" spacing={1} sx={{ flexShrink: 0, flexWrap: "wrap", rowGap: 0.75 }}>
                   <Button
-                    key={id}
                     type="button"
-                    size="small"
-                    variant={active ? "contained" : "outlined"}
-                    onClick={() => { setModelId(id); setNotice(null); }}
-                  >
-                    {String(item.name ?? item.model_key ?? item.id)}
-                  </Button>
-                );
-              })}
-            </Stack>
-
-            <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0, flexWrap: "wrap", rowGap: 0.75 }}>
-              <Button
-                type="button"
-                size="small"
-                variant="outlined"
-                disabled={modelRows.length < 2}
-                onClick={() => {
-                  setCompareMode("models");
-                  setCompareOpen(true);
-                }}
-              >
-                Compare Models
-              </Button>
-              <Button
-                type="button"
-                size="small"
-                variant="outlined"
-                onClick={() => {
-                  setKeywordProfilesScoped(true);
-                  setShowKeywordProfiles(true);
-                }}
-              >
-                Key Profiles
-              </Button>
-              <Button type="button" size="small" variant={editorMode === "bpmnjs" ? "contained" : "outlined"} onClick={() => setEditorMode("bpmnjs")}>
-                BPMN-js Modeler
-              </Button>
-              <Button type="button" size="small" variant={editorMode === "modeler" ? "contained" : "outlined"} onClick={() => setEditorMode("modeler")}>
-                DMN / Legacy IDE
-              </Button>
-              <Button type="button" size="small" variant={editorMode === "source" ? "contained" : "outlined"} onClick={() => setEditorMode("source")}>
-                BPMN source
-              </Button>
-            </Stack>
-          </Stack>
-
-          <Divider />
-
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.25} alignItems={{ sm: "center" }}>
-            <TextField
-              size="small"
-              label="Model key"
-              placeholder="e.g. sdd-disbursement"
-              inputProps={{ "aria-label": "New model key" }}
-              value={modelKey}
-              onChange={(e) => setModelKey(e.target.value)}
-            />
-            <TextField
-              size="small"
-              label="Name"
-              placeholder="e.g. Giải ngân doanh nghiệp (SDD)"
-              inputProps={{ "aria-label": "New model name" }}
-              value={modelName}
-              onChange={(e) => setModelName(e.target.value)}
-            />
-            <Button type="button" variant="contained" size="small" disabled={!modelKey.trim() || !modelName.trim()} onClick={() => void createModel()}>
-              Create process model
-            </Button>
-            <input
-              ref={createImportInputRef}
-              type="file"
-              accept=".bpmn,.xml"
-              style={{ display: "none" }}
-              onChange={(e) => void handleImportBpmnFile(e, "create-or-load")}
-            />
-            <Button type="button" variant="outlined" size="small" onClick={() => createImportInputRef.current?.click()}>
-              Import .bpmn file
-            </Button>
-            {modelId ? (
-              <Chip
-                size="small"
-                variant="outlined"
-                color={draft.validation_status === "VALID" ? "success" : "default"}
-                label={`Active: ${String(model.model_key ?? modelId)} · rev ${String(draft.revision ?? "—")}`}
-              />
-            ) : null}
-          </Stack>
-
-          {modelId && readiness.data?.ok && isRecord(readiness.data.data) && Array.isArray(readiness.data.data.checks) ? (
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 0.75, pt: 0.5 }}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                Pre-Deploy Readiness:
-              </Typography>
-              {(readiness.data.data.checks as Array<Record<string, unknown>>).map((chk, idx) => {
-                const st = String(chk.status ?? "WARN");
-                const color = st === "PASS" ? "success" : st === "FAIL" ? "error" : "warning";
-                return (
-                  <Chip
-                    key={String(chk.key ?? idx)}
                     size="small"
                     variant="outlined"
-                    color={color}
-                    label={`${String(chk.label ?? chk.key)}: ${st}`}
-                    title={String(chk.details ?? "")}
-                  />
-                );
-              })}
+                    disabled={modelRows.length < 2}
+                    onClick={() => {
+                      setCompareMode("models");
+                      setCompareOpen(true);
+                    }}
+                  >
+                    So sánh Models
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setKeywordProfilesScoped(false);
+                      setShowKeywordProfiles(true);
+                    }}
+                  >
+                    Global Config
+                  </Button>
+                  <Button type="button" size="small" variant="outlined" onClick={() => createImportInputRef.current?.click()}>
+                    Import .bpmn file
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="contained"
+                    onClick={() => setShowCreateProject((v) => !v)}
+                  >
+                    {showCreateProject ? "Đóng form" : "+ Thêm mới"}
+                  </Button>
+                </Stack>
+              </Stack>
+
+              {showCreateProject ? (
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: "#f8fbf9" }}>
+                  <Stack spacing={1.5}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      Tạo Dự án mới (Project)
+                    </Typography>
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }}>
+                      <TextField size="small" label="Project key" placeholder="vd: SME" value={newProjectKey} onChange={(e) => setNewProjectKey(e.target.value)} />
+                      <TextField size="small" label="Tên dự án" placeholder="vd: Khối Doanh Nghiệp SME" value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} />
+                      <TextField size="small" label="Mô tả nghiệp vụ" placeholder="Các quy trình cấp tín dụng, giải ngân..." value={newProjectDesc} onChange={(e) => setNewProjectDesc(e.target.value)} sx={{ flex: 1 }} />
+                      <Button type="button" size="small" variant="contained" disabled={!newProjectKey.trim() || !newProjectName.trim()} onClick={() => void createProject()}>
+                        Tạo Project
+                      </Button>
+                    </Stack>
+                  </Stack>
+                </Paper>
+              ) : null}
             </Stack>
+          </Paper>
+
+          {/* Projects Directory Table (Mockup Image 2) */}
+          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2.5, bgcolor: "#ffffff" }}>
+            <Table size="small">
+              <TableHead>
+                <TableRow sx={{ bgcolor: "#f8faf9" }}>
+                  <TableCell sx={{ fontWeight: 700 }}>Tên dự án</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Mô tả nghiệp vụ</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>App Models</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Key Profiles</TableCell>
+                  <TableCell sx={{ fontWeight: 700 }}>Cập nhật</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700 }}>Thao tác</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {projectRows.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} sx={{ py: 3, textAlign: "center", color: "text.secondary" }}>
+                      Chưa có dự án nào — bấm <strong>+ Thêm mới</strong> để tạo Project hoặc <strong>Import .bpmn file</strong> bên dưới.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  projectRows.map((proj) => {
+                    const pid = String(proj.id ?? "");
+                    const projModels = modelRows.filter((m) => String(m.project_id ?? "") === pid);
+                    const modelCount = Number(proj.process_model_count ?? projModels.length);
+                    const profileCount = Number(proj.keyword_profile_count ?? 0);
+                    const updatedText = typeof proj.updated_at === "string" && proj.updated_at ? proj.updated_at.slice(0, 16).replace("T", " ") : "—";
+                    return (
+                      <TableRow key={pid} hover selected={pid === selectedProjectId}>
+                        <TableCell>
+                          <Button
+                            type="button"
+                            size="small"
+                            variant="text"
+                            onClick={() => selectProject(pid === selectedProjectId ? "" : pid)}
+                            sx={{ fontWeight: 750, color: "primary.main", textTransform: "none", px: 0.5 }}
+                          >
+                            📁 {String(proj.name ?? proj.project_key)}
+                          </Button>
+                        </TableCell>
+                        <TableCell sx={{ color: "text.secondary", maxWidth: 360 }}>
+                          {String(proj.description ?? "—")}
+                        </TableCell>
+                        <TableCell>
+                          <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 0.5 }}>
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color={modelCount > 0 ? "success" : "default"}
+                              label={`${modelCount} models`}
+                            />
+                            {projModels.map((m) => {
+                              const mid = String(m.id ?? "");
+                              return (
+                                <Chip
+                                  key={mid}
+                                  size="small"
+                                  label={String(m.model_key ?? m.name ?? mid)}
+                                  onClick={() => {
+                                    selectProject(pid);
+                                    setModelId(mid);
+                                    setNotice(null);
+                                  }}
+                                  sx={{ cursor: "pointer", fontWeight: 650, bgcolor: "#eef6f1", color: "primary.dark" }}
+                                />
+                              );
+                            })}
+                          </Stack>
+                        </TableCell>
+                        <TableCell>
+                          <Button
+                            type="button"
+                            size="small"
+                            variant="text"
+                            onClick={() => {
+                              selectProject(pid);
+                              setKeywordProfilesScoped(true);
+                              setShowKeywordProfiles(true);
+                            }}
+                            sx={{ textTransform: "none", color: "text.secondary" }}
+                          >
+                            🔑 {profileCount} profiles
+                          </Button>
+                        </TableCell>
+                        <TableCell sx={{ fontSize: "0.8rem", color: "text.secondary" }}>
+                          {updatedText}
+                        </TableCell>
+                        <TableCell align="right">
+                          <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                            <Button
+                              type="button"
+                              size="small"
+                              variant="outlined"
+                              onClick={() => {
+                                selectProject(pid);
+                                setShowCreateModel(true);
+                              }}
+                            >
+                              + Model
+                            </Button>
+                            {projModels[0] ? (
+                              <Button
+                                type="button"
+                                size="small"
+                                variant="contained"
+                                onClick={() => {
+                                  selectProject(pid);
+                                  setModelId(String(projModels[0].id ?? ""));
+                                  setNotice(null);
+                                }}
+                              >
+                                Mở Modeler
+                              </Button>
+                            ) : null}
+                          </Stack>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+
+          {/* App Models Directory + Create / Import */}
+          <SectionCard
+            title={`App Models (${modelRows.length})`}
+            subtitle={selectedProject ? `Thuộc dự án: ${String(selectedProject.name ?? selectedProject.project_key)} — bấm vào model để mở BPMN-js / CMMN-js / Visual IDE` : "Chọn một Process Model để mở Visual Modeler (bpmn-js, cmmn-js, Camunda 8 Controls, DMN 1.3) hoặc Import file .bpmn"}
+          >
+            <Stack spacing={1.5}>
+              <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }} justifyContent="space-between">
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                  {models.isLoading ? <LoadingPanel label="Loading models..." /> : null}
+                  {modelRows.map((item, index) => {
+                    const id = String(item.id ?? index);
+                    return (
+                      <Button
+                        key={id}
+                        type="button"
+                        size="small"
+                        variant="outlined"
+                        onClick={() => { setModelId(id); setNotice(null); }}
+                        sx={{ fontWeight: 650 }}
+                      >
+                        {String(item.name ?? item.model_key ?? item.id)}
+                      </Button>
+                    );
+                  })}
+                </Stack>
+                <Button type="button" size="small" variant="text" onClick={() => setShowCreateModel((v) => !v)}>
+                  {showCreateModel ? "Ẩn form tạo Model" : "+ Tạo Process Model thủ công"}
+                </Button>
+              </Stack>
+
+              {showCreateModel || modelRows.length === 0 ? (
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={1.25} alignItems={{ sm: "center" }}>
+                  <TextField
+                    size="small"
+                    label="Model key"
+                    placeholder="e.g. sdd-disbursement"
+                    inputProps={{ "aria-label": "New model key" }}
+                    value={modelKey}
+                    onChange={(e) => setModelKey(e.target.value)}
+                  />
+                  <TextField
+                    size="small"
+                    label="Name"
+                    placeholder="e.g. Giải ngân doanh nghiệp (SDD)"
+                    inputProps={{ "aria-label": "New model name" }}
+                    value={modelName}
+                    onChange={(e) => setModelName(e.target.value)}
+                  />
+                  <Button type="button" variant="contained" size="small" disabled={!modelKey.trim() || !modelName.trim()} onClick={() => void createModel()}>
+                    Create process model
+                  </Button>
+                  <Button type="button" variant="outlined" size="small" onClick={() => createImportInputRef.current?.click()}>
+                    Import .bpmn file
+                  </Button>
+                </Stack>
+              ) : null}
+            </Stack>
+          </SectionCard>
+        </Stack>
+      ) : (
+        /* ==================== DETAIL MODELER VIEW (Mockup Image 3) ==================== */
+        <Stack spacing={2}>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2.5, bgcolor: "#ffffff" }}>
+            <Stack spacing={1.25}>
+              <Stack direction={{ xs: "column", xl: "row" }} spacing={1.25} alignItems={{ xl: "center" }} justifyContent="space-between">
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 0.75 }}>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => { setModelId(""); setNotice(null); }}
+                  >
+                    ← {selectedProject ? String(selectedProject.project_key ?? selectedProject.name) : "Danh sách"}
+                  </Button>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                    {String(model.name ?? model.model_key ?? modelId)}
+                  </Typography>
+                  <Chip size="small" variant="outlined" label={String(model.model_key ?? modelId)} />
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={draft.validation_status === "VALID" ? "success" : "default"}
+                    label={`rev ${String(draft.revision ?? "—")}${activeDeployment ? " · ACTIVE" : ""}`}
+                  />
+                </Stack>
+
+                <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap", rowGap: 0.75 }}>
+                  <Button type="button" size="small" variant={editorMode === "bpmnjs" ? "contained" : "outlined"} onClick={() => setEditorMode("bpmnjs")}>
+                    BPMN-js Modeler
+                  </Button>
+                  <Button type="button" size="small" variant={editorMode === "modeler" ? "contained" : "outlined"} onClick={() => setEditorMode("modeler")}>
+                    Visual IDE (Camunda 8 / DMN)
+                  </Button>
+                  <Button type="button" size="small" variant={editorMode === "cmmnjs" ? "contained" : "outlined"} onClick={() => setEditorMode("cmmnjs")}>
+                    CMMN 1.1 (cmmn-js)
+                  </Button>
+                  <Button type="button" size="small" variant={editorMode === "source" ? "contained" : "outlined"} onClick={() => setEditorMode("source")}>
+                    BPMN source
+                  </Button>
+                </Stack>
+
+                <Stack direction="row" spacing={0.75} sx={{ flexWrap: "wrap", rowGap: 0.75 }}>
+                  <Button type="button" size="small" variant="outlined" onClick={() => updateDraftInputRef.current?.click()}>
+                    Import .bpmn
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setCompareMode("versions");
+                      setCompareOpen(true);
+                    }}
+                  >
+                    Compare Version
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setKeywordProfilesScoped(true);
+                      setShowKeywordProfiles(true);
+                    }}
+                  >
+                    Key Profiles
+                  </Button>
+                  <Button type="button" size="small" variant="contained" disabled={!draft.revision} onClick={() => void saveDraft().catch(() => undefined)}>
+                    Save
+                  </Button>
+                </Stack>
+              </Stack>
+
+              {readiness.data?.ok && isRecord(readiness.data.data) && Array.isArray(readiness.data.data.checks) ? (
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 0.75, pt: 0.5 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                    Pre-Deploy Readiness:
+                  </Typography>
+                  {(readiness.data.data.checks as Array<Record<string, unknown>>).map((chk, idx) => {
+                    const st = String(chk.status ?? "WARN");
+                    const color = st === "PASS" ? "success" : st === "FAIL" ? "error" : "warning";
+                    return (
+                      <Chip
+                        key={String(chk.key ?? idx)}
+                        size="small"
+                        variant="outlined"
+                        color={color}
+                        label={`${String(chk.label ?? chk.key)}: ${st}`}
+                        title={String(chk.details ?? "")}
+                      />
+                    );
+                  })}
+                </Stack>
+              ) : null}
+            </Stack>
+          </Paper>
+
+          {editorMode === "bpmnjs" ? (
+            <BpmnJsModeler
+              xml={xml}
+              onChange={(nextXml) => {
+                setXml(nextXml);
+                setProcessDef(
+                  parseBpmnXmlToProcessDefinition(nextXml, {
+                    id: modelId,
+                    key: String(model.model_key ?? modelId),
+                    name: String(model.name ?? modelId),
+                  }),
+                );
+              }}
+              diagnostics={draftDiagnostics}
+              onSaveDraft={saveDraft}
+              onValidateDraft={validateDraft}
+            />
+          ) : null}
+
+          {editorMode === "cmmnjs" ? (
+            <CmmnJsModeler xml={cmmnXml} onChange={setCmmnXml} />
+          ) : null}
+
+          {editorMode === "modeler" ? (
+            <ModelerModule
+              currentProcess={processDef}
+              onUpdateProcess={handleUpdateProcess}
+              processes={processListForModeler}
+              onSelectProcess={(key) => {
+                const match = modelRows.find((m) => String(m.model_key ?? m.id) === key);
+                if (match && typeof match.id === "string") setModelId(match.id);
+              }}
+              selectedModelId={modelId}
+              selectedVersionId={versionId || (typeof versionRows[0]?.id === "string" ? versionRows[0].id : "")}
+              latestDeploymentId={deploymentId || (typeof deploymentRows[0]?.id === "string" ? deploymentRows[0].id : "")}
+              diagnostics={draftDiagnostics}
+              versions={modelerVersions}
+              onSaveDraft={saveDraft}
+              onValidateDraft={validateDraft}
+              onOpenCompare={() => {
+                setCompareMode("versions");
+                setCompareOpen(true);
+              }}
+              onOpenKeyProfiles={() => {
+                setKeywordProfilesScoped(true);
+                setShowKeywordProfiles(true);
+              }}
+              onSaveDmnDecision={handleSaveDmnDecision}
+              onDeployToEngine={async (req) => {
+                if (req.action === "DEPLOY") {
+                  await deploy(req.processModelId || modelId, req.versionId || versionId, req.environment || environment);
+                } else {
+                  await rollback(req.deploymentId || deploymentId);
+                }
+              }}
+            />
+          ) : null}
+
+          {editorMode === "source" ? (
+            <SectionCard title="BPMN 2.0 XML Source" subtitle="Direct OMG BPMN 2.0 XML editing">
+              <TextField
+                label="BPMN XML"
+                multiline
+                minRows={16}
+                fullWidth
+                size="small"
+                inputProps={{ "aria-label": "BPMN XML draft", style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } }}
+                value={xml}
+                onChange={(e) => setXml(e.target.value)}
+              />
+            </SectionCard>
           ) : null}
         </Stack>
-      </Paper>
-
-      {/* Main Editor Surface: Full Prototype BPMN 2.0 & DMN 1.3 Modeler IDE (default) */}
-      {editorMode === "modeler" ? (
-        <ModelerModule
-          currentProcess={processDef}
-          onUpdateProcess={handleUpdateProcess}
-          processes={processListForModeler}
-          onSelectProcess={(key) => {
-            const match = modelRows.find((m) => String(m.model_key ?? m.id) === key);
-            if (match && typeof match.id === "string") setModelId(match.id);
-          }}
-          selectedModelId={modelId}
-          selectedVersionId={versionId || (typeof versionRows[0]?.id === "string" ? versionRows[0].id : "")}
-          latestDeploymentId={deploymentId || (typeof deploymentRows[0]?.id === "string" ? deploymentRows[0].id : "")}
-          diagnostics={draftDiagnostics}
-          versions={modelerVersions}
-          onSaveDraft={modelId ? saveDraft : undefined}
-          onValidateDraft={modelId ? validateDraft : undefined}
-          onOpenCompare={
-            modelId
-              ? () => {
-                  setCompareMode("versions");
-                  setCompareOpen(true);
-                }
-              : undefined
-          }
-          onOpenKeyProfiles={() => {
-            setKeywordProfilesScoped(true);
-            setShowKeywordProfiles(true);
-          }}
-          onSaveDmnDecision={handleSaveDmnDecision}
-          onDeployToEngine={async (req) => {
-            if (req.action === "DEPLOY") {
-              await deploy(req.processModelId || modelId, req.versionId || versionId, req.environment || environment);
-            } else {
-              await rollback(req.deploymentId || deploymentId);
-            }
-          }}
-        />
-      ) : null}
+      )}
 
       <BpmnCompareModal
         open={compareOpen}
@@ -707,40 +938,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
         onClose={() => setShowKeywordProfiles(false)}
       />
 
-      {editorMode === "bpmnjs" ? (
-        <BpmnJsModeler
-          xml={xml}
-          onChange={(nextXml) => {
-            setXml(nextXml);
-            setProcessDef(
-              parseBpmnXmlToProcessDefinition(nextXml, {
-                id: modelId,
-                key: String(model.model_key ?? modelId),
-                name: String(model.name ?? modelId),
-              }),
-            );
-          }}
-          diagnostics={draftDiagnostics}
-          onSaveDraft={modelId ? saveDraft : undefined}
-          onValidateDraft={modelId ? validateDraft : undefined}
-        />
-      ) : null}
-
-      {editorMode === "source" ? (
-        <SectionCard title="BPMN 2.0 XML Source" subtitle="Direct OMG BPMN 2.0 XML editing">
-          <TextField
-            label="BPMN XML"
-            multiline
-            minRows={16}
-            fullWidth
-            size="small"
-            inputProps={{ "aria-label": "BPMN XML draft", style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } }}
-            value={xml}
-            onChange={(e) => setXml(e.target.value)}
-          />
-        </SectionCard>
-      ) : null}
-
       {/* Draft Lifecycle, Immutable Versions & Deployments Panel */}
       {modelId ? (
         <Stack spacing={2}>
@@ -756,13 +953,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                 <Button type="button" variant="contained" size="small" disabled={!draft.revision} onClick={() => void saveDraft().catch(() => undefined)}>
                   Save draft
                 </Button>
-                <input
-                  ref={updateDraftInputRef}
-                  type="file"
-                  accept=".bpmn,.xml"
-                  style={{ display: "none" }}
-                  onChange={(e) => void handleImportBpmnFile(e, "update-draft")}
-                />
                 <Button type="button" variant="outlined" size="small" disabled={!draft.revision} onClick={() => updateDraftInputRef.current?.click()}>
                   Import &amp; Update Draft (.bpmn)
                 </Button>

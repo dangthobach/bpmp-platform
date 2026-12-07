@@ -1011,7 +1011,7 @@ services:
       BPMP_COMPILER_TLS_CERT: "/runtime/secrets/tls.pem"
       BPMP_COMPILER_TLS_KEY: "/runtime/secrets/tls-key.pem"
       BPMP_COMPILER_CLIENT_CA: "/runtime/secrets/ca.pem"
-      BPMP_COMPILER_AUTHORIZED_CLIENT_CERTIFICATE_SHA256: "39702df778f3dcf029d2d880bb525b49de3bf7ebdc36c00e152cb88bdf0509fe"
+      BPMP_COMPILER_AUTHORIZED_CLIENT_CERTIFICATE_SHA256: "6bc0b4e84ba70e35dcacaca3e63e9ae1c9f6059e09bf568a58dc416d0ed5bed3"
       BPMP_COMPILER_WIR_SIGNING_KEY: "/runtime/secrets/wir-private.key"
       BPMP_COMPILER_ARTIFACT_DIRECTORY: "/tmp/wir-artifacts"
     volumes:
