@@ -141,7 +141,7 @@ type Repository interface {
 	GetView(context.Context, uuid.UUID, uuid.UUID) (CaseView, error)
 	Timeline(context.Context, uuid.UUID, uuid.UUID, int64, int) ([]TimelineEntry, error)
 	ProcessEvents(context.Context, uuid.UUID, uuid.UUID, int64, int) (ProcessEventPage, error)
-	Search(context.Context, uuid.UUID, string, time.Time, uuid.UUID, int) (SearchPage, error)
+	Search(context.Context, uuid.UUID, string, string, time.Time, uuid.UUID, int) (SearchPage, error)
 }
 
 type Service struct {
@@ -251,11 +251,12 @@ func (s *Service) ProcessEvents(ctx context.Context, tenantID, caseID uuid.UUID,
 	return s.repo.ProcessEvents(ctx, tenantID, caseID, afterSequence, limit)
 }
 
-func (s *Service) Search(ctx context.Context, tenantID uuid.UUID, customerRef string, beforeCreatedAt time.Time, beforeID uuid.UUID, limit int) (SearchPage, error) {
+func (s *Service) Search(ctx context.Context, tenantID uuid.UUID, customerRef, projectID string, beforeCreatedAt time.Time, beforeID uuid.UUID, limit int) (SearchPage, error) {
 	customerRef = strings.TrimSpace(customerRef)
-	if tenantID == uuid.Nil || len(customerRef) > 256 || limit < 1 || limit > 100 ||
+	projectID = strings.TrimSpace(projectID)
+	if tenantID == uuid.Nil || len(customerRef) > 256 || len(projectID) > 128 || limit < 1 || limit > 100 ||
 		(beforeCreatedAt.IsZero() != (beforeID == uuid.Nil)) {
 		return SearchPage{}, ErrInvalid
 	}
-	return s.repo.Search(ctx, tenantID, customerRef, beforeCreatedAt, beforeID, limit)
+	return s.repo.Search(ctx, tenantID, customerRef, projectID, beforeCreatedAt, beforeID, limit)
 }

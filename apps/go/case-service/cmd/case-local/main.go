@@ -279,7 +279,7 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "invalid_limit")
 		return
 	}
-	page, err := h.service.Search(r.Context(), tenant, r.URL.Query().Get("customer_ref"), beforeAt, beforeID, limit)
+	page, err := h.service.Search(r.Context(), tenant, r.URL.Query().Get("customer_ref"), r.URL.Query().Get("project_id"), beforeAt, beforeID, limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return

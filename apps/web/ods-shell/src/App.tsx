@@ -3,6 +3,7 @@ import { createCallApi } from "@ods/call-api";
 import {
   buildCaseIntakeUrl,
   persistCaseIntakeLaunchContext,
+  readCaseIntakeLaunchContext,
   type CaseIntakeLaunchContext,
   type PlatformServices,
   type PlatformSession,
@@ -15,7 +16,7 @@ import { loadCatalog } from "./federation/catalog";
 import { createCatalogSignatureVerifier } from "./federation/signature";
 import { federationRuntime } from "./federation/runtime";
 import { RemoteSlot } from "./federation/RemoteSlot";
-import { filterRemotesByCapabilities, navigateShell, resolveRemoteForPath } from "./navigation";
+import { filterRemotesByCapabilities, navigateShell, resolveRemoteForIntakeLaunch } from "./navigation";
 import { WorkspaceSidebar, formatRemoteName } from "./components/WorkspaceSidebar";
 import { WorkspaceNavbar, type NavbarProjectOption } from "./components/WorkspaceNavbar";
 
@@ -58,6 +59,10 @@ export function App(): ReactNode {
   const launchCaseIntake = (context: CaseIntakeLaunchContext, targetPath: string) => {
     if (context.projectId) {
       setActiveProjectId(context.projectId);
+    }
+    const targetRemote = resolveRemoteForIntakeLaunch(availableRemotesMemo, targetPath, context.mfeRemoteName);
+    if (targetRemote) {
+      setActiveRemote(targetRemote.name);
     }
     persistCaseIntakeLaunchContext(context);
     const url = buildCaseIntakeUrl(targetPath, context);
@@ -194,11 +199,8 @@ export function App(): ReactNode {
   } else {
     const remotes = availableRemotesMemo;
     availableRemotes = remotes;
-    const intakeRemote = currentPath === "/intake" || currentPath.startsWith("/intake/")
-      ? remotes.find((remote) => remote.name === "case-mfe")
-      : undefined;
-    const selected = intakeRemote
-      ?? resolveRemoteForPath(remotes, currentPath)
+    const launchContext = readCaseIntakeLaunchContext();
+    const selected = resolveRemoteForIntakeLaunch(remotes, currentPath, launchContext?.mfeRemoteName)
       ?? remotes.find((remote) => remote.name === activeRemote)
       ?? remotes[0];
     selectedRemoteName = selected?.name;

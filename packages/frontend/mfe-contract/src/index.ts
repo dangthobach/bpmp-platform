@@ -21,6 +21,7 @@ export interface CaseIntakeLaunchContext {
   projectId: string;
   workflowType: string;
   workflowVersion: string;
+  mfeRemoteName?: string;
   intakeFormKey?: string;
   slaPolicyRef?: string;
   intakeConfig?: Record<string, unknown>;
@@ -47,6 +48,7 @@ export function buildCaseIntakeUrl(basePath: string, context: CaseIntakeLaunchCo
   if (context.projectId) params.set("projectId", context.projectId);
   params.set("workflowType", context.workflowType);
   params.set("workflowVersion", context.workflowVersion);
+  if (context.mfeRemoteName) params.set("mfeRemoteName", context.mfeRemoteName);
   if (context.intakeFormKey) params.set("intakeFormKey", context.intakeFormKey);
   if (context.slaPolicyRef) params.set("slaPolicyRef", context.slaPolicyRef);
   if (context.returnTo) params.set("returnTo", context.returnTo);
@@ -79,6 +81,7 @@ export function readCaseIntakeLaunchContext(search?: string): CaseIntakeLaunchCo
   const workflowType = params.get("workflowType") ?? stored.workflowType ?? "";
   const workflowVersion = params.get("workflowVersion") ?? stored.workflowVersion ?? "";
   if (!workflowType || !workflowVersion) return null;
+  const mfeRemoteName = params.get("mfeRemoteName") ?? stored.mfeRemoteName;
   const intakeFormKey = params.get("intakeFormKey") ?? stored.intakeFormKey;
   const slaPolicyRef = params.get("slaPolicyRef") ?? stored.slaPolicyRef;
   return {
@@ -89,6 +92,7 @@ export function readCaseIntakeLaunchContext(search?: string): CaseIntakeLaunchCo
     projectId: params.get("projectId") ?? stored.projectId ?? "",
     workflowType,
     workflowVersion,
+    ...(mfeRemoteName ? { mfeRemoteName } : {}),
     ...(intakeFormKey ? { intakeFormKey } : {}),
     ...(slaPolicyRef ? { slaPolicyRef } : {}),
     ...(stored.intakeConfig ? { intakeConfig: stored.intakeConfig } : {}),

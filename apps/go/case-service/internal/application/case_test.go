@@ -27,7 +27,7 @@ func (*recordingRepo) Timeline(context.Context, uuid.UUID, uuid.UUID, int64, int
 func (*recordingRepo) ProcessEvents(context.Context, uuid.UUID, uuid.UUID, int64, int) (ProcessEventPage, error) {
 	return ProcessEventPage{}, ErrNotFound
 }
-func (*recordingRepo) Search(context.Context, uuid.UUID, string, time.Time, uuid.UUID, int) (SearchPage, error) {
+func (*recordingRepo) Search(context.Context, uuid.UUID, string, string, time.Time, uuid.UUID, int) (SearchPage, error) {
 	return SearchPage{}, nil
 }
 

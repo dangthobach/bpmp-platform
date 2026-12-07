@@ -77,6 +77,7 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     setListLoading(true);
     const params = new URLSearchParams({ limit: "25" });
     if (filter) params.set("customer_ref", filter);
+    if (platform.activeProjectId) params.set("project_id", platform.activeProjectId);
     if (cursor) { params.set("before_created_at", cursor.at); params.set("before_id", cursor.id); }
     const result = await platform.callApi<SearchPage>({ method: "GET", path: `/v1/customer-cases?${params}` });
     if (requestID !== listRequestID.current) return;
@@ -85,7 +86,7 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     setList(result.data.cases ?? []);
     setNext(result.data.next_created_at && result.data.next_id ? { at: result.data.next_created_at, id: result.data.next_id } : null);
     setError("");
-  }, [platform, filter, cursor]);
+  }, [platform, platform.activeProjectId, filter, cursor]);
 
   const goToNextPage = () => {
     if (listLoading || !next) return;

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -14,12 +15,14 @@ var ErrBeforeEngineSubmit = errors.New("workflow start failed before Engine subm
 type StartJob struct {
 	TenantID        uuid.UUID
 	CaseID          uuid.UUID
+	ProjectID       string
 	CommandID       uuid.UUID
 	LeaseToken      uuid.UUID
 	ActorID         string
 	CorrelationID   string
 	WorkflowType    string
 	WorkflowVersion string
+	IntakePayload   json.RawMessage
 	Attempts        int
 }
 

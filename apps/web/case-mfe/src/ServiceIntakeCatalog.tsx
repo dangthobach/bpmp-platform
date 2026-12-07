@@ -258,6 +258,7 @@ export function ServiceIntakeCatalog({
         projectId: offering.project_id ?? "",
         workflowType: ver.workflow_type,
         workflowVersion: ver.workflow_version,
+        mfeRemoteName: remoteName,
         ...(ver.intake_form_key ? { intakeFormKey: ver.intake_form_key } : {}),
         ...(ver.sla_policy_ref ? { slaPolicyRef: ver.sla_policy_ref } : {}),
         ...(ver.intake_config ? { intakeConfig: ver.intake_config } : {}),

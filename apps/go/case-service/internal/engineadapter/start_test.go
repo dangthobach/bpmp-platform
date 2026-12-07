@@ -95,6 +95,53 @@ func TestStartAdapterKeepsEngineIdentityAndRefreshesProof(t *testing.T) {
 	}
 }
 
+func TestStartAdapterPropagatesProjectIDAndIntakeVariables(t *testing.T) {
+	now := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
+	job := application.StartJob{
+		TenantID:        uuid.New(),
+		CaseID:          uuid.New(),
+		ProjectID:       "proj-retail-loan",
+		ActorID:         uuid.NewString(),
+		CorrelationID:   "corr-vars-1",
+		WorkflowType:    "retail_loan",
+		WorkflowVersion: "2",
+		IntakePayload:   []byte(`{"approved_fast_track":true,"currency":"VND","loan_amount":500000000,"rate":7.5}`),
+	}
+	job.CommandID = job.CaseID
+	provider := &credentialsStub{now: now}
+	client := &engineStub{}
+	adapter, err := New(client, provider, "case-service", func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = adapter.StartWorkflow(context.Background(), job); err != nil {
+		t.Fatalf("StartWorkflow failed: %v", err)
+	}
+	if len(client.commands) != 1 {
+		t.Fatalf("expected 1 command, got %d", len(client.commands))
+	}
+	cmd := client.commands[0]
+	if cmd.GetProjectId() != "proj-retail-loan" {
+		t.Fatalf("expected project_id proj-retail-loan, got %q", cmd.GetProjectId())
+	}
+	vars := cmd.GetStartWorkflow().GetInitialVariables()
+	if len(vars) != 4 {
+		t.Fatalf("expected 4 initial variables, got %d", len(vars))
+	}
+	if vars[0].GetName() != "approved_fast_track" || !vars[0].GetBooleanValue() {
+		t.Fatalf("unexpected var[0]: %+v", vars[0])
+	}
+	if vars[1].GetName() != "currency" || vars[1].GetStringValue() != "VND" {
+		t.Fatalf("unexpected var[1]: %+v", vars[1])
+	}
+	if vars[2].GetName() != "loan_amount" || vars[2].GetIntegerValue() != 500000000 {
+		t.Fatalf("unexpected var[2]: %+v", vars[2])
+	}
+	if vars[3].GetName() != "rate" || vars[3].GetFloatValue() != 7.5 {
+		t.Fatalf("unexpected var[3]: %+v", vars[3])
+	}
+}
+
 func TestStartAdapterRejectsWrongProofScopeAndReceipt(t *testing.T) {
 	now := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
 	job := application.StartJob{TenantID: uuid.New(), CaseID: uuid.New(), ActorID: uuid.NewString(),

@@ -28,9 +28,35 @@ export function resolveRemoteForPath(
   remotes: readonly RemoteCatalogEntry[],
   pathname: string,
 ): RemoteCatalogEntry | undefined {
-  return remotes
+  const byBase = remotes
     .filter((remote) => remote.routeBasePath !== undefined && pathMatchesBase(pathname, remote.routeBasePath))
     .sort((left, right) => (right.routeBasePath?.length ?? 0) - (left.routeBasePath?.length ?? 0))[0];
+  if (byBase) return byBase;
+
+  // Dynamic federated MFE mount convention: /mfe/<remote-name> or /mfe/<remote-name>/...
+  if (pathname.startsWith("/mfe/")) {
+    const segment = pathname.slice("/mfe/".length).split("/")[0]?.trim();
+    if (segment) {
+      return remotes.find((remote) => remote.name === segment);
+    }
+  }
+  return undefined;
+}
+
+export function resolveRemoteForIntakeLaunch(
+  remotes: readonly RemoteCatalogEntry[],
+  pathname: string,
+  launchRemoteName?: string,
+): RemoteCatalogEntry | undefined {
+  if (pathname === "/intake" || pathname.startsWith("/intake/")) {
+    return remotes.find((remote) => remote.name === "case-mfe");
+  }
+  const byPath = resolveRemoteForPath(remotes, pathname);
+  if (byPath) return byPath;
+  if (launchRemoteName) {
+    return remotes.find((remote) => remote.name === launchRemoteName);
+  }
+  return undefined;
 }
 
 const ADMIN_ROLE_SET = new Set(["ADMIN", "SUPER_ADMIN"]);

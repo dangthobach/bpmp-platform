@@ -1,11 +1,15 @@
 package engineadapter
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
@@ -59,12 +63,13 @@ func (a *Adapter) StartWorkflow(parent context.Context, job application.StartJob
 		return errors.Join(application.ErrBeforeEngineSubmit, err)
 	}
 	identity := job.CaseID.String()
+	initialVars := intakePayloadToVariables(job.IntakePayload)
 	envelope := &enginev1.CommandEnvelope{
-		TenantId: job.TenantID.String(), InstanceId: identity, CommandId: identity, IdempotencyKey: identity,
+		TenantId: job.TenantID.String(), ProjectId: strings.TrimSpace(job.ProjectID), InstanceId: identity, CommandId: identity, IdempotencyKey: identity,
 		CorrelationId: job.CorrelationID, ActorId: job.ActorID, WorkflowType: job.WorkflowType,
 		WorkflowVersion: job.WorkflowVersion, OccurredAtEpochMs: uint64(now.UnixMilli()),
 		EncryptionKeyScope: credentials.EncryptionKeyScope,
-		Command:            &enginev1.CommandEnvelope_StartWorkflow{StartWorkflow: &enginev1.StartWorkflow{}},
+		Command:            &enginev1.CommandEnvelope_StartWorkflow{StartWorkflow: &enginev1.StartWorkflow{InitialVariables: initialVars}},
 		AuthorizationContext: &authv1.AuthorizationContext{
 			TenantId: job.TenantID.String(), CommandId: identity, CorrelationId: job.CorrelationID,
 			EvaluatedAtEpochMs: uint64(now.UnixMilli()),
@@ -83,6 +88,68 @@ func (a *Adapter) StartWorkflow(parent context.Context, job application.StartJob
 		return errors.New("Engine returned an invalid workflow-start receipt")
 	}
 	return nil
+}
+
+func intakePayloadToVariables(raw json.RawMessage) []*enginev1.WorkflowVariable {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "{}" || string(trimmed) == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var payload map[string]any
+	if err := dec.Decode(&payload); err != nil || len(payload) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(payload))
+	for k := range payload {
+		if strings.TrimSpace(k) != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	vars := make([]*enginev1.WorkflowVariable, 0, len(keys))
+	for _, k := range keys {
+		v := payload[k]
+		switch typed := v.(type) {
+		case nil:
+			vars = append(vars, &enginev1.WorkflowVariable{
+				Name:  k,
+				Value: &enginev1.WorkflowVariable_NullValue{NullValue: true},
+			})
+		case bool:
+			vars = append(vars, &enginev1.WorkflowVariable{
+				Name:  k,
+				Value: &enginev1.WorkflowVariable_BooleanValue{BooleanValue: typed},
+			})
+		case json.Number:
+			if i, err := typed.Int64(); err == nil {
+				vars = append(vars, &enginev1.WorkflowVariable{
+					Name:  k,
+					Value: &enginev1.WorkflowVariable_IntegerValue{IntegerValue: i},
+				})
+			} else if f, err := typed.Float64(); err == nil {
+				vars = append(vars, &enginev1.WorkflowVariable{
+					Name:  k,
+					Value: &enginev1.WorkflowVariable_FloatValue{FloatValue: f},
+				})
+			}
+		case string:
+			vars = append(vars, &enginev1.WorkflowVariable{
+				Name:  k,
+				Value: &enginev1.WorkflowVariable_StringValue{StringValue: typed},
+			})
+		default:
+			encoded, err := json.Marshal(typed)
+			if err == nil {
+				vars = append(vars, &enginev1.WorkflowVariable{
+					Name:  k,
+					Value: &enginev1.WorkflowVariable_StringValue{StringValue: string(encoded)},
+				})
+			}
+		}
+	}
+	return vars
 }
 
 func validateCredentials(value StartCredentials, job application.StartJob, workloadID string, now time.Time) error {

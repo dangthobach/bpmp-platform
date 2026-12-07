@@ -82,7 +82,7 @@ func (s *Store) ProcessEvents(ctx context.Context, tenantID, caseID uuid.UUID, a
 	return page, nil
 }
 
-func (s *Store) Search(ctx context.Context, tenantID uuid.UUID, customerRef string, beforeCreatedAt time.Time, beforeID uuid.UUID, limit int) (application.SearchPage, error) {
+func (s *Store) Search(ctx context.Context, tenantID uuid.UUID, customerRef, projectID string, beforeCreatedAt time.Time, beforeID uuid.UUID, limit int) (application.SearchPage, error) {
 	var before any
 	if !beforeCreatedAt.IsZero() {
 		before = beforeCreatedAt
@@ -91,8 +91,9 @@ func (s *Store) Search(ctx context.Context, tenantID uuid.UUID, customerRef stri
 		workflow_type,workflow_version,COALESCE(intake_payload,'{}'::jsonb),
 		business_status,orchestration_status,COALESCE(workflow_instance_id,''),row_version,created_at,updated_at
 		FROM customer_cases WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR customer_ref=$2)
-		AND ($3::timestamptz IS NULL OR (created_at,id)<($3,$4))
-		ORDER BY created_at DESC,id DESC LIMIT $5`, tenantID, customerRef, before, beforeID, limit+1)
+		AND ($3='' OR project_id=$3)
+		AND ($4::timestamptz IS NULL OR (created_at,id)<($4,$5))
+		ORDER BY created_at DESC,id DESC LIMIT $6`, tenantID, customerRef, projectID, before, beforeID, limit+1)
 	if err != nil {
 		return application.SearchPage{}, err
 	}

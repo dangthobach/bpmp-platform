@@ -338,7 +338,7 @@ func TestCreateCaseIdempotencyAndTransactionalOutbox(t *testing.T) {
 	var beforeAt time.Time
 	var beforeID uuid.UUID
 	for len(seen) < 3 {
-		page, searchErr := service.Search(ctx, tenant, request.CustomerRef, beforeAt, beforeID, 1)
+		page, searchErr := service.Search(ctx, tenant, request.CustomerRef, "", beforeAt, beforeID, 1)
 		if searchErr != nil || len(page.Cases) != 1 || seen[page.Cases[0].ID] {
 			t.Fatalf("Case keyset search failed: page=%+v err=%v", page, searchErr)
 		}
@@ -351,7 +351,7 @@ func TestCreateCaseIdempotencyAndTransactionalOutbox(t *testing.T) {
 	if len(seen) != 3 {
 		t.Fatalf("Case search lost a result: %v", seen)
 	}
-	otherTenantPage, err := service.Search(ctx, uuid.New(), request.CustomerRef, time.Time{}, uuid.Nil, 10)
+	otherTenantPage, err := service.Search(ctx, uuid.New(), request.CustomerRef, "", time.Time{}, uuid.Nil, 10)
 	if err != nil || len(otherTenantPage.Cases) != 0 {
 		t.Fatalf("cross-tenant search leaked cases: page=%+v err=%v", otherTenantPage, err)
 	}

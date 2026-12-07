@@ -21,12 +21,14 @@ func (s *Store) ClaimStart(ctx context.Context, now time.Time, lease time.Durati
 		return job, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	err = tx.QueryRow(ctx, `SELECT tenant_id,case_id,command_id,actor_id,correlation_id,workflow_type,workflow_version,attempts
-		FROM workflow_start_jobs WHERE status IN ('PENDING','RECONCILING') AND next_attempt_at <= $1
-		AND (lease_until IS NULL OR lease_until <= $1)
-		ORDER BY next_attempt_at,case_id FOR UPDATE SKIP LOCKED LIMIT 1`, now).Scan(
-		&job.TenantID, &job.CaseID, &job.CommandID, &job.ActorID, &job.CorrelationID,
-		&job.WorkflowType, &job.WorkflowVersion, &job.Attempts)
+	err = tx.QueryRow(ctx, `SELECT j.tenant_id,j.case_id,COALESCE(c.project_id,''),j.command_id,j.actor_id,j.correlation_id,j.workflow_type,j.workflow_version,COALESCE(c.intake_payload,'{}'::jsonb),j.attempts
+		FROM workflow_start_jobs j
+		JOIN customer_cases c ON c.tenant_id = j.tenant_id AND c.id = j.case_id
+		WHERE j.status IN ('PENDING','RECONCILING') AND j.next_attempt_at <= $1
+		AND (j.lease_until IS NULL OR j.lease_until <= $1)
+		ORDER BY j.next_attempt_at,j.case_id FOR UPDATE OF j SKIP LOCKED LIMIT 1`, now).Scan(
+		&job.TenantID, &job.CaseID, &job.ProjectID, &job.CommandID, &job.ActorID, &job.CorrelationID,
+		&job.WorkflowType, &job.WorkflowVersion, &job.IntakePayload, &job.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return job, false, nil
 	}

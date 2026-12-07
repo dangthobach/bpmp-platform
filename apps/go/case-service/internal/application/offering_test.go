@@ -64,7 +64,7 @@ func (c *captureCaseRepo) Timeline(context.Context, uuid.UUID, uuid.UUID, int64,
 func (c *captureCaseRepo) ProcessEvents(context.Context, uuid.UUID, uuid.UUID, int64, int) (ProcessEventPage, error) {
 	return ProcessEventPage{}, nil
 }
-func (c *captureCaseRepo) Search(context.Context, uuid.UUID, string, time.Time, uuid.UUID, int) (SearchPage, error) {
+func (c *captureCaseRepo) Search(context.Context, uuid.UUID, string, string, time.Time, uuid.UUID, int) (SearchPage, error) {
 	return SearchPage{}, nil
 }
 

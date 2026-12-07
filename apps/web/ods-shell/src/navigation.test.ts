@@ -6,6 +6,7 @@ import {
   filterRemotesByCapabilities,
   navigateShell,
   pathMatchesBase,
+  resolveRemoteForIntakeLaunch,
   resolveRemoteForPath,
 } from "./navigation";
 
@@ -44,6 +45,31 @@ describe("Shell route resolution", () => {
     expect(pathMatchesBase("/tasks-old", "/tasks")).toBe(false);
     expect(resolveRemoteForPath(remotes, "/tasks-old")).toBeUndefined();
     expect(resolveRemoteForPath(remotes, "/notifications-legacy")).toBeUndefined();
+  });
+
+  it("resolves dynamic /mfe/<remoteName> paths and federated intake launch contexts", () => {
+    const dynamicRemotes = [
+      ...remotes,
+      {
+        name: "retail-loan-mfe",
+        entry: "https://assets.example/retail-loan-mfe/mf-manifest.json",
+        exposedModule: "route",
+        contractVersion: "1.0",
+        minShellVersion: "1.0",
+        requiredCapabilities: ["case.create"],
+      },
+    ];
+    expect(resolveRemoteForPath(dynamicRemotes, "/mfe/retail-loan-mfe/cases/new")).toMatchObject({
+      name: "retail-loan-mfe",
+    });
+    expect(resolveRemoteForIntakeLaunch(dynamicRemotes, "/intake")).toMatchObject({
+      name: "case-mfe",
+    });
+    expect(
+      resolveRemoteForIntakeLaunch(dynamicRemotes, "/custom-loan/new", "retail-loan-mfe"),
+    ).toMatchObject({
+      name: "retail-loan-mfe",
+    });
   });
 
   it("gates catalog remotes by granted capabilities when session capability set is provided", () => {

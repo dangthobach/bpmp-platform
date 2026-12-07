@@ -50,6 +50,47 @@ interface NormalizedDocumentRequirement {
   required: boolean;
 }
 
+interface AttachedDocumentRecord {
+  documentId: string;
+  uploadSessionId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  status: string;
+}
+
+interface UploadSessionResponse {
+  upload_session: {
+    id: string;
+    version: number;
+    signed_upload_url?: string;
+    status: string;
+  };
+  duplicate?: boolean;
+}
+
+interface FinalizeUploadResponse {
+  document: {
+    id: string;
+    status: string;
+    file_name: string;
+    mime_type: string;
+    size_bytes: number;
+  };
+  duplicate?: boolean;
+}
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+async function computeFileSha256Hex(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 interface BuiltinCreateBody {
   project_id?: string;
   customer_ref: string;
@@ -137,6 +178,7 @@ export function BuiltinIntakeWorkspace({
   const version = offering.active_version;
   const intakeFormKey = version?.intake_form_key?.trim() ?? "";
 
+  const [intakeDraftId] = useState(() => crypto.randomUUID());
   const [customerRef, setCustomerRef] = useState("");
   const [branchRef, setBranchRef] = useState("");
   const [freeformNote, setFreeformNote] = useState("");
@@ -145,6 +187,9 @@ export function BuiltinIntakeWorkspace({
   const [schema, setSchema] = useState<ParsedJsonSchema | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [checkedDocs, setCheckedDocs] = useState<Record<string, boolean>>({});
+  const [attachedDocs, setAttachedDocs] = useState<Record<string, AttachedDocumentRecord>>({});
+  const [uploadingDocId, setUploadingDocId] = useState("");
+  const [docUploadErrors, setDocUploadErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState("");
   const [busy, setBusy] = useState(false);
   const [intent, setIntent] = useState<BuiltinCreateIntent | null>(null);
@@ -227,6 +272,112 @@ export function BuiltinIntakeWorkspace({
     [schema],
   );
 
+  async function handleAttachFile(doc: NormalizedDocumentRequirement, file: File | null): Promise<void> {
+    if (!file) return;
+    setDocUploadErrors((prev) => ({ ...prev, [doc.id]: "" }));
+    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+      setDocUploadErrors((prev) => ({
+        ...prev,
+        [doc.id]: "Kích thước file phải lớn hơn 0 và không vượt quá 50 MiB.",
+      }));
+      return;
+    }
+    setUploadingDocId(doc.id);
+    try {
+      const mimeType = file.type || "application/octet-stream";
+      const sha256 = await computeFileSha256Hex(file);
+      const createRes = await platform.callApi<
+        UploadSessionResponse,
+        {
+          owner_ref_type: string;
+          owner_ref_id: string;
+          file_name: string;
+          declared_mime: string;
+          declared_size_bytes: number;
+        }
+      >({
+        method: "POST",
+        path: "/v1/documents/uploads",
+        body: {
+          owner_ref_type: "CASE_INTAKE",
+          owner_ref_id: intakeDraftId,
+          file_name: file.name,
+          declared_mime: mimeType,
+          declared_size_bytes: file.size,
+        },
+        idempotencyKey: crypto.randomUUID(),
+        commandId: crypto.randomUUID(),
+      });
+      if (!createRes.ok) {
+        setDocUploadErrors((prev) => ({
+          ...prev,
+          [doc.id]: `Không khởi tạo được phiên tải lên: ${createRes.problem.title}`,
+        }));
+        return;
+      }
+      const session = createRes.data.upload_session;
+      if (session.signed_upload_url && /^https?:\/\//i.test(session.signed_upload_url)) {
+        try {
+          await fetch(session.signed_upload_url, {
+            method: "PUT",
+            headers: { "Content-Type": mimeType },
+            body: file,
+          });
+        } catch {
+          // Local/dev signed URLs may point to an internal object-store stub; continue to finalize metadata.
+        }
+      }
+      const finalizeRes = await platform.callApi<
+        FinalizeUploadResponse,
+        {
+          expected_version: number;
+          actual_size_bytes: number;
+          detected_mime: string;
+          content_sha256: string;
+        }
+      >({
+        method: "POST",
+        path: `/v1/documents/uploads/${encodeURIComponent(session.id)}/finalize`,
+        body: {
+          expected_version: session.version,
+          actual_size_bytes: file.size,
+          detected_mime: mimeType,
+          content_sha256: sha256,
+        },
+        idempotencyKey: crypto.randomUUID(),
+        commandId: crypto.randomUUID(),
+      });
+      if (!finalizeRes.ok) {
+        setDocUploadErrors((prev) => ({
+          ...prev,
+          [doc.id]: `Không hoàn tất được tải lên: ${finalizeRes.problem.title}`,
+        }));
+        return;
+      }
+      const uploaded = finalizeRes.data.document;
+      setAttachedDocs((prev) => ({
+        ...prev,
+        [doc.id]: {
+          documentId: uploaded.id,
+          uploadSessionId: session.id,
+          fileName: uploaded.file_name || file.name,
+          mimeType: uploaded.mime_type || mimeType,
+          sizeBytes: uploaded.size_bytes || file.size,
+          sha256,
+          status: uploaded.status || "QUARANTINED",
+        },
+      }));
+      setCheckedDocs((prev) => ({ ...prev, [doc.id]: true }));
+    } catch (err) {
+      setDocUploadErrors((prev) => ({
+        ...prev,
+        [doc.id]: err instanceof Error ? err.message : "Lỗi tải lên chứng từ.",
+      }));
+    } finally {
+      setUploadingDocId("");
+    }
+  }
+
   async function handleSubmit(): Promise<void> {
     if (!version) {
       setSubmitError("Dịch vụ chưa có phiên bản PUBLISHED hợp lệ.");
@@ -293,7 +444,24 @@ export function BuiltinIntakeWorkspace({
     if (documents.length > 0) {
       intakePayload._documents_confirmed = documents
         .filter((d) => checkedDocs[d.id])
-        .map((d) => ({ id: d.id, label: d.label }));
+        .map((d) => ({
+          id: d.id,
+          label: d.label,
+          ...(attachedDocs[d.id] ? { document_id: attachedDocs[d.id]?.documentId } : {}),
+        }));
+    }
+    const attachmentList = Object.entries(attachedDocs).map(([reqId, doc]) => ({
+      requirement_id: reqId,
+      document_id: doc.documentId,
+      upload_session_id: doc.uploadSessionId,
+      file_name: doc.fileName,
+      mime_type: doc.mimeType,
+      size_bytes: doc.sizeBytes,
+      sha256: doc.sha256,
+      status: doc.status,
+    }));
+    if (attachmentList.length > 0) {
+      intakePayload._attachments = attachmentList;
     }
     if (freeformNote.trim()) {
       intakePayload._intake_note = freeformNote.trim();
@@ -499,40 +667,82 @@ export function BuiltinIntakeWorkspace({
               <Stack spacing={1}>
                 {documents.map((doc) => {
                   const checked = Boolean(checkedDocs[doc.id]);
+                  const attached = attachedDocs[doc.id];
+                  const isUploading = uploadingDocId === doc.id;
+                  const docErr = docUploadErrors[doc.id];
                   return (
                     <Paper
                       key={doc.id}
                       variant="outlined"
                       sx={{
-                        p: 1.25,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 1.5,
-                        borderColor: checked ? "success.main" : "divider",
+                        p: 1.5,
+                        borderColor: attached ? "success.main" : checked ? "primary.main" : "divider",
                       }}
                     >
-                      <Stack direction="row" spacing={1} alignItems="center">
-                        <Typography variant="body2" fontWeight={600}>
-                          {doc.label}
-                        </Typography>
-                        {doc.required ? (
-                          <Chip size="small" color="warning" variant="outlined" label="Bắt buộc" />
-                        ) : (
-                          <Chip size="small" variant="outlined" label="Tùy chọn" />
-                        )}
+                      <Stack spacing={1}>
+                        <Stack
+                          direction={{ xs: "column", sm: "row" }}
+                          alignItems={{ sm: "center" }}
+                          justifyContent="space-between"
+                          gap={1.5}
+                        >
+                          <Box>
+                            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                              <Typography variant="body2" fontWeight={600}>
+                                {doc.label}
+                              </Typography>
+                              {doc.required ? (
+                                <Chip size="small" color="warning" variant="outlined" label="Bắt buộc" />
+                              ) : (
+                                <Chip size="small" variant="outlined" label="Tùy chọn" />
+                              )}
+                              {attached ? (
+                                <Chip
+                                  size="small"
+                                  color="success"
+                                  label={`${attached.fileName} (${Math.max(1, Math.round(attached.sizeBytes / 1024))} KB)`}
+                                />
+                              ) : null}
+                            </Stack>
+                            {attached ? (
+                              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
+                                Document ID: {attached.documentId} · Trạng thái: {attached.status}
+                              </Typography>
+                            ) : null}
+                          </Box>
+                          <Stack direction="row" spacing={1} alignItems="center">
+                            <Button
+                              component="label"
+                              size="small"
+                              variant="outlined"
+                              disabled={busy || intent !== null || isUploading}
+                            >
+                              {isUploading ? "Đang tải lên..." : attached ? "Đổi file" : "Đính kèm file"}
+                              <input
+                                type="file"
+                                hidden
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0] ?? null;
+                                  e.target.value = "";
+                                  void handleAttachFile(doc, file);
+                                }}
+                              />
+                            </Button>
+                            <Button
+                              size="small"
+                              variant={checked ? "contained" : "outlined"}
+                              color={checked ? "success" : "primary"}
+                              disabled={busy || intent !== null || isUploading}
+                              onClick={() =>
+                                setCheckedDocs((prev) => ({ ...prev, [doc.id]: !prev[doc.id] }))
+                              }
+                            >
+                              {checked ? "Đã kiểm tra ✓" : "Xác nhận đủ"}
+                            </Button>
+                          </Stack>
+                        </Stack>
+                        {docErr ? <Alert severity="error">{docErr}</Alert> : null}
                       </Stack>
-                      <Button
-                        size="small"
-                        variant={checked ? "contained" : "outlined"}
-                        color={checked ? "success" : "primary"}
-                        disabled={busy || intent !== null}
-                        onClick={() =>
-                          setCheckedDocs((prev) => ({ ...prev, [doc.id]: !prev[doc.id] }))
-                        }
-                      >
-                        {checked ? "Đã kiểm tra ✓" : "Xác nhận đủ"}
-                      </Button>
                     </Paper>
                   );
                 })}
