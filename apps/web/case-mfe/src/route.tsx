@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
+import { readCaseIntakeLaunchContext, type RemoteRouteModule, type RemoteRouteProps } from "@ods/mfe-contract";
 import { Box, Button, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, TextField, Typography } from "@ods/shared-ui";
+import { BuiltinIntakeWorkspace } from "./BuiltinIntakeWorkspace";
 import { ServiceIntakeCatalog, type IntakeOffering } from "./ServiceIntakeCatalog";
 
 interface CaseRecord {
   id: string;
+  project_id?: string;
   customer_ref: string;
   workflow_type: string;
   workflow_version: string;
+  intake_payload?: Record<string, unknown>;
   business_status: string;
   orchestration_status: string;
   workflow_instance_id?: string;
@@ -41,9 +44,10 @@ interface CreateResponse { case: CaseRecord; duplicate: boolean }
 interface CreateIntent { body: { customer_ref: string; workflow_type: string; workflow_version: string; offering_version_id?: string }; key: string; commandId: string }
 
 function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
-  const [activeView, setActiveView] = useState<"intake" | "cases">(() =>
+  const [activeView, setActiveView] = useState<"intake" | "builtin" | "cases">(() =>
     typeof window !== "undefined" && window.location.pathname.startsWith("/intake") ? "intake" : "cases",
   );
+  const [selectedBuiltinOffering, setSelectedBuiltinOffering] = useState<IntakeOffering | null>(null);
   const [customerRef, setCustomerRef] = useState("");
   const [filter, setFilter] = useState("");
   const [offerings, setOfferings] = useState<OfferingSummary[]>([]);
@@ -141,9 +145,36 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
   useEffect(() => {
     const syncView = () => {
-      if (window.location.pathname.startsWith("/intake")) setActiveView("intake");
-      else if (window.location.pathname.startsWith("/cases")) setActiveView("cases");
+      if (window.location.pathname.startsWith("/intake")) {
+        setActiveView("intake");
+        return;
+      }
+      if (window.location.pathname.startsWith("/cases/new")) {
+        const ctx = readCaseIntakeLaunchContext();
+        if (ctx) {
+          setSelectedBuiltinOffering({
+            id: ctx.offeringId,
+            ...(ctx.projectId ? { project_id: ctx.projectId } : {}),
+            code: ctx.offeringCode,
+            name: ctx.offeringName,
+            status: "ACTIVE",
+            active_version: {
+              id: ctx.offeringVersionId,
+              version_number: 1,
+              workflow_type: ctx.workflowType,
+              workflow_version: ctx.workflowVersion,
+              ...(ctx.intakeFormKey ? { intake_form_key: ctx.intakeFormKey } : {}),
+              ...(ctx.slaPolicyRef ? { sla_policy_ref: ctx.slaPolicyRef } : {}),
+              intake_mode: "BUILTIN_FORM",
+            },
+          });
+          setActiveView("builtin");
+          return;
+        }
+      }
+      if (window.location.pathname.startsWith("/cases")) setActiveView("cases");
     };
+    syncView();
     window.addEventListener("popstate", syncView);
     return () => window.removeEventListener("popstate", syncView);
   }, []);
@@ -171,7 +202,17 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
       setWorkflowType(ver.workflow_type);
       setWorkflowVersion(ver.workflow_version);
     }
+    setSelectedBuiltinOffering(offering);
+    setActiveView("builtin");
+  }
+
+  function handleBuiltinCreated(caseId: string): void {
+    setSelectedBuiltinOffering(null);
     setActiveView("cases");
+    setCursor(null);
+    setPreviousCursors([]);
+    selectCase(caseId);
+    void refreshList();
   }
 
   async function createCase(): Promise<void> {
@@ -210,10 +251,10 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     } finally { setBusy(false); }
   }
 
-  return <Page title={activeView === "intake" ? "Tạo hồ sơ · Danh mục dịch vụ" : "Customer Cases"}>
+  return <Page title={activeView === "intake" ? "Tạo hồ sơ · Danh mục dịch vụ" : activeView === "builtin" && selectedBuiltinOffering ? `Tạo hồ sơ · ${selectedBuiltinOffering.name}` : "Customer Cases"}>
     <Stack spacing={2}>
       <Stack direction="row" spacing={1}>
-        <Button variant={activeView === "intake" ? "contained" : "outlined"} color="success" onClick={() => setActiveView("intake")}>
+        <Button variant={activeView === "intake" || activeView === "builtin" ? "contained" : "outlined"} color="success" onClick={() => setActiveView("intake")}>
           Tạo hồ sơ (Danh mục dịch vụ)
         </Button>
         <Button variant={activeView === "cases" ? "contained" : "outlined"} onClick={() => setActiveView("cases")}>
@@ -223,6 +264,13 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
       {activeView === "intake" ? (
         <ServiceIntakeCatalog platform={platform} onSelectBuiltinOffering={handleSelectBuiltinOffering} />
+      ) : activeView === "builtin" && selectedBuiltinOffering ? (
+        <BuiltinIntakeWorkspace
+          platform={platform}
+          offering={selectedBuiltinOffering}
+          onBack={() => setActiveView("intake")}
+          onCreated={handleBuiltinCreated}
+        />
       ) : (
       <>
       <Paper sx={{ p: 2 }}><Stack spacing={2}>
@@ -288,9 +336,17 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
       </Stack></Paper>
       {view ? <Paper sx={{ p: 2 }}><Stack spacing={1}>
         <Typography variant="h6">Case 360 · {view.case.customer_ref}</Typography>
-        <Typography>Case ID: {view.case.id}</Typography>
+        <Typography>Case ID: {view.case.id}{view.case.project_id ? ` · Project: ${view.case.project_id}` : ""}</Typography>
         <Typography>Business: {view.case.business_status} · Workflow start: {view.start_status} ({view.start_attempts} attempts)</Typography>
         <Typography>Workflow: {view.case.workflow_type} / {view.case.workflow_version} · Instance: {view.case.workflow_instance_id || "pending"}</Typography>
+        {view.case.intake_payload && Object.keys(view.case.intake_payload).length > 0 ? (
+          <Box sx={{ p: 1.5, borderRadius: 1, bgcolor: "action.hover" }}>
+            <Typography variant="caption" fontWeight={700} display="block">Intake Payload</Typography>
+            <Typography variant="caption" component="pre" sx={{ m: 0, whiteSpace: "pre-wrap", fontFamily: "monospace" }}>
+              {JSON.stringify(view.case.intake_payload, null, 2)}
+            </Typography>
+          </Box>
+        ) : null}
         <Typography>Case version {view.case.version} · delivered Case event version {view.published_version} · applied Engine sequence {view.engine_sequence} · as of {new Date(view.as_of).toLocaleString()}</Typography>
         {view.published_version < view.case.version ? <Typography color="warning.main">Event delivery is behind the Case record. Refresh to reconcile.</Typography> : null}
         <Button onClick={() => void refreshDetail(view.case.id)}>Refresh Case</Button>

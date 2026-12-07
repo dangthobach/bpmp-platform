@@ -9,8 +9,9 @@ import (
 )
 
 type stubOfferingRepo struct {
-	version ServiceOfferingVersion
-	err     error
+	offering ServiceOffering
+	version  ServiceOfferingVersion
+	err      error
 }
 
 func (s *stubOfferingRepo) CreateOffering(context.Context, ServiceOffering, *ServiceOfferingVersion, string) (OfferingDetail, error) {
@@ -20,7 +21,7 @@ func (s *stubOfferingRepo) ListOfferings(context.Context, uuid.UUID, string, str
 	return nil, nil
 }
 func (s *stubOfferingRepo) GetOfferingDetail(context.Context, uuid.UUID, uuid.UUID) (OfferingDetail, error) {
-	return OfferingDetail{}, nil
+	return OfferingDetail{Offering: s.offering}, nil
 }
 func (s *stubOfferingRepo) CreateOfferingVersion(_ context.Context, v ServiceOfferingVersion) (ServiceOfferingVersion, error) {
 	return v, nil
@@ -44,11 +45,13 @@ func (c *captureCaseRepo) Create(_ context.Context, cmd CreateCommand) (CreateRe
 	return CreateResult{Case: Case{
 		TenantID:          cmd.Request.TenantID,
 		ID:                cmd.CaseID,
+		ProjectID:         cmd.Request.ProjectID,
 		CustomerRef:       cmd.Request.CustomerRef,
 		OfferingID:        cmd.Request.OfferingID,
 		OfferingVersionID: cmd.Request.OfferingVersionID,
 		WorkflowType:      cmd.Request.WorkflowType,
 		WorkflowVersion:   cmd.Request.WorkflowVersion,
+		IntakePayload:     cmd.Request.IntakePayload,
 	}}, nil
 }
 func (c *captureCaseRepo) Get(context.Context, uuid.UUID, uuid.UUID) (Case, error) { return Case{}, nil }
@@ -75,14 +78,21 @@ func TestCreateCaseResolvesPublishedOfferingVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.WithOfferings(&stubOfferingRepo{version: ServiceOfferingVersion{
-		TenantID:        tenantID,
-		ID:              versionID,
-		OfferingID:      offeringID,
-		Status:          "PUBLISHED",
-		WorkflowType:    "retail_loan_process",
-		WorkflowVersion: "3",
-	}})
+	svc.WithOfferings(&stubOfferingRepo{
+		offering: ServiceOffering{
+			TenantID:  tenantID,
+			ID:        offeringID,
+			ProjectID: "proj-retail-loan",
+		},
+		version: ServiceOfferingVersion{
+			TenantID:        tenantID,
+			ID:              versionID,
+			OfferingID:      offeringID,
+			Status:          "PUBLISHED",
+			WorkflowType:    "retail_loan_process",
+			WorkflowVersion: "3",
+		},
+	})
 
 	res, err := svc.Create(context.Background(), CreateRequest{
 		TenantID:          tenantID,
@@ -93,9 +103,16 @@ func TestCreateCaseResolvesPublishedOfferingVersion(t *testing.T) {
 		OfferingVersionID: &versionID,
 		WorkflowType:      "client-spoofed",
 		WorkflowVersion:   "999",
+		IntakePayload:     []byte(`{"loan_amount":500000000,"currency":"VND"}`),
 	})
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
+	}
+	if res.Case.ProjectID != "proj-retail-loan" {
+		t.Fatalf("expected inherited project_id proj-retail-loan, got %q", res.Case.ProjectID)
+	}
+	if string(res.Case.IntakePayload) != `{"loan_amount":500000000,"currency":"VND"}` {
+		t.Fatalf("unexpected intake_payload: %s", string(res.Case.IntakePayload))
 	}
 	if res.Case.WorkflowType != "retail_loan_process" || res.Case.WorkflowVersion != "3" {
 		t.Fatalf("expected workflow resolved from offering, got %s@%s", res.Case.WorkflowType, res.Case.WorkflowVersion)

@@ -171,13 +171,15 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "command_identity_required")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var body struct {
-		CustomerRef       string `json:"customer_ref"`
-		OfferingVersionID string `json:"offering_version_id"`
-		BranchRef         string `json:"branch_ref"`
-		WorkflowType      string `json:"workflow_type"`
-		WorkflowVersion   string `json:"workflow_version"`
+		ProjectID         string          `json:"project_id"`
+		CustomerRef       string          `json:"customer_ref"`
+		OfferingVersionID string          `json:"offering_version_id"`
+		BranchRef         string          `json:"branch_ref"`
+		WorkflowType      string          `json:"workflow_type"`
+		WorkflowVersion   string          `json:"workflow_version"`
+		IntakePayload     json.RawMessage `json:"intake_payload"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -196,9 +198,10 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := h.service.Create(r.Context(), application.CreateRequest{
 		TenantID: tenant, ActorID: actor, IdempotencyKey: r.Header.Get("Idempotency-Key"),
-		CorrelationID: r.Header.Get("X-Correlation-ID"), CustomerRef: body.CustomerRef,
+		CorrelationID: r.Header.Get("X-Correlation-ID"), ProjectID: body.ProjectID, CustomerRef: body.CustomerRef,
 		OfferingVersionID: offeringVersionID, BranchRef: body.BranchRef,
 		WorkflowType: body.WorkflowType, WorkflowVersion: body.WorkflowVersion,
+		IntakePayload: body.IntakePayload,
 	})
 	if err != nil {
 		writeServiceError(w, err)

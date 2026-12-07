@@ -52,11 +52,15 @@ func (s *Store) Create(ctx context.Context, command application.CreateCommand) (
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return result, err
 	}
+	intakePayload := request.IntakePayload
+	if len(intakePayload) == 0 {
+		intakePayload = json.RawMessage("{}")
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO customer_cases
-		(tenant_id,id,customer_ref,offering_id,offering_version_id,branch_ref,workflow_type,workflow_version,business_status,orchestration_status,row_version,created_at,created_by,updated_at,updated_by)
-		VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8,'SUBMITTED','START_PENDING',1,$9,$10,$9,$10)`,
-		request.TenantID, command.CaseID, request.CustomerRef, request.OfferingID, request.OfferingVersionID, request.BranchRef,
-		request.WorkflowType, request.WorkflowVersion, command.Now, request.ActorID)
+		(tenant_id,id,project_id,customer_ref,offering_id,offering_version_id,branch_ref,workflow_type,workflow_version,intake_payload,business_status,orchestration_status,row_version,created_at,created_by,updated_at,updated_by)
+		VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,'SUBMITTED','START_PENDING',1,$11,$12,$11,$12)`,
+		request.TenantID, command.CaseID, request.ProjectID, request.CustomerRef, request.OfferingID, request.OfferingVersionID, request.BranchRef,
+		request.WorkflowType, request.WorkflowVersion, []byte(intakePayload), command.Now, request.ActorID)
 	if err != nil {
 		return result, err
 	}
@@ -89,9 +93,10 @@ func (s *Store) Create(ctx context.Context, command application.CreateCommand) (
 	if err != nil {
 		return result, err
 	}
-	result.Case = application.Case{TenantID: request.TenantID, ID: command.CaseID, CustomerRef: request.CustomerRef,
+	result.Case = application.Case{TenantID: request.TenantID, ID: command.CaseID, ProjectID: request.ProjectID, CustomerRef: request.CustomerRef,
 		OfferingID: request.OfferingID, OfferingVersionID: request.OfferingVersionID, BranchRef: request.BranchRef,
-		WorkflowType: request.WorkflowType, WorkflowVersion: request.WorkflowVersion, BusinessStatus: "SUBMITTED", OrchestrationStatus: "START_PENDING",
+		WorkflowType: request.WorkflowType, WorkflowVersion: request.WorkflowVersion, IntakePayload: intakePayload,
+		BusinessStatus: "SUBMITTED", OrchestrationStatus: "START_PENDING",
 		Version: 1, CreatedAt: command.Now, UpdatedAt: command.Now}
 	return result, tx.Commit(ctx)
 }
@@ -106,11 +111,11 @@ type queryRow interface {
 
 func get(ctx context.Context, q queryRow, tenantID, caseID uuid.UUID) (application.Case, error) {
 	var value application.Case
-	err := q.QueryRow(ctx, `SELECT tenant_id,id,customer_ref,offering_id,offering_version_id,COALESCE(branch_ref,''),workflow_type,workflow_version,business_status,orchestration_status,
+	err := q.QueryRow(ctx, `SELECT tenant_id,id,COALESCE(project_id,''),customer_ref,offering_id,offering_version_id,COALESCE(branch_ref,''),workflow_type,workflow_version,COALESCE(intake_payload,'{}'::jsonb),business_status,orchestration_status,
 		COALESCE(workflow_instance_id,''),row_version,created_at,updated_at FROM customer_cases
 		WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenantID, caseID).Scan(
-		&value.TenantID, &value.ID, &value.CustomerRef, &value.OfferingID, &value.OfferingVersionID, &value.BranchRef,
-		&value.WorkflowType, &value.WorkflowVersion, &value.BusinessStatus,
+		&value.TenantID, &value.ID, &value.ProjectID, &value.CustomerRef, &value.OfferingID, &value.OfferingVersionID, &value.BranchRef,
+		&value.WorkflowType, &value.WorkflowVersion, &value.IntakePayload, &value.BusinessStatus,
 		&value.OrchestrationStatus, &value.WorkflowInstanceID, &value.Version, &value.CreatedAt, &value.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return value, application.ErrNotFound

@@ -37,6 +37,7 @@ export interface IntakeOfferingVersion {
   icon_key?: string;
   display_order?: number;
   intake_config?: Record<string, unknown>;
+  document_requirements?: unknown[];
 }
 
 export interface IntakeOffering {
