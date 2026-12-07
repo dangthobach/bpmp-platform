@@ -20,7 +20,26 @@ type RPC interface {
 	ValidateDmn(context.Context, *compilerv1.ValidateDmnRequest, ...grpc.CallOption) (*compilerv1.ValidateDmnResponse, error)
 }
 
-type Client struct{ rpc RPC }
+type Client struct {
+	rpc            RPC
+	defaultProfile compilerv1.CompilerProfile
+}
+
+func resolveProfile(profile string, fallback compilerv1.CompilerProfile) (compilerv1.CompilerProfile, error) {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "":
+		if fallback == compilerv1.CompilerProfile_COMPILER_PROFILE_UNSPECIFIED {
+			return compilerv1.CompilerProfile_COMPILER_PROFILE_STANDARD, nil
+		}
+		return fallback, nil
+	case application.CompilerProfileStrict:
+		return compilerv1.CompilerProfile_COMPILER_PROFILE_STRICT, nil
+	case application.CompilerProfileStandard:
+		return compilerv1.CompilerProfile_COMPILER_PROFILE_STANDARD, nil
+	default:
+		return compilerv1.CompilerProfile_COMPILER_PROFILE_UNSPECIFIED, application.ErrInvalidArgument
+	}
+}
 
 func (c *Client) CompileRuntimeArtifact(ctx context.Context, request application.RuntimeArtifactRequest) (application.RuntimeArtifact, error) {
 	if request.TenantID == "" || request.ProcessModelID == "" || request.SourceRevision < 1 || request.WorkflowVersion == "" || request.BPMNSourceName == "" || len(request.BPMNXML) == 0 || len(request.BPMNXML) > application.MaxBPMNBytes || len(request.DecisionModels)+len(request.CaseModels) > 32 {
@@ -49,10 +68,15 @@ func (c *Client) CompileRuntimeArtifact(ctx context.Context, request application
 	if err != nil {
 		return application.RuntimeArtifact{}, err
 	}
+	profile, err := resolveProfile(request.Profile, c.defaultProfile)
+	if err != nil {
+		return application.RuntimeArtifact{}, err
+	}
 	response, err := c.rpc.CompileBpmn(ctx, &compilerv1.CompileBpmnRequest{
 		TenantId: request.TenantID, ProcessModelId: request.ProcessModelID, ProjectId: strings.TrimSpace(request.ProjectID), SourceRevision: request.SourceRevision,
 		ExpectedWorkflowType: request.WorkflowType, WorkflowVersion: request.WorkflowVersion,
 		BpmnSourceName: request.BPMNSourceName, BpmnXml: []byte(request.BPMNXML), DecisionModels: decisions, CaseModels: cases,
+		Profile: profile,
 	})
 	if err != nil {
 		return application.RuntimeArtifact{}, err
@@ -100,19 +124,31 @@ func (c *Client) GetRuntimeArtifact(ctx context.Context, artifactID string) (app
 }
 
 func New(rpc RPC) (*Client, error) {
+	return NewWithProfile(rpc, application.CompilerProfileStandard)
+}
+
+func NewWithProfile(rpc RPC, defaultProfile string) (*Client, error) {
 	if rpc == nil {
 		return nil, errors.New("compiler RPC client is required")
 	}
-	return &Client{rpc: rpc}, nil
+	profile, err := resolveProfile(defaultProfile, compilerv1.CompilerProfile_COMPILER_PROFILE_STANDARD)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{rpc: rpc, defaultProfile: profile}, nil
 }
 
 func (c *Client) ValidateBPMN(ctx context.Context, tenantID, modelID string, revision int64, source string) ([]application.Diagnostic, error) {
 	if tenantID == "" || modelID == "" || revision < 1 || len(source) == 0 || len(source) > application.MaxBPMNBytes {
 		return nil, application.ErrInvalidArgument
 	}
+	profile, err := resolveProfile("", c.defaultProfile)
+	if err != nil {
+		return nil, err
+	}
 	response, err := c.rpc.ValidateBpmn(ctx, &compilerv1.ValidateBpmnRequest{
 		TenantId: tenantID, ProcessModelId: modelID, DraftRevision: revision,
-		SourceName: modelID + ".bpmn", BpmnXml: []byte(source),
+		SourceName: modelID + ".bpmn", BpmnXml: []byte(source), Profile: profile,
 	})
 	if err != nil {
 		return nil, err

@@ -5,7 +5,12 @@ Executable Rust tests live beside the bounded context they verify:
 - `apps/rust/*/tests/` contains deployable integration and CLI tests.
 - `crates/*/src/` test modules contain pure domain and adapter tests.
 - This directory is reserved for cross-service contract, property catalog,
-  formal-model, chaos, and end-to-end suites that cannot belong to one crate.
+  formal-model, chaos, and end-to-end suites that cannot belong to one crate:
+  - `tests/compat/` — Cross-dialect BPMN/DMN compatibility corpus suites.
+  - `tests/golden/` — Deterministic compiler canonical/WIR/ConversionReport snapshots.
+  - `tests/e2e/` — Multi-service and 3-node Raft cluster end-to-end scenarios.
+  - `tests/load/` — Performance benchmarks and load-test harnesses.
+  - `tests/chaos/` — Fault-injection and resilience suites.
 
 Every universal requirement property must have one canonical property-based
 test with at least 100 generated cases and this tag:

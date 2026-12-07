@@ -1,0 +1,118 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+// RuntimeV1Backend abstracts engine runtime operations for REST v1 endpoints.
+type RuntimeV1Backend interface {
+	CorrelateMessage(ctx context.Context, req CorrelateMessageRequest) (CorrelateMessageResponse, error)
+	ListIncidents(ctx context.Context, tenantID, instanceID, status string) ([]IncidentRecord, error)
+	ResolveIncident(ctx context.Context, req ResolveIncidentRequest) (IncidentRecord, error)
+}
+
+type CorrelateMessageRequest struct {
+	TenantID       string         `json:"tenant_id,omitempty"`
+	MessageName    string         `json:"message_name"`
+	CorrelationKey string         `json:"correlation_key"`
+	MessageID      string         `json:"message_id,omitempty"`
+	Variables      map[string]any `json:"variables,omitempty"`
+	TimeToLiveMs   int64          `json:"time_to_live_ms,omitempty"`
+}
+
+type CorrelateMessageResponse struct {
+	Correlated        bool   `json:"correlated"`
+	Buffered          bool   `json:"buffered"`
+	MatchedInstanceID string `json:"matched_instance_id,omitempty"`
+	MatchedNodeID     string `json:"matched_node_id,omitempty"`
+}
+
+type IncidentRecord struct {
+	IncidentID string `json:"incident_id"`
+	InstanceID string `json:"instance_id"`
+	NodeID     string `json:"node_id"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	Message    string `json:"message"`
+}
+
+type ResolveIncidentRequest struct {
+	TenantID         string         `json:"tenant_id,omitempty"`
+	IncidentID       string         `json:"incident_id"`
+	ActorID          string         `json:"actor_id,omitempty"`
+	UpdatedVariables map[string]any `json:"updated_variables,omitempty"`
+	GrantRetries     int            `json:"grant_retries,omitempty"`
+}
+
+// NewRuntimeV1Handler returns an http.Handler serving canonical REST v1
+// message correlation and incident management routes.
+func NewRuntimeV1Handler(backend RuntimeV1Backend) http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("POST /v1/runtime/messages/correlate", func(w http.ResponseWriter, r *http.Request) {
+		var req CorrelateMessageRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.MessageName) == "" || strings.TrimSpace(req.CorrelationKey) == "" {
+			http.Error(w, `{"error":"message_name and correlation_key are required"}`, http.StatusBadRequest)
+			return
+		}
+		if req.TenantID == "" {
+			req.TenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		}
+		res, err := backend.CorrelateMessage(r.Context(), req)
+		if err != nil {
+			http.Error(w, `{"error":"message correlation failed"}`, http.StatusBadGateway)
+			return
+		}
+		writeRuntimeJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("GET /v1/management/incidents", func(w http.ResponseWriter, r *http.Request) {
+		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		instanceID := strings.TrimSpace(r.URL.Query().Get("instance_id"))
+		status := strings.TrimSpace(r.URL.Query().Get("status"))
+		items, err := backend.ListIncidents(r.Context(), tenantID, instanceID, status)
+		if err != nil {
+			http.Error(w, `{"error":"failed to list incidents"}`, http.StatusBadGateway)
+			return
+		}
+		writeRuntimeJSON(w, http.StatusOK, map[string]any{"incidents": items})
+	})
+
+	mux.HandleFunc("POST /v1/management/incidents/{incidentId}/resolve", func(w http.ResponseWriter, r *http.Request) {
+		incidentID := strings.TrimSpace(r.PathValue("incidentId"))
+		if incidentID == "" {
+			http.Error(w, `{"error":"incidentId is required"}`, http.StatusBadRequest)
+			return
+		}
+		var req ResolveIncidentRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		req.IncidentID = incidentID
+		if req.TenantID == "" {
+			req.TenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		}
+		if req.GrantRetries <= 0 {
+			req.GrantRetries = 1
+		}
+		res, err := backend.ResolveIncident(r.Context(), req)
+		if err != nil {
+			http.Error(w, `{"error":"failed to resolve incident"}`, http.StatusBadGateway)
+			return
+		}
+		writeRuntimeJSON(w, http.StatusOK, map[string]any{"incident": res, "retried": true})
+	})
+
+	return mux
+}
+
+func writeRuntimeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

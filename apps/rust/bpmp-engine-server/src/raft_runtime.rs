@@ -980,6 +980,31 @@ impl<C> RaftWorkflowStore<C> {
     }
 }
 
+enum PrepareAttemptOutcome<T, E> {
+    Done(Result<T, E>),
+    RetryPrecondition(E),
+}
+
+fn run_with_prepare_retries<T, E, F>(max_attempts: u32, mut attempt_fn: F) -> Result<T, E>
+where
+    F: FnMut(u32) -> PrepareAttemptOutcome<T, E>,
+{
+    let attempts = max_attempts.max(1);
+    let mut last_error = None;
+    for attempt in 1..=attempts {
+        match attempt_fn(attempt) {
+            PrepareAttemptOutcome::Done(result) => return result,
+            PrepareAttemptOutcome::RetryPrecondition(error) => {
+                last_error = Some(error);
+            }
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => unreachable!("attempts is always at least 1"),
+    }
+}
+
 impl<C> WorkflowStorePort for RaftWorkflowStore<C>
 where
     C: PayloadCryptoPort + 'static,
@@ -1005,16 +1030,35 @@ where
 
     fn commit(&self, request: CommitRequest) -> Result<CommitOutcome, StoreError> {
         let deadline = tokio::time::Instant::now() + self.proposal_timeout;
-        let _ = self.max_prepare_attempts;
-        let permit = self.admit()?;
-        let batch = match self.local.prepare_workflow_batch(&request)? {
-            WorkflowCommitPreparation::AlreadyCommitted(result) => {
-                return Ok(CommitOutcome::Duplicate(result));
+        run_with_prepare_retries(self.max_prepare_attempts, |_| {
+            let permit = match self.admit() {
+                Ok(permit) => permit,
+                Err(error) => return PrepareAttemptOutcome::Done(Err(error)),
+            };
+            let batch = match self.local.prepare_workflow_batch(&request) {
+                Ok(WorkflowCommitPreparation::AlreadyCommitted(result)) => {
+                    return PrepareAttemptOutcome::Done(Ok(CommitOutcome::Duplicate(result)));
+                }
+                Ok(WorkflowCommitPreparation::Proposal(batch)) => batch,
+                Err(error) => return PrepareAttemptOutcome::Done(Err(error)),
+            };
+            let response = match self.submit_admitted(batch, deadline, permit) {
+                Ok(response) => response,
+                Err(error) => return PrepareAttemptOutcome::Done(Err(error)),
+            };
+            match (
+                &response.outcome,
+                self.local.resolve_workflow_apply(&request, &response),
+            ) {
+                (
+                    ApplyOutcome::PreconditionFailed { .. },
+                    Err(error @ StoreError::Unavailable(_)),
+                ) if tokio::time::Instant::now() < deadline => {
+                    PrepareAttemptOutcome::RetryPrecondition(error)
+                }
+                (_, outcome) => PrepareAttemptOutcome::Done(outcome),
             }
-            WorkflowCommitPreparation::Proposal(batch) => batch,
-        };
-        let response = self.submit_admitted(batch, deadline, permit)?;
-        self.local.resolve_workflow_apply(&request, &response)
+        })
     }
 }
 
@@ -2316,6 +2360,40 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    #[test]
+    fn prepare_retry_helper_retries_precondition_until_success() {
+        let mut seen = Vec::new();
+        let result: Result<&str, &str> = run_with_prepare_retries(3, |attempt| {
+            seen.push(attempt);
+            if attempt < 3 {
+                PrepareAttemptOutcome::RetryPrecondition("cursor race")
+            } else {
+                PrepareAttemptOutcome::Done(Ok("committed"))
+            }
+        });
+        assert_eq!(result, Ok("committed"));
+        assert_eq!(seen, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn prepare_retry_helper_stops_on_non_retryable_error_and_budget_exhaustion() {
+        let mut attempts = 0_u32;
+        let conflict: Result<(), &str> = run_with_prepare_retries(5, |_| {
+            attempts += 1;
+            PrepareAttemptOutcome::Done(Err("version conflict"))
+        });
+        assert_eq!(conflict, Err("version conflict"));
+        assert_eq!(attempts, 1);
+
+        let mut exhausted_attempts = 0_u32;
+        let exhausted: Result<(), &str> = run_with_prepare_retries(3, |_| {
+            exhausted_attempts += 1;
+            PrepareAttemptOutcome::RetryPrecondition("precondition race")
+        });
+        assert_eq!(exhausted, Err("precondition race"));
+        assert_eq!(exhausted_attempts, 3);
     }
 
     proptest! {

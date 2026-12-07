@@ -10,6 +10,7 @@ mod batch_runtime;
 mod boundary_runtime;
 mod call_activity_runtime;
 mod compensation_runtime;
+pub mod cron_schedule;
 mod data_governance;
 mod dead_letter_replay;
 mod dispatch_credit;

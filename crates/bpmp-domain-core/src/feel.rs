@@ -726,6 +726,201 @@ fn eval_function(name: &str, args: &[WorkflowValue]) -> Result<WorkflowValue, Do
         "sum" => eval_aggregate(name, args, AggregateKind::Sum),
         "min" => eval_aggregate(name, args, AggregateKind::Min),
         "max" => eval_aggregate(name, args, AggregateKind::Max),
+        "mean" => {
+            let items: &[WorkflowValue] = if args.len() == 1 {
+                if let WorkflowValue::List(list) = &args[0] {
+                    list.as_slice()
+                } else {
+                    args
+                }
+            } else {
+                args
+            };
+            if items.is_empty() {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "mean() requires at least one argument".into(),
+                ));
+            }
+            let total = eval_aggregate("sum", items, AggregateKind::Sum)?;
+            let count = i64::try_from(items.len()).map_err(|_| {
+                DomainError::ExpressionEvaluationFailed("mean() list length overflow".into())
+            })?;
+            match total {
+                WorkflowValue::Integer(n) => Ok(WorkflowValue::Integer(n / count)),
+                WorkflowValue::Float(f) => {
+                    #[allow(clippy::cast_precision_loss)]
+                    WorkflowValue::float(f.value() / (count as f64))
+                }
+                other => Err(DomainError::ExpressionEvaluationFailed(format!(
+                    "mean() unsupported for {}",
+                    other.type_name()
+                ))),
+            }
+        }
+        "trim" => {
+            expect_arity(name, args, 1)?;
+            match &args[0] {
+                WorkflowValue::String(text) => Ok(WorkflowValue::String(text.trim().to_owned())),
+                _ => Err(DomainError::ExpressionEvaluationFailed(
+                    "trim() expects string".into(),
+                )),
+            }
+        }
+        "substring" => {
+            if args.len() != 2 && args.len() != 3 {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "substring() expects 2 or 3 arguments".into(),
+                ));
+            }
+            let WorkflowValue::String(text) = &args[0] else {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "substring() expects string as first argument".into(),
+                ));
+            };
+            let WorkflowValue::Integer(start_pos) = args[1] else {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "substring() expects integer start position".into(),
+                ));
+            };
+            let chars: Vec<char> = text.chars().collect();
+            let len = i64::try_from(chars.len()).unwrap_or(i64::MAX);
+            // DMN FEEL 1-based indexing (negative counts from end).
+            let zero_start = if start_pos > 0 {
+                usize::try_from(start_pos - 1).unwrap_or(chars.len())
+            } else if start_pos < 0 {
+                usize::try_from((len + start_pos).max(0)).unwrap_or(0)
+            } else {
+                0
+            };
+            if zero_start >= chars.len() {
+                return Ok(WorkflowValue::String(String::new()));
+            }
+            let slice = if let Some(length_arg) = args.get(2) {
+                let WorkflowValue::Integer(take_len) = *length_arg else {
+                    return Err(DomainError::ExpressionEvaluationFailed(
+                        "substring() expects integer length".into(),
+                    ));
+                };
+                if take_len <= 0 {
+                    &[][..]
+                } else {
+                    let take = usize::try_from(take_len).unwrap_or(chars.len());
+                    let end = zero_start.saturating_add(take).min(chars.len());
+                    &chars[zero_start..end]
+                }
+            } else {
+                &chars[zero_start..]
+            };
+            Ok(WorkflowValue::String(slice.iter().collect()))
+        }
+        "string" => {
+            expect_arity(name, args, 1)?;
+            let rendered = match &args[0] {
+                WorkflowValue::Null => "null".into(),
+                WorkflowValue::Boolean(b) => b.to_string(),
+                WorkflowValue::Integer(n) => n.to_string(),
+                WorkflowValue::Float(f) => f.value().to_string(),
+                WorkflowValue::Decimal(d) | WorkflowValue::String(d) => d.clone(),
+                other => format!("{other:?}"),
+            };
+            Ok(WorkflowValue::String(rendered))
+        }
+        "all" => {
+            let items: &[WorkflowValue] = if args.len() == 1 {
+                if let WorkflowValue::List(list) = &args[0] {
+                    list.as_slice()
+                } else {
+                    args
+                }
+            } else {
+                args
+            };
+            for item in items {
+                match item {
+                    WorkflowValue::Boolean(true) => {}
+                    WorkflowValue::Boolean(false) => return Ok(WorkflowValue::Boolean(false)),
+                    other => {
+                        return Err(DomainError::ExpressionEvaluationFailed(format!(
+                            "all() expects boolean elements, found {}",
+                            other.type_name()
+                        )));
+                    }
+                }
+            }
+            Ok(WorkflowValue::Boolean(true))
+        }
+        "any" => {
+            let items: &[WorkflowValue] = if args.len() == 1 {
+                if let WorkflowValue::List(list) = &args[0] {
+                    list.as_slice()
+                } else {
+                    args
+                }
+            } else {
+                args
+            };
+            for item in items {
+                match item {
+                    WorkflowValue::Boolean(true) => return Ok(WorkflowValue::Boolean(true)),
+                    WorkflowValue::Boolean(false) => {}
+                    other => {
+                        return Err(DomainError::ExpressionEvaluationFailed(format!(
+                            "any() expects boolean elements, found {}",
+                            other.type_name()
+                        )));
+                    }
+                }
+            }
+            Ok(WorkflowValue::Boolean(false))
+        }
+        "list_contains" | "list contains" => {
+            expect_arity(name, args, 2)?;
+            let WorkflowValue::List(items) = &args[0] else {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "list_contains() expects list as first argument".into(),
+                ));
+            };
+            for item in items {
+                if values_equal(item, &args[1])? {
+                    return Ok(WorkflowValue::Boolean(true));
+                }
+            }
+            Ok(WorkflowValue::Boolean(false))
+        }
+        "append" => {
+            if args.len() < 2 {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "append() expects a list and at least one item".into(),
+                ));
+            }
+            let WorkflowValue::List(mut items) = args[0].clone() else {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "append() expects list as first argument".into(),
+                ));
+            };
+            items.extend_from_slice(&args[1..]);
+            Ok(WorkflowValue::List(items))
+        }
+        "reverse" => {
+            expect_arity(name, args, 1)?;
+            let WorkflowValue::List(mut items) = args[0].clone() else {
+                return Err(DomainError::ExpressionEvaluationFailed(
+                    "reverse() expects list".into(),
+                ));
+            };
+            items.reverse();
+            Ok(WorkflowValue::List(items))
+        }
+        "not" => {
+            expect_arity(name, args, 1)?;
+            match args[0] {
+                WorkflowValue::Boolean(b) => Ok(WorkflowValue::Boolean(!b)),
+                ref other => Err(DomainError::ExpressionEvaluationFailed(format!(
+                    "not() expects boolean, found {}",
+                    other.type_name()
+                ))),
+            }
+        }
         _ => Err(DomainError::ExpressionEvaluationFailed(format!(
             "unsupported FEEL function `{name}`"
         ))),

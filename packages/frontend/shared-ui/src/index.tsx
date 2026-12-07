@@ -1,4 +1,4 @@
-import type { PropsWithChildren, ReactNode } from "react";
+import { Component, useMemo, type ErrorInfo, type PropsWithChildren, type ReactNode } from "react";
 import {
   Accordion,
   AccordionDetails,
@@ -29,6 +29,7 @@ import {
   MenuItem,
   Paper,
   Select,
+  Skeleton,
   Stack,
   Switch,
   Tab,
@@ -87,8 +88,144 @@ const theme = createTheme({
   },
 });
 
-export function OdsThemeProvider({ children }: PropsWithChildren): ReactNode {
-  return <ThemeProvider theme={theme}><CssBaseline />{children}</ThemeProvider>;
+export interface OdsThemeProviderProps extends PropsWithChildren {
+  mode?: "light" | "dark";
+  primaryColor?: string;
+}
+
+export function OdsThemeProvider({ children, mode = "light", primaryColor }: OdsThemeProviderProps): ReactNode {
+  const activeTheme = useMemo(() => {
+    if (mode === "light" && !primaryColor) return theme;
+    return createTheme(theme, {
+      palette: {
+        mode,
+        ...(primaryColor ? { primary: { main: primaryColor } } : {}),
+        ...(mode === "dark"
+          ? {
+              background: { default: "#0f1412", paper: "#171d1a" },
+              text: { primary: "#edf2ef", secondary: "#a3b1a8" },
+              divider: "#28332d",
+            }
+          : {}),
+      },
+    });
+  }, [mode, primaryColor]);
+  return <ThemeProvider theme={activeTheme}><CssBaseline />{children}</ThemeProvider>;
+}
+
+export interface ConfirmDialogProps {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  destructive = false,
+  busy = false,
+  onConfirm,
+  onCancel,
+}: ConfirmDialogProps): ReactNode {
+  return (
+    <Dialog
+      open={open}
+      onClose={busy ? undefined : onCancel}
+      aria-labelledby="ods-confirm-dialog-title"
+      aria-describedby="ods-confirm-dialog-description"
+      maxWidth="xs"
+      fullWidth
+    >
+      <DialogTitle id="ods-confirm-dialog-title">{title}</DialogTitle>
+      <DialogContent>
+        <Typography id="ods-confirm-dialog-description" variant="body2" color="text.secondary">
+          {description}
+        </Typography>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button variant="outlined" onClick={onCancel} disabled={busy}>
+          {cancelLabel}
+        </Button>
+        <Button
+          variant="contained"
+          color={destructive ? "error" : "primary"}
+          onClick={onConfirm}
+          disabled={busy}
+          autoFocus
+        >
+          {confirmLabel}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+interface ErrorBoundaryProps {
+  children: ReactNode;
+  fallbackTitle?: string;
+}
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+export class OdsErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  override state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  override componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    // Error captured in state for user-visible recovery UI.
+  }
+
+  override render(): ReactNode {
+    if (this.state.error) {
+      return (
+        <ErrorPanel
+          title={this.props.fallbackTitle ?? "Unexpected workspace error"}
+          detail={this.state.error.message}
+          onRetry={() => this.setState({ error: null })}
+        />
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export type OdsLocale = "vi" | "en";
+
+const I18N_DICTIONARY: Record<OdsLocale, Record<string, string>> = {
+  vi: {
+    "common.save": "Lưu",
+    "common.cancel": "Hủy",
+    "common.delete": "Xóa",
+    "common.confirm": "Xác nhận",
+    "common.validate": "Kiểm tra",
+    "common.retry": "Thử lại",
+  },
+  en: {
+    "common.save": "Save",
+    "common.cancel": "Cancel",
+    "common.delete": "Delete",
+    "common.confirm": "Confirm",
+    "common.validate": "Validate",
+    "common.retry": "Retry",
+  },
+};
+
+export function translate(locale: OdsLocale, key: string): string {
+  return I18N_DICTIONARY[locale]?.[key] ?? I18N_DICTIONARY.en[key] ?? key;
 }
 
 export function Page({ title, children }: PropsWithChildren<{ title: string }>): ReactNode {
@@ -268,6 +405,7 @@ export {
   MenuItem,
   Paper,
   Select,
+  Skeleton,
   Stack,
   Switch,
   Tab,

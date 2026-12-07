@@ -220,6 +220,10 @@ impl BpmnCompiler {
         normalize_event_based_gateways(&mut parsed, &locations);
         normalize_sub_processes(&mut parsed, &locations);
         resolve_boundary_targets(&mut parsed, &locations);
+        if self.profile == CompilationProfile::Standard {
+            normalize_implicit_merges(&mut parsed);
+            normalize_implicit_forks(&mut parsed);
+        }
         validate_graph(
             &mut parsed,
             &locations,
@@ -566,6 +570,7 @@ struct RawAssociation {
 struct ParsedProcess {
     process_id: Option<String>,
     process_count: usize,
+    participant_count: usize,
     process_sla_milliseconds: Option<u64>,
     nodes: BTreeMap<String, RawNode>,
     flows: Vec<RawFlow>,
@@ -591,6 +596,14 @@ fn parse(
     locations: &SourceLocations,
 ) -> ParsedProcess {
     let mut parsed = ParsedProcess::default();
+    if let Err(conflict) = crate::dialect::detect_dialect(source.bytes) {
+        parsed.diagnostics.push(locations.diagnostic(
+            0,
+            DiagnosticKind::DialectConflict {
+                detail: conflict.detail,
+            },
+        ));
+    }
     let mut reader = NsReader::from_reader(source.bytes);
     reader.config_mut().trim_text(true);
     let decoder = reader.decoder();
@@ -733,6 +746,18 @@ fn inspect_element(
                 parsed,
                 locations,
             );
+        }
+        "collaboration" => {}
+        "participant" => {
+            parsed.participant_count = parsed.participant_count.saturating_add(1);
+            if parsed.participant_count > 1 {
+                parsed.diagnostics.push(locations.diagnostic(
+                    offset,
+                    DiagnosticKind::UnsupportedElement {
+                        element: "collaboration (multiple participants)".into(),
+                    },
+                ));
+            }
         }
         "extensionElements" => {
             parsed.extension_owner = parsed
@@ -1239,6 +1264,22 @@ fn collect_extension_property(
         ResolveResult::Unbound | ResolveResult::Unknown(_) => String::new(),
     };
     let mut element_name = String::from_utf8_lossy(element.local_name().as_ref()).into_owned();
+    if crate::dialect::is_bpmp_namespace(&namespace_uri)
+        || crate::dialect::is_camunda8_namespace(&namespace_uri)
+    {
+        if map_canonical_or_zeebe_extension(
+            &namespace_uri,
+            &element_name,
+            element,
+            decoder,
+            parsed,
+            &owner,
+            locations,
+            offset,
+        ) {
+            return;
+        }
+    }
     if matches!(element_name.as_str(), "executionListener" | "taskListener") {
         let event_attr = optional_non_empty_attribute(element, decoder, b"event").unwrap_or_default();
         let listener_ref = optional_non_empty_attribute(element, decoder, b"ref")
@@ -1417,6 +1458,155 @@ fn push_property(parsed: &mut ParsedProcess, owner: &str, property: ExtensionPro
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn map_canonical_or_zeebe_extension(
+    namespace_uri: &str,
+    element_name: &str,
+    element: &BytesStart<'_>,
+    decoder: quick_xml::encoding::Decoder,
+    parsed: &mut ParsedProcess,
+    owner: &str,
+    locations: &SourceLocations,
+    offset: usize,
+) -> bool {
+    let Some(node) = parsed.nodes.get_mut(owner) else {
+        return false;
+    };
+    match element_name {
+        "taskDefinition" => {
+            if let Some(worker_type) = optional_non_empty_attribute(element, decoder, b"type") {
+                node.task_type = Some(worker_type.clone());
+                if node.implementation_ref.is_none() {
+                    node.implementation_ref = Some(worker_type);
+                }
+            }
+            if let Some(impl_ref) =
+                optional_non_empty_attribute(element, decoder, b"implementationRef")
+            {
+                node.implementation_ref = Some(impl_ref);
+            }
+            if let Some(impl_ver) =
+                optional_non_empty_attribute(element, decoder, b"implementationVersion")
+            {
+                node.implementation_version = Some(impl_ver);
+            }
+            if let Some(sla_raw) =
+                optional_non_empty_attribute(element, decoder, b"slaMilliseconds")
+                && let Ok(sla_ms) = sla_raw.parse::<u64>()
+            {
+                node.sla_milliseconds = Some(sla_ms);
+            }
+            if let Some(retries) = optional_non_empty_attribute(element, decoder, b"retries") {
+                node.properties.push(ExtensionProperty {
+                    namespace_uri: crate::dialect::BPMP_CANONICAL_NAMESPACE.into(),
+                    element_name: "taskDefinition".into(),
+                    name: "retries".into(),
+                    value: Some(PropertyValue {
+                        value: Some(property_value::Value::StringValue(retries)),
+                    }),
+                });
+            }
+            true
+        }
+        "assignmentDefinition" => {
+            if let Some(policy_ref) =
+                optional_non_empty_attribute(element, decoder, b"assignmentPolicyRef")
+            {
+                node.assignment_policy_ref = Some(policy_ref);
+            }
+            for attr_name in [b"assignee".as_slice(), b"candidateGroups", b"candidateUsers", b"priority"] {
+                if let Some(val) = optional_non_empty_attribute(element, decoder, attr_name) {
+                    node.properties.push(ExtensionProperty {
+                        namespace_uri: crate::dialect::BPMP_CANONICAL_NAMESPACE.into(),
+                        element_name: "assignmentDefinition".into(),
+                        name: String::from_utf8_lossy(attr_name).into_owned(),
+                        value: Some(PropertyValue {
+                            value: Some(property_value::Value::StringValue(val)),
+                        }),
+                    });
+                }
+            }
+            true
+        }
+        "formDefinition" => {
+            if let Some(form_key) = optional_non_empty_attribute(element, decoder, b"formKey")
+                .or_else(|| optional_non_empty_attribute(element, decoder, b"formId"))
+            {
+                node.form_key = Some(form_key);
+            }
+            true
+        }
+        "calledElement" => {
+            if let Some(process_id) = optional_non_empty_attribute(element, decoder, b"processId") {
+                node.called_element = Some(process_id);
+            }
+            if let Some(version) = optional_non_empty_attribute(element, decoder, b"version") {
+                node.called_version = Some(version);
+            }
+            true
+        }
+        "calledDecision" => {
+            if let Some(decision_id) =
+                optional_non_empty_attribute(element, decoder, b"decisionId")
+            {
+                node.decision_ref = Some(decision_id);
+            }
+            if let Some(result_var) =
+                optional_non_empty_attribute(element, decoder, b"resultVariable")
+            {
+                node.result_variable = Some(result_var);
+            }
+            true
+        }
+        "subscription" => {
+            if let Some(correlation_key) =
+                optional_non_empty_attribute(element, decoder, b"correlationKey")
+            {
+                node.properties.push(ExtensionProperty {
+                    namespace_uri: crate::dialect::BPMP_CANONICAL_NAMESPACE.into(),
+                    element_name: "subscription".into(),
+                    name: "correlationKey".into(),
+                    value: Some(PropertyValue {
+                        value: Some(property_value::Value::StringValue(correlation_key)),
+                    }),
+                });
+            }
+            true
+        }
+        "input" | "output" => {
+            if let (Some(source), Some(target)) = (
+                optional_non_empty_attribute(element, decoder, b"source"),
+                optional_non_empty_attribute(element, decoder, b"target"),
+            ) {
+                let expr_source = source.strip_prefix('=').unwrap_or(&source).trim();
+                match parse_feel_expression(expr_source) {
+                    Ok(source_expr) => {
+                        let mapping = VariableMapping {
+                            target_variable: target,
+                            source_expr: Some(source_expr),
+                        };
+                        if element_name == "input" {
+                            node.input_mappings.push(mapping);
+                        } else {
+                            node.output_mappings.push(mapping);
+                        }
+                    }
+                    Err(detail) => parsed.diagnostics.push(locations.diagnostic(
+                        offset,
+                        DiagnosticKind::InvalidExtensionProperty {
+                            owner: owner.to_owned(),
+                            detail: format!("{namespace_uri}:{element_name} invalid expression: {detail}"),
+                        },
+                    )),
+                }
+            }
+            true
+        }
+        "ioMapping" => true,
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn insert_node(
     element: &BytesStart<'_>,
@@ -1483,7 +1673,21 @@ fn insert_node(
         optional_non_empty_attribute(element, decoder, b"assignmentPolicyRef");
     let form_key = optional_non_empty_attribute(element, decoder, b"formKey");
     let result_variable = optional_non_empty_attribute(element, decoder, b"resultVariable");
-    let implementation_ref = optional_non_empty_attribute(element, decoder, b"implementationRef");
+    let implementation_ref = optional_non_empty_attribute(element, decoder, b"implementationRef")
+        .or_else(|| optional_non_empty_attribute(element, decoder, b"topic"));
+    let task_type = task_type.or_else(|| optional_non_empty_attribute(element, decoder, b"topic"));
+    if optional_non_empty_attribute(element, decoder, b"class").is_some()
+        || optional_non_empty_attribute(element, decoder, b"delegateExpression").is_some()
+    {
+        parsed.diagnostics.push(locations.diagnostic(
+            offset,
+            DiagnosticKind::UnsupportedDialectFeature {
+                owner: id.clone(),
+                code: "BPMP-C201",
+                detail: "Java delegate class/delegateExpression is not supported in BPMP runtime; migrate to external worker bpmp:taskDefinition@type".into(),
+            },
+        ));
+    }
     let implementation_version =
         optional_non_empty_attribute(element, decoder, b"implementationVersion");
     let message_ref = optional_non_empty_attribute(element, decoder, b"messageRef");
@@ -2099,6 +2303,196 @@ fn parse_optional_u64_attribute(
 }
 
 // The passes share one diagnostic set and borrowed graph indexes.
+fn normalize_implicit_merges(parsed: &mut ParsedProcess) {
+    let mut incoming_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for flow in &parsed.flows {
+        *incoming_counts.entry(flow.target.clone()).or_insert(0) += 1;
+    }
+
+    let candidates: Vec<(String, Option<String>, usize)> = parsed
+        .nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            let count = incoming_counts.get(id).copied().unwrap_or(0);
+            let is_activity = matches!(
+                node.kind,
+                RawNodeKind::ServiceTask
+                    | RawNodeKind::UserTask
+                    | RawNodeKind::ScriptTask
+                    | RawNodeKind::DecisionTask
+                    | RawNodeKind::ReceiveTask
+                    | RawNodeKind::ManualTask
+                    | RawNodeKind::CallActivity
+                    | RawNodeKind::SubProcess
+                    | RawNodeKind::Transaction
+                    | RawNodeKind::AdHocSubProcess
+                    | RawNodeKind::IntermediateCatchEvent
+                    | RawNodeKind::IntermediateThrowEvent
+            );
+            if is_activity && count >= 2 {
+                Some((id.clone(), node.scope_id.clone(), node.offset))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for (target_id, scope_id, offset) in candidates {
+        let gateway_id = format!("__implicit_merge_{target_id}");
+        if parsed.nodes.contains_key(&gateway_id) {
+            continue;
+        }
+        for flow in &mut parsed.flows {
+            if flow.target == target_id {
+                flow.target.clone_from(&gateway_id);
+            }
+        }
+        parsed.nodes.insert(
+            gateway_id.clone(),
+            RawNode {
+                kind: RawNodeKind::ExclusiveGateway,
+                task_type: None,
+                input_type: None,
+                output_type: None,
+                decision_ref: None,
+                sla_milliseconds: None,
+                compensation_handler_id: None,
+                requires_compensation: false,
+                is_compensation_handler: false,
+                default_flow_id: None,
+                enum_values: Vec::new(),
+                called_element: None,
+                called_version: None,
+                assignment_policy_ref: None,
+                form_key: None,
+                result_variable: None,
+                implementation_ref: None,
+                implementation_version: None,
+                message_ref: None,
+                is_interrupting: true,
+                event_trigger: None,
+                event_trigger_count: 0,
+                scope_id,
+                multi_instance: None,
+                standard_loop: None,
+                ad_hoc_ordering_sequential: false,
+                ad_hoc_cancel_remaining: false,
+                ad_hoc_completion_condition: None,
+                input_mappings: Vec::new(),
+                output_mappings: Vec::new(),
+                properties: Vec::new(),
+                listeners: Vec::new(),
+                ebg_branches: Vec::new(),
+                offset,
+            },
+        );
+        parsed.flows.push(RawFlow {
+            id: format!("__implicit_merge_flow_{target_id}"),
+            source: gateway_id,
+            target: target_id,
+            condition: None,
+            is_default: false,
+            offset,
+        });
+    }
+}
+
+fn normalize_implicit_forks(parsed: &mut ParsedProcess) {
+    let mut outgoing_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut has_conditional: BTreeSet<String> = BTreeSet::new();
+    for flow in &parsed.flows {
+        *outgoing_counts.entry(flow.source.clone()).or_insert(0) += 1;
+        if flow.condition.is_some() || flow.is_default {
+            has_conditional.insert(flow.source.clone());
+        }
+    }
+
+    let candidates: Vec<(String, Option<String>, usize)> = parsed
+        .nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            let count = outgoing_counts.get(id).copied().unwrap_or(0);
+            let is_activity = matches!(
+                node.kind,
+                RawNodeKind::ServiceTask
+                    | RawNodeKind::UserTask
+                    | RawNodeKind::ScriptTask
+                    | RawNodeKind::DecisionTask
+                    | RawNodeKind::ReceiveTask
+                    | RawNodeKind::ManualTask
+                    | RawNodeKind::CallActivity
+                    | RawNodeKind::SubProcess
+                    | RawNodeKind::Transaction
+                    | RawNodeKind::AdHocSubProcess
+            );
+            if is_activity && count >= 2 && !has_conditional.contains(id) {
+                Some((id.clone(), node.scope_id.clone(), node.offset))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for (source_id, scope_id, offset) in candidates {
+        let gateway_id = format!("__implicit_fork_{source_id}");
+        if parsed.nodes.contains_key(&gateway_id) {
+            continue;
+        }
+        for flow in &mut parsed.flows {
+            if flow.source == source_id {
+                flow.source.clone_from(&gateway_id);
+            }
+        }
+        parsed.nodes.insert(
+            gateway_id.clone(),
+            RawNode {
+                kind: RawNodeKind::ParallelGateway,
+                task_type: None,
+                input_type: None,
+                output_type: None,
+                decision_ref: None,
+                sla_milliseconds: None,
+                compensation_handler_id: None,
+                requires_compensation: false,
+                is_compensation_handler: false,
+                default_flow_id: None,
+                enum_values: Vec::new(),
+                called_element: None,
+                called_version: None,
+                assignment_policy_ref: None,
+                form_key: None,
+                result_variable: None,
+                implementation_ref: None,
+                implementation_version: None,
+                message_ref: None,
+                is_interrupting: true,
+                event_trigger: None,
+                event_trigger_count: 0,
+                scope_id,
+                multi_instance: None,
+                standard_loop: None,
+                ad_hoc_ordering_sequential: false,
+                ad_hoc_cancel_remaining: false,
+                ad_hoc_completion_condition: None,
+                input_mappings: Vec::new(),
+                output_mappings: Vec::new(),
+                properties: Vec::new(),
+                listeners: Vec::new(),
+                ebg_branches: Vec::new(),
+                offset,
+            },
+        );
+        parsed.flows.push(RawFlow {
+            id: format!("__implicit_fork_flow_{source_id}"),
+            source: source_id,
+            target: gateway_id,
+            condition: None,
+            is_default: false,
+            offset,
+        });
+    }
+}
+
 #[allow(clippy::match_same_arms, clippy::too_many_lines)]
 fn validate_graph(
     parsed: &mut ParsedProcess,

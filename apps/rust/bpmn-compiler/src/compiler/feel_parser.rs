@@ -13,18 +13,28 @@ const MAX_DEPTH: usize = 64;
 
 const ALLOWED_FUNCTIONS: &[&str] = &[
     "abs",
+    "all",
+    "any",
+    "append",
     "ceiling",
     "contains",
     "count",
     "ends_with",
     "floor",
     "is_null",
+    "list_contains",
     "lower_case",
     "max",
+    "mean",
     "min",
+    "not",
+    "reverse",
     "starts_with",
+    "string",
     "string_length",
+    "substring",
     "sum",
+    "trim",
     "upper_case",
 ];
 
@@ -74,13 +84,9 @@ enum Token {
 /// Returns a descriptive error string when the expression violates syntax,
 /// references an unknown function, or exceeds safety bounds.
 pub(super) fn parse_feel_expression(input: &str) -> Result<FeelExpr, String> {
-    let trimmed = input.trim();
-    let trimmed = trimmed
-        .strip_prefix("${")
-        .and_then(|s| s.strip_suffix('}'))
-        .or_else(|| trimmed.strip_prefix('='))
-        .unwrap_or(trimmed)
-        .trim();
+    let translated = crate::juel_to_feel::translate_juel_to_feel(input)
+        .map_err(|error| error.to_string())?;
+    let trimmed = translated.trim();
     if trimmed.is_empty() {
         return Err("FEEL expression must not be empty".into());
     }

@@ -43,6 +43,7 @@ message CompileBpmnResponse {
   repeated Diagnostic diagnostics = 4;
   string artifact_id = 5;
   string workflow_type = 6;
+  ConversionReport conversion_report = 7;
 }
 
 message GetWIRArtifactRequest { string artifact_id = 1; }
@@ -60,6 +61,7 @@ message ValidateBpmnRequest {
 message ValidateBpmnResponse {
   bool valid = 1;
   repeated Diagnostic diagnostics = 2;
+  ConversionReport conversion_report = 3;
 }
 
 message ValidateDmnRequest {
@@ -82,4 +84,11 @@ message Diagnostic {
   string element_id = 4;
   uint64 line = 5;
   uint64 column = 6;
+}
+
+message ConversionReport {
+  string detected_dialect = 1;
+  repeated string source_namespaces = 2;
+  uint32 mapped_elements = 3;
+  repeated Diagnostic warnings = 4;
 }

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: bpmp-engine
+description: Authoritative 3-node Raft BPMP workflow engine StatefulSet with RocksDB persistence, PDB, NetworkPolicy, and scheduled backups.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

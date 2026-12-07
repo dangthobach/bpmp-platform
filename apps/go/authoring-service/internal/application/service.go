@@ -124,12 +124,18 @@ type Compiler interface {
 	ValidateDMN(context.Context, string, string, int64, string) ([]Diagnostic, error)
 }
 
+const (
+	CompilerProfileStrict   = "strict"
+	CompilerProfileStandard = "standard"
+)
+
 type CompileSource struct{ Name, Content string }
 
 type RuntimeArtifactRequest struct {
 	TenantID, ProcessModelID, ProjectID                    string
 	SourceRevision                                         int64
 	WorkflowType, WorkflowVersion, BPMNSourceName, BPMNXML string
+	Profile                                                string
 	DecisionModels, CaseModels                             []CompileSource
 }
 

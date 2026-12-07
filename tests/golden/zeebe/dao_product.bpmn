@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_DAO_Product"
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  exporter="Camunda Modeler"
+                  modeler:executionPlatform="Camunda Cloud">
+  <bpmn:collaboration id="Collaboration_DAO">
+    <bpmn:participant id="Participant_Bank" name="Bank Operations" processRef="DAO_PRODUCT" />
+  </bpmn:collaboration>
+  <bpmn:process id="DAO_PRODUCT" name="DAO Product Onboarding" isExecutable="true">
+    <bpmn:startEvent id="Start_1" name="Request Submitted">
+      <bpmn:outgoing>Flow_Start_Req</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="Task_Requester" name="Requester Review">
+      <bpmn:extensionElements>
+        <zeebe:assignmentDefinition candidateGroups="requester_group" />
+        <zeebe:formDefinition formKey="dao-requester-form" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Req</bpmn:incoming>
+      <bpmn:incoming>Flow_Retry</bpmn:incoming>
+      <bpmn:outgoing>Flow_Req_Approve</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:userTask id="Task_Approver" name="Approver Decision">
+      <bpmn:extensionElements>
+        <zeebe:assignmentDefinition candidateGroups="approver_group" />
+        <zeebe:formDefinition formKey="dao-approver-form" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Req_Approve</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approve_Provision</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="Task_Provision" name="Provision Core Product">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="core-banking-provision" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Approve_Provision</bpmn:incoming>
+      <bpmn:outgoing>Flow_Provision_Wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:receiveTask id="Task_WaitCallback" name="Await Core Callback" messageRef="Msg_CoreCallback">
+      <bpmn:extensionElements>
+        <zeebe:subscription correlationKey="=request_id" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Provision_Wait</bpmn:incoming>
+      <bpmn:outgoing>Flow_Wait_Gateway</bpmn:outgoing>
+    </bpmn:receiveTask>
+    <bpmn:exclusiveGateway id="Gw_Status" name="Callback Status" default="Flow_Retry">
+      <bpmn:incoming>Flow_Wait_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_Success</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Retry</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="End_Success" name="Completed">
+      <bpmn:incoming>Flow_Success</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start_Req" sourceRef="Start_1" targetRef="Task_Requester" />
+    <bpmn:sequenceFlow id="Flow_Req_Approve" sourceRef="Task_Requester" targetRef="Task_Approver" />
+    <bpmn:sequenceFlow id="Flow_Approve_Provision" sourceRef="Task_Approver" targetRef="Task_Provision" />
+    <bpmn:sequenceFlow id="Flow_Provision_Wait" sourceRef="Task_Provision" targetRef="Task_WaitCallback" />
+    <bpmn:sequenceFlow id="Flow_Wait_Gateway" sourceRef="Task_WaitCallback" targetRef="Gw_Status" />
+    <bpmn:sequenceFlow id="Flow_Success" sourceRef="Gw_Status" targetRef="End_Success">
+      <bpmn:conditionExpression>=request_status = "SUCCESS"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Retry" sourceRef="Gw_Status" targetRef="Task_Requester" />
+  </bpmn:process>
+  <bpmn:message id="Msg_CoreCallback" name="core_callback" />
+</bpmn:definitions>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import useSWR from "swr";
 import type { PlatformServices } from "@ods/mfe-contract";
 import {
@@ -22,7 +22,9 @@ import {
 } from "@ods/shared-ui";
 import { commandKey, isRecord, rows, send } from "./api";
 import { ArtifactWorkspace } from "./ArtifactWorkspace";
-import { BpmnCanvas } from "./VisualCanvas";
+import { BpmnJsModeler } from "./modeler/BpmnJsModeler";
+import { CmmnJsModeler, DEFAULT_CMMN_XML } from "./modeler/CmmnJsModeler";
+import { detectBpmnDialect } from "./modeler/dialectDetector";
 import { ModelerModule, type ModelerDiagnosticItem, type ModelerVersionSummary } from "./modeler/ModelerModule";
 import { BpmnCompareModal, type ComparableBpmnSource } from "./modeler/BpmnCompareModal";
 import { KeywordProfilesModal, type ProcessModelSummaryOption, type ProjectSummaryOption } from "./KeywordProfilesModal";
@@ -34,6 +36,17 @@ import type { DMNDecisionDefinition } from "./modeler/types/dmn";
 const starterBpmn = '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"><bpmn:process id="new-process"><bpmn:startEvent id="start"/><bpmn:endEvent id="end"/><bpmn:sequenceFlow id="start-to-end" sourceRef="start" targetRef="end"/></bpmn:process></bpmn:definitions>';
 type Notice = { kind: "status" | "alert"; text: string };
 
+function extractBpmnProcessMeta(xmlText: string, fileName: string): { key: string; name: string } {
+  const procMatch = xmlText.match(/<(?:\w+:)?process\b([^>]*)>/i);
+  const attrs = procMatch?.[1] ?? "";
+  const idMatch = attrs.match(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const nameMatch = attrs.match(/\bname\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const fallbackKey = fileName.replace(/\.(bpmn|xml)$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "-").toLowerCase() || "imported-process";
+  const key = (idMatch?.[1] ?? idMatch?.[2] ?? fallbackKey).trim();
+  const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? key).trim();
+  return { key, name };
+}
+
 function deploymentColor(status: string): "success" | "error" | "warning" | "default" {
   if (status === "ACTIVE") return "success";
   if (status === "FAILED") return "error";
@@ -42,13 +55,17 @@ function deploymentColor(status: string): "success" | "error" | "warning" | "def
 }
 
 export function AuthoringWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
-  const [artifact, setArtifact] = useState<"process" | "decision" | "form">("process");
+  const [artifact, setArtifact] = useState<"process" | "case" | "decision" | "form">("process");
+  const [caseXml, setCaseXml] = useState<string>(DEFAULT_CMMN_XML);
 
   return (
     <Stack spacing={2}>
       <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
         <Button type="button" size="small" variant={artifact === "process" ? "contained" : "outlined"} onClick={() => setArtifact("process")}>
           BPMN process
+        </Button>
+        <Button type="button" size="small" variant={artifact === "case" ? "contained" : "outlined"} onClick={() => setArtifact("case")}>
+          CMMN case
         </Button>
         <Button type="button" size="small" variant={artifact === "decision" ? "contained" : "outlined"} onClick={() => setArtifact("decision")}>
           DMN decision
@@ -59,6 +76,7 @@ export function AuthoringWorkspace({ platform }: { platform: PlatformServices })
       </Stack>
 
       {artifact === "process" ? <ProcessWorkspace platform={platform} /> : null}
+      {artifact === "case" ? <CmmnJsModeler xml={caseXml} onChange={setCaseXml} /> : null}
       {artifact === "decision" ? <ArtifactWorkspace platform={platform} kind="decision" /> : null}
       {artifact === "form" ? <ArtifactWorkspace platform={platform} kind="form" /> : null}
     </Stack>
@@ -88,9 +106,11 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
 
   const [modelId, setModelId] = useState("");
   const [xml, setXml] = useState(starterBpmn);
-  const [editorMode, setEditorMode] = useState<"modeler" | "visual" | "source">("modeler");
+  const [editorMode, setEditorMode] = useState<"bpmnjs" | "modeler" | "source">("bpmnjs");
   const [modelKey, setModelKey] = useState("");
   const [modelName, setModelName] = useState("");
+  const createImportInputRef = useRef<HTMLInputElement | null>(null);
+  const updateDraftInputRef = useRef<HTMLInputElement | null>(null);
   const [versionTag, setVersionTag] = useState("");
   const [summary, setSummary] = useState("");
   const [versionId, setVersionId] = useState("");
@@ -340,6 +360,36 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     }
   }
 
+  async function handleImportBpmnFile(event: ChangeEvent<HTMLInputElement>, mode: "create-or-load" | "update-draft"): Promise<void> {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    const dialect = detectBpmnDialect(text);
+    if (!dialect.ok) {
+      setNotice({ kind: "alert", text: `${dialect.conflictCode}: ${dialect.conflictDetail}` });
+      return;
+    }
+    const meta = extractBpmnProcessMeta(text, file.name);
+    setXml(text);
+    setProcessDef(parseBpmnXmlToProcessDefinition(text, { id: modelId || meta.key, key: meta.key, name: meta.name }));
+    setEditorMode("bpmnjs");
+
+    if (mode === "update-draft" && modelId && draft.revision) {
+      try {
+        await saveDraft(text);
+        setNotice({ kind: "status", text: `Đã import "${file.name}" (${dialect.label}) và cập nhật Draft rev ${Number(draft.revision) + 1}.` });
+      } catch {
+        // Error notice already shown by saveDraft
+      }
+      return;
+    }
+
+    if (!modelKey.trim()) setModelKey(meta.key);
+    if (!modelName.trim()) setModelName(meta.name);
+    setNotice({ kind: "status", text: `Đã nạp file "${file.name}" (${dialect.label}). Bấm "Create process model" để tạo mới hoặc "Save draft" để cập nhật.` });
+  }
+
   async function validateDraft(): Promise<void> {
     if (await run("Validation", "POST", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/draft/validate`, { expected_revision: Number(draft.revision) })) {
       await detail.mutate();
@@ -522,11 +572,11 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
               >
                 Key Profiles
               </Button>
-              <Button type="button" size="small" variant={editorMode === "modeler" ? "contained" : "outlined"} onClick={() => setEditorMode("modeler")}>
-                Modeler IDE
+              <Button type="button" size="small" variant={editorMode === "bpmnjs" ? "contained" : "outlined"} onClick={() => setEditorMode("bpmnjs")}>
+                BPMN-js Modeler
               </Button>
-              <Button type="button" size="small" variant={editorMode === "visual" ? "contained" : "outlined"} onClick={() => setEditorMode("visual")}>
-                Visual canvas
+              <Button type="button" size="small" variant={editorMode === "modeler" ? "contained" : "outlined"} onClick={() => setEditorMode("modeler")}>
+                DMN / Legacy IDE
               </Button>
               <Button type="button" size="small" variant={editorMode === "source" ? "contained" : "outlined"} onClick={() => setEditorMode("source")}>
                 BPMN source
@@ -555,6 +605,16 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
             />
             <Button type="button" variant="contained" size="small" disabled={!modelKey.trim() || !modelName.trim()} onClick={() => void createModel()}>
               Create process model
+            </Button>
+            <input
+              ref={createImportInputRef}
+              type="file"
+              accept=".bpmn,.xml"
+              style={{ display: "none" }}
+              onChange={(e) => void handleImportBpmnFile(e, "create-or-load")}
+            />
+            <Button type="button" variant="outlined" size="small" onClick={() => createImportInputRef.current?.click()}>
+              Import .bpmn file
             </Button>
             {modelId ? (
               <Chip
@@ -647,13 +707,22 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
         onClose={() => setShowKeywordProfiles(false)}
       />
 
-      {editorMode === "visual" ? (
-        <BpmnCanvas
-          source={xml}
+      {editorMode === "bpmnjs" ? (
+        <BpmnJsModeler
+          xml={xml}
           onChange={(nextXml) => {
             setXml(nextXml);
-            setProcessDef(parseBpmnXmlToProcessDefinition(nextXml, { id: modelId, key: String(model.model_key ?? modelId), name: String(model.name ?? modelId) }));
+            setProcessDef(
+              parseBpmnXmlToProcessDefinition(nextXml, {
+                id: modelId,
+                key: String(model.model_key ?? modelId),
+                name: String(model.name ?? modelId),
+              }),
+            );
           }}
+          diagnostics={draftDiagnostics}
+          onSaveDraft={modelId ? saveDraft : undefined}
+          onValidateDraft={modelId ? validateDraft : undefined}
         />
       ) : null}
 
@@ -687,6 +756,16 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                 <Button type="button" variant="contained" size="small" disabled={!draft.revision} onClick={() => void saveDraft().catch(() => undefined)}>
                   Save draft
                 </Button>
+                <input
+                  ref={updateDraftInputRef}
+                  type="file"
+                  accept=".bpmn,.xml"
+                  style={{ display: "none" }}
+                  onChange={(e) => void handleImportBpmnFile(e, "update-draft")}
+                />
+                <Button type="button" variant="outlined" size="small" disabled={!draft.revision} onClick={() => updateDraftInputRef.current?.click()}>
+                  Import &amp; Update Draft (.bpmn)
+                </Button>
                 <Button type="button" variant="outlined" size="small" disabled={!draft.revision} onClick={() => void validateDraft()}>
                   Validate draft
                 </Button>
@@ -713,7 +792,10 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
           </SectionCard>
 
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" }, gap: 2 }}>
-            <SectionCard title={`Immutable Versions (${versionRows.length})`} subtitle="Select a checked-in version to deploy">
+            <SectionCard
+              title={`Immutable Versions (${versionRows.length})`}
+              subtitle="1 project/model có nhiều phiên bản — chỉ duy nhất 1 phiên bản ACTIVE tại một thời điểm"
+            >
               <Stack spacing={1.5}>
                 {versionRows.length === 0 ? (
                   <Typography variant="body2" color="text.secondary">No checked-in versions yet.</Typography>
@@ -723,25 +805,39 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                       <TableHead>
                         <TableRow>
                           <TableCell>Tag</TableCell>
+                          <TableCell>Runtime</TableCell>
                           <TableCell>ID</TableCell>
                           <TableCell align="right">Deploy</TableCell>
                         </TableRow>
                       </TableHead>
                       <TableBody>
-                        {versionRows.map((v, index) => {
-                          const id = String(v.id ?? index);
-                          return (
-                            <TableRow key={id} selected={id === versionId} hover>
-                              <TableCell sx={{ fontWeight: 700 }}>{String(v.version_tag ?? v.version_num ?? "Version")}</TableCell>
-                              <TableCell sx={{ fontFamily: "monospace", fontSize: "0.78rem" }}>{id}</TableCell>
-                              <TableCell align="right">
-                                <Button type="button" size="small" variant={id === versionId ? "contained" : "outlined"} onClick={() => setVersionId(id)}>
-                                  Select for deploy
-                                </Button>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
+                        {(() => {
+                          const activeDep = deploymentRows.find((d) => String(d.status ?? "").toUpperCase() === "ACTIVE");
+                          const activeVerId = String(activeDep?.process_model_version_id ?? "");
+                          return versionRows.map((v, index) => {
+                            const id = String(v.id ?? index);
+                            const isActive = Boolean(activeVerId && activeVerId === id);
+                            return (
+                              <TableRow key={id} selected={id === versionId} hover>
+                                <TableCell sx={{ fontWeight: 700 }}>{String(v.version_tag ?? v.version_num ?? "Version")}</TableCell>
+                                <TableCell>
+                                  <Chip
+                                    size="small"
+                                    color={isActive ? "success" : "default"}
+                                    variant={isActive ? "filled" : "outlined"}
+                                    label={isActive ? "ACTIVE" : "INACTIVE"}
+                                  />
+                                </TableCell>
+                                <TableCell sx={{ fontFamily: "monospace", fontSize: "0.78rem" }}>{id}</TableCell>
+                                <TableCell align="right">
+                                  <Button type="button" size="small" variant={id === versionId ? "contained" : "outlined"} onClick={() => setVersionId(id)}>
+                                    Select for deploy
+                                  </Button>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          });
+                        })()}
                       </TableBody>
                     </Table>
                   </TableContainer>

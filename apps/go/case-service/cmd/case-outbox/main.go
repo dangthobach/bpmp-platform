@@ -21,9 +21,10 @@ import (
 )
 
 type config struct {
-	PostgresDSN    string               `json:"postgres_dsn"`
-	Kafka          kafkaconfig.Producer `json:"kafka"`
-	PollIntervalMS int                  `json:"poll_interval_ms"`
+	PostgresDSN       string               `json:"postgres_dsn"`
+	Kafka             kafkaconfig.Producer `json:"kafka"`
+	PollIntervalMS    int                  `json:"poll_interval_ms"`
+	WorkerConcurrency int                  `json:"worker_concurrency"`
 }
 
 func main() {
@@ -82,30 +83,17 @@ func run(path string, once bool) error {
 	if err != nil {
 		return err
 	}
-	for {
-		found, runErr := runner.RunOnce(ctx)
-		if once {
-			return runErr
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		if runErr != nil {
-			slog.Error("Case outbox delivery failed", "error", runErr)
-		}
-		if found && runErr == nil {
-			continue
-		}
-		delay := time.Duration(cfg.PollIntervalMS) * time.Millisecond
-		if runErr != nil {
-			delay = time.Second
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
+	if once {
+		_, runErr := runner.RunOnce(ctx)
+		return runErr
 	}
+	concurrency := cfg.WorkerConcurrency
+	if concurrency <= 0 {
+		concurrency = 8
+	}
+	runner.WithJitter(true)
+	runner.RunPool(ctx, concurrency, time.Duration(cfg.PollIntervalMS)*time.Millisecond, func(runErr error) {
+		slog.Error("Case outbox delivery failed", "error", runErr)
+	})
+	return nil
 }

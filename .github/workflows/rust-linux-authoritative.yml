@@ -9,17 +9,22 @@ on:
       - "apps/rust/bpmn-compiler/**"
       - "apps/rust/bpmp-engine/**"
       - "apps/rust/bpmp-engine-server/**"
+      - "apps/rust/governance-service/**"
       - "contracts/proto/**"
       - "db/human-runtime/**"
       - "crates/bpmp-adapter-identity-jwt/**"
+      - "crates/bpmp-adapter-kms/**"
       - "crates/bpmp-adapter-policy-bundle/**"
       - "crates/bpmp-adapter-rocksdb/**"
+      - "crates/bpmp-adapter-wasmtime/**"
       - "crates/bpmp-authz-contracts/**"
       - "crates/bpmp-authz-engine/**"
       - "crates/bpmp-contracts/**"
       - "crates/bpmp-domain-core/**"
+      - "crates/bpmp-governance-domain/**"
       - "crates/bpmp-payload-crypto/**"
       - "crates/bpmp-raft-state-machine/**"
+      - "crates/bpmp-transport-observability/**"
       - "rust-toolchain.toml"
       - "tools/bpmp-e2e-fixtures/**"
       - "platform/e2e/**"
@@ -32,17 +37,22 @@ on:
       - "apps/rust/bpmn-compiler/**"
       - "apps/rust/bpmp-engine/**"
       - "apps/rust/bpmp-engine-server/**"
+      - "apps/rust/governance-service/**"
       - "contracts/proto/**"
       - "db/human-runtime/**"
       - "crates/bpmp-adapter-identity-jwt/**"
+      - "crates/bpmp-adapter-kms/**"
       - "crates/bpmp-adapter-policy-bundle/**"
       - "crates/bpmp-adapter-rocksdb/**"
+      - "crates/bpmp-adapter-wasmtime/**"
       - "crates/bpmp-authz-contracts/**"
       - "crates/bpmp-authz-engine/**"
       - "crates/bpmp-contracts/**"
       - "crates/bpmp-domain-core/**"
+      - "crates/bpmp-governance-domain/**"
       - "crates/bpmp-payload-crypto/**"
       - "crates/bpmp-raft-state-machine/**"
+      - "crates/bpmp-transport-observability/**"
       - "rust-toolchain.toml"
       - "tools/bpmp-e2e-fixtures/**"
       - "platform/e2e/**"
@@ -72,14 +82,12 @@ jobs:
             ~/.cargo/git
             target
           key: rust-linux-authoritative-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-      - name: Check compiler and authoritative engine server
-        run: cargo check -p bpmn-compiler -p bpmp-engine-server -p bpmp-adapter-rocksdb
-      - name: Lint compiler, persistence, authz, and Raft state machine
-        run: cargo clippy --locked --no-deps -p bpmn-compiler -p bpmp-adapter-rocksdb -p bpmp-raft-state-machine -p bpmp-authz-contracts -p bpmp-authz-engine -p bpmp-adapter-policy-bundle -p bpmp-adapter-identity-jwt --all-targets -- -D warnings
-      - name: Test authoritative RocksDB, authz crates, and remote worker runtime
-        run: cargo test --locked -p bpmn-compiler -p bpmp-adapter-rocksdb -p bpmp-raft-state-machine -p bpmp-engine-server -p bpmp-authz-contracts -p bpmp-authz-engine -p bpmp-adapter-policy-bundle -p bpmp-adapter-identity-jwt
-      - name: Test broker E2E fixture generation
-        run: cargo test --locked -p bpmp-e2e-fixtures
+      - name: Check full Rust workspace
+        run: cargo check --workspace --locked
+      - name: Lint full Rust workspace
+        run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
+      - name: Test full Rust workspace
+        run: cargo test --workspace --locked
       - name: Verify atomic storage failure on a full filesystem
         shell: bash
         run: |
@@ -89,3 +97,23 @@ jobs:
           sudo mount -t tmpfs -o size=16m tmpfs "$fault_dir"
           sudo chmod 1777 "$fault_dir"
           BPMP_ROCKSDB_FAULT_DIR="$fault_dir" cargo test --locked -p bpmp-adapter-rocksdb --lib disk_full_write_batch_preserves_state_and_applied_metadata -- --ignored
+
+  windows-safe-crates:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-windows-safe-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Check Windows-safe crates
+        run: cargo check --workspace --exclude bpmp-adapter-rocksdb --exclude bpmp-adapter-wasmtime --exclude bpmp-engine-server --locked
+      - name: Test Windows-safe crates
+        run: cargo test --workspace --exclude bpmp-adapter-rocksdb --exclude bpmp-adapter-wasmtime --exclude bpmp-engine-server --locked

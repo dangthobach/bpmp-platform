@@ -15,6 +15,7 @@ import {
   Typography,
 } from "@ods/shared-ui";
 import { commandKey, isRecord, rows, send } from "./api";
+import { DmnJsModeler } from "./modeler/DmnJsModeler";
 
 type ArtifactKind = "decision" | "form";
 const definitions = {
@@ -239,15 +240,7 @@ export function ArtifactWorkspace({ platform, kind }: { platform: PlatformServic
                   />
                 </>
               ) : (
-                <TextField
-                  size="small"
-                  label="DMN XML"
-                  multiline
-                  minRows={12}
-                  inputProps={{ "aria-label": "DMN XML draft", style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } }}
-                  value={editor}
-                  onChange={(e) => setEditor(e.target.value)}
-                />
+                <DmnJsModeler xml={editor} onChange={setEditor} />
               )}
 
               <Divider />

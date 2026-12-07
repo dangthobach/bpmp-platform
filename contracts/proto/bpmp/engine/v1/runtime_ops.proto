@@ -1,0 +1,99 @@
+syntax = "proto3";
+
+package bpmp.engine.v1;
+
+import "bpmp/engine/v1/engine.proto";
+
+// Runtime operations for incident lifecycle, message correlation,
+// instance modification, and definition-level suspension.
+service RuntimeOperationsService {
+  rpc ListIncidents(ListIncidentsRequest) returns (ListIncidentsResponse);
+  rpc ResolveIncident(ResolveIncidentRequest) returns (ResolveIncidentResponse);
+  rpc CorrelateMessage(CorrelateMessageRequest) returns (CorrelateMessageResponse);
+  rpc SetProcessDefinitionSuspension(SetProcessDefinitionSuspensionRequest) returns (SetProcessDefinitionSuspensionResponse);
+}
+
+enum IncidentKind {
+  INCIDENT_KIND_UNSPECIFIED = 0;
+  INCIDENT_KIND_NO_GATEWAY_BRANCH = 1;
+  INCIDENT_KIND_EXPRESSION_ERROR = 2;
+  INCIDENT_KIND_RETRIES_EXHAUSTED = 3;
+  INCIDENT_KIND_WORKER_ERROR = 4;
+}
+
+enum IncidentStatus {
+  INCIDENT_STATUS_UNSPECIFIED = 0;
+  INCIDENT_STATUS_OPEN = 1;
+  INCIDENT_STATUS_RESOLVED = 2;
+}
+
+message IncidentView {
+  string incident_id = 1;
+  string tenant_id = 2;
+  string instance_id = 3;
+  string node_id = 4;
+  IncidentKind kind = 5;
+  IncidentStatus status = 6;
+  string message = 7;
+  uint64 created_at_epoch_ms = 8;
+  uint64 resolved_at_epoch_ms = 9;
+  string resolved_by = 10;
+}
+
+message ListIncidentsRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  IncidentStatus status = 3;
+  uint32 limit = 4;
+}
+
+message ListIncidentsResponse {
+  repeated IncidentView incidents = 1;
+}
+
+message ResolveIncidentRequest {
+  string tenant_id = 1;
+  string instance_id = 2;
+  string incident_id = 3;
+  string actor_id = 4;
+  repeated WorkflowVariable updated_variables = 5;
+  uint32 grant_retries = 6;
+  uint64 occurred_at_epoch_ms = 7;
+}
+
+message ResolveIncidentResponse {
+  IncidentView incident = 1;
+  bool retried = 2;
+}
+
+message CorrelateMessageRequest {
+  string tenant_id = 1;
+  string message_name = 2;
+  string correlation_key = 3;
+  string message_id = 4;
+  repeated WorkflowVariable variables = 5;
+  uint64 time_to_live_ms = 6;
+  uint64 occurred_at_epoch_ms = 7;
+}
+
+message CorrelateMessageResponse {
+  bool correlated = 1;
+  bool buffered = 2;
+  string matched_instance_id = 3;
+  string matched_node_id = 4;
+}
+
+message SetProcessDefinitionSuspensionRequest {
+  string tenant_id = 1;
+  string workflow_type = 2;
+  string workflow_version = 3;
+  bool suspended = 4;
+  string reason = 5;
+  uint64 occurred_at_epoch_ms = 6;
+}
+
+message SetProcessDefinitionSuspensionResponse {
+  string workflow_type = 1;
+  string workflow_version = 2;
+  bool suspended = 3;
+}

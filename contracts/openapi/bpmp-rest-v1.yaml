@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: BPMP Platform REST API v1
+  version: 1.0.0
+  description: >
+    Canonical REST v1 API for BPMP runtime execution, message correlation,
+    human tasks, history queries, incident management, and repository deployments.
+servers:
+  - url: https://api.bpmp.internal
+paths:
+  /v1/runtime/process-instances:
+    get:
+      summary: List process instances
+      parameters:
+        - name: min_revision
+          in: query
+          description: Read-your-writes minimum projection revision barrier
+          schema:
+            type: integer
+            format: int64
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [RUNNING, SUSPENDED, COMPLETED, CANCELLED, INCIDENT]
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Process instances page
+    post:
+      summary: Start a process instance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workflow_type]
+              properties:
+                workflow_type:
+                  type: string
+                workflow_version:
+                  type: string
+                variables:
+                  type: object
+                  additionalProperties: true
+      responses:
+        "201":
+          description: Instance started
+  /v1/runtime/process-instances/{instanceId}/modify:
+    post:
+      summary: Modify an active process instance (cancel/activate nodes and patch variables)
+      parameters:
+        - name: instanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cancel_node_ids:
+                  type: array
+                  items:
+                    type: string
+                activate_node_ids:
+                  type: array
+                  items:
+                    type: string
+                variables:
+                  type: object
+                  additionalProperties: true
+                reason:
+                  type: string
+      responses:
+        "200":
+          description: Instance modified
+  /v1/runtime/messages/correlate:
+    post:
+      summary: Correlate a message to an active subscription or buffer within TTL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message_name, correlation_key]
+              properties:
+                message_name:
+                  type: string
+                correlation_key:
+                  type: string
+                message_id:
+                  type: string
+                variables:
+                  type: object
+                  additionalProperties: true
+                time_to_live_ms:
+                  type: integer
+                  format: int64
+      responses:
+        "200":
+          description: Message correlated or buffered
+  /v1/runtime/tasks:
+    get:
+      summary: Query user tasks
+      responses:
+        "200":
+          description: Task list
+  /v1/history/process-instances:
+    get:
+      summary: Query historical process instances
+      responses:
+        "200":
+          description: Historical instances
+  /v1/management/incidents:
+    get:
+      summary: List runtime incidents
+      parameters:
+        - name: instance_id
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, RESOLVED]
+      responses:
+        "200":
+          description: Incident list
+  /v1/management/incidents/{incidentId}/resolve:
+    post:
+      summary: Resolve an incident with optional variable updates and retry grant
+      parameters:
+        - name: incidentId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                updated_variables:
+                  type: object
+                  additionalProperties: true
+                grant_retries:
+                  type: integer
+                  default: 1
+      responses:
+        "200":
+          description: Incident resolved and retried
+  /v1/management/jobs:
+    get:
+      summary: List async and remote worker jobs
+      responses:
+        "200":
+          description: Jobs list
+  /v1/management/timers:
+    get:
+      summary: List scheduled BPMN timers (date, duration, cycle, cron)
+      responses:
+        "200":
+          description: Timers list
+  /v1/repository/deployments:
+    post:
+      summary: Deploy a compiled canonical BPMN/DMN/CMMN package
+      responses:
+        "202":
+          description: Deployment accepted

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="Definitions_C7_Loan"
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  exporter="Camunda Modeler"
+                  modeler:executionPlatform="Camunda Platform">
+  <bpmn:process id="C7_LOAN_APPROVAL" name="Camunda 7 Loan Approval" isExecutable="true">
+    <bpmn:startEvent id="Start_Loan" name="Loan Applied">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="Task_Underwrite" name="Underwrite Loan" camunda:candidateGroups="underwriters" camunda:formKey="loan-underwrite-form">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="Gw_Decision" name="Approved?" default="Flow_Reject">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approve</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Reject</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="Task_Disburse" name="Disburse Funds" camunda:type="external" camunda:topic="loan-disbursement">
+      <bpmn:incoming>Flow_Approve</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Approved" name="Disbursed">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="End_Rejected" name="Rejected">
+      <bpmn:incoming>Flow_Reject</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start_Loan" targetRef="Task_Underwrite" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Task_Underwrite" targetRef="Gw_Decision" />
+    <bpmn:sequenceFlow id="Flow_Approve" sourceRef="Gw_Decision" targetRef="Task_Disburse">
+      <bpmn:conditionExpression>${decision == 'APPROVED' &amp;&amp; amount &gt; 0}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Reject" sourceRef="Gw_Decision" targetRef="End_Rejected" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Task_Disburse" targetRef="End_Approved" />
+  </bpmn:process>
+</bpmn:definitions>

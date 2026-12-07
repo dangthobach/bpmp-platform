@@ -1,0 +1,23 @@
+{{- if .Values.backup.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-bpmp-engine-backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: rocksdb-backup
+              image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  echo "Triggering authoritative RocksDB checkpoint upload to {{ .Values.backup.objectStorageUri }}"
+                  bpmp-engine-server --checkpoint-to "{{ .Values.backup.objectStorageUri }}"
+{{- end }}

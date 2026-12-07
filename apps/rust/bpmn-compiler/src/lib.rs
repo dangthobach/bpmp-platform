@@ -4,6 +4,8 @@ mod bpmn_profile;
 mod codegen;
 mod compiler;
 mod diagnostic;
+pub mod dialect;
+pub mod juel_to_feel;
 mod printer;
 mod progressive_view;
 
@@ -12,5 +14,9 @@ pub use compiler::{
     BpmnCompiler, CompilationProfile, CompilerConfigError, CompilerLimits, SourceDocument,
 };
 pub use diagnostic::{CompileDiagnostic, DiagnosticKind, SourceSpan};
+pub use dialect::{
+    BpmnDialect, ConversionReport, DialectConflictError, DialectDetection, detect_dialect,
+};
+pub use juel_to_feel::{JuelTranslationError, is_juel_expression, translate_juel_to_feel};
 pub use printer::PrintError;
 pub use progressive_view::{ProgressiveModel, ProgressiveViewError, ViewMode};

@@ -19,15 +19,15 @@ pub(crate) const UNSUPPORTED_EXECUTABLE_ELEMENTS: &[&str] = &[
     "subChoreography",
     "conversation",
     "conversationNode",
-    "collaboration",
     "choreography",
     "globalChoreographyTask",
-    "participant",
     "messageFlow",
     "conversationLink",
 ];
 
 pub(crate) const SUPPORTED_ELEMENTS: &[&str] = &[
+    "collaboration",
+    "participant",
     "process",
     "startEvent",
     "serviceTask",

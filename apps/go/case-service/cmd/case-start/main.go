@@ -56,7 +56,9 @@ type config struct {
 	ConfigurationServerName string `json:"configuration_server_name"`
 	PlatformReference       string `json:"platform_reference"`
 	EnvironmentReference    string `json:"environment_reference"`
-	PollIntervalMS          int64  `json:"poll_interval_ms"`
+	PollIntervalMS         int64  `json:"poll_interval_ms"`
+	WorkerConcurrency      int    `json:"worker_concurrency"`
+	MaxInFlightPerWorkflow int    `json:"max_in_flight_per_workflow"`
 }
 
 type metadataDocument struct {
@@ -245,22 +247,19 @@ func run(path string) error {
 	if err != nil {
 		return err
 	}
-	ticker := time.NewTicker(time.Duration(cfg.PollIntervalMS) * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		worked, runErr := runner.RunOnce(ctx)
-		if runErr != nil {
-			slog.Error("Case workflow-start attempt failed", "error", runErr)
-		}
-		if worked {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
+	concurrency := cfg.WorkerConcurrency
+	if concurrency <= 0 {
+		concurrency = 8
 	}
+	maxPerWorkflow := cfg.MaxInFlightPerWorkflow
+	if maxPerWorkflow <= 0 {
+		maxPerWorkflow = max(concurrency/2, 1)
+	}
+	runner.WithWorkflowBulkhead(maxPerWorkflow).WithJitter(true)
+	runner.RunPool(ctx, concurrency, time.Duration(cfg.PollIntervalMS)*time.Millisecond, func(runErr error) {
+		slog.Error("Case workflow-start attempt failed", "error", runErr)
+	})
+	return nil
 }
 
 func uuidNew() uuid.UUID { return uuid.New() }

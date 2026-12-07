@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cmmn:definitions xmlns:dc="http://www.omg.org/spec/CMMN/20151109/DC"
+                  xmlns:di="http://www.omg.org/spec/CMMN/20151109/DI"
+                  xmlns:cmmndi="http://www.omg.org/spec/CMMN/20151109/CMMNDI"
+                  xmlns:cmmn="http://www.omg.org/spec/CMMN/20151109/MODEL"
+                  id="Definitions_CaseReview"
+                  targetNamespace="http://bpmn.io/schema/cmmn">
+  <cmmn:case id="CASE_CREDIT_REVIEW" name="Credit Exception Case">
+    <cmmn:casePlanModel id="CasePlan_Credit" name="Credit Review Plan">
+      <cmmn:planItem id="PI_CollectDocs" definitionRef="HT_CollectDocs" />
+      <cmmn:planItem id="PI_CommitteeReview" definitionRef="HT_CommitteeReview" />
+      <cmmn:humanTask id="HT_CollectDocs" name="Collect Supporting Documents" />
+      <cmmn:humanTask id="HT_CommitteeReview" name="Credit Committee Review" />
+    </cmmn:casePlanModel>
+  </cmmn:case>
+  <cmmndi:CMMNDI>
+    <cmmndi:CMMNDiagram id="CMMNDiagram_Credit">
+      <cmmndi:Size width="600" height="400" />
+      <cmmndi:CMMNShape id="DI_CasePlan_Credit" cmmnElementRef="CasePlan_Credit">
+        <dc:Bounds x="80" y="60" width="440" height="240" />
+        <cmmndi:CMMNLabel />
+      </cmmndi:CMMNShape>
+      <cmmndi:CMMNShape id="DI_PI_CollectDocs" cmmnElementRef="PI_CollectDocs">
+        <dc:Bounds x="120" y="120" width="120" height="80" />
+        <cmmndi:CMMNLabel />
+      </cmmndi:CMMNShape>
+      <cmmndi:CMMNShape id="DI_PI_CommitteeReview" cmmnElementRef="PI_CommitteeReview">
+        <dc:Bounds x="300" y="120" width="140" height="80" />
+        <cmmndi:CMMNLabel />
+      </cmmndi:CMMNShape>
+    </cmmndi:CMMNDiagram>
+  </cmmndi:CMMNDI>
+</cmmn:definitions>

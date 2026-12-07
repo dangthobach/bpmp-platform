@@ -1,0 +1,37 @@
+name: Protobuf Contracts
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/contracts.yml"
+      - "buf.yaml"
+      - "buf.gen.yaml"
+      - "contracts/**"
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/contracts.yml"
+      - "buf.yaml"
+      - "buf.gen.yaml"
+      - "contracts/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  buf-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bufbuild/buf-action@v1
+        with:
+          version: "1.72.0"
+      - name: Lint protobuf schemas
+        run: buf lint
+      - name: Check breaking changes against v1 baseline
+        run: buf breaking --against contracts/baseline/v1.binpb

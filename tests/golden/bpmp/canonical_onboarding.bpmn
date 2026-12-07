@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmp="urn:bpmp:bpmn:v1"
+                  id="Definitions_Canonical_Onboarding"
+                  targetNamespace="urn:bpmp:bpmn:v1">
+  <bpmn:process id="CANONICAL_ONBOARDING" name="Canonical BPMP Onboarding" isExecutable="true">
+    <bpmn:startEvent id="Start_1" name="Start">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="Task_KYC" name="Verify KYC">
+      <bpmn:extensionElements>
+        <bpmp:assignmentDefinition candidateGroups="kyc_officers" assignmentPolicyRef="policy-kyc-v1" />
+        <bpmp:formDefinition formKey="kyc-review-form" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="Task_OpenAccount" name="Open Account">
+      <bpmn:extensionElements>
+        <bpmp:taskDefinition type="core-account-open" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_1" name="Done">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start_1" targetRef="Task_KYC" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Task_KYC" targetRef="Task_OpenAccount" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Task_OpenAccount" targetRef="End_1" />
+  </bpmn:process>
+</bpmn:definitions>

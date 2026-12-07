@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { BpmnTokenViewer, type NodeTokenSummary } from "./BpmnTokenViewer";
 import type { PlatformServices } from "@ods/mfe-contract";
 import {
   Box,
@@ -666,18 +667,38 @@ export function ProcessQueryWorkspace({
       </Paper>
 
       {selectedInstanceId ? (
-        <Paper variant="outlined" sx={{ p: 2.5 }}>
-          <Typography variant="h6" sx={{ mb: 1 }}>Process Events for {selectedInstanceId}</Typography>
-          <Stack spacing={0.75}>
-            {events.length === 0 ? (
-              <Typography color="text.secondary">No events recorded.</Typography>
-            ) : events.map((ev, idx) => (
-              <Typography key={ev.event_id ?? idx} variant="body2">
-                #{ev.sequence ?? idx} · {ev.event_type ?? "EVENT"}{ev.node_id ? ` · ${ev.node_id}` : ""} · {ev.occurred_at ?? (ev.occurred_at_epoch_ms ? new Date(ev.occurred_at_epoch_ms).toLocaleString("vi-VN") : "")}
-              </Typography>
-            ))}
-          </Stack>
-        </Paper>
+        <Stack spacing={2}>
+          <Paper variant="outlined" sx={{ p: 2.5 }}>
+            <Typography variant="h6" sx={{ mb: 1 }}>Process Events for {selectedInstanceId}</Typography>
+            <Stack spacing={0.75}>
+              {events.length === 0 ? (
+                <Typography color="text.secondary">No events recorded.</Typography>
+              ) : events.map((ev, idx) => (
+                <Typography key={ev.event_id ?? idx} variant="body2">
+                  #{ev.sequence ?? idx} · {ev.event_type ?? "EVENT"}{ev.node_id ? ` · ${ev.node_id}` : ""} · {ev.occurred_at ?? (ev.occurred_at_epoch_ms ? new Date(ev.occurred_at_epoch_ms).toLocaleString("vi-VN") : "")}
+                </Typography>
+              ))}
+            </Stack>
+          </Paper>
+          {events.some((ev) => Boolean(ev.node_id)) ? (
+            <BpmnTokenViewer
+              title={`Token Overlay · ${selectedInstanceId}`}
+              xml=""
+              tokens={Array.from(
+                events.reduce((acc, ev) => {
+                  if (!ev.node_id) return acc;
+                  const cur = acc.get(ev.node_id) ?? { nodeId: ev.node_id, activeCount: 0, completedCount: 0, incidentCount: 0 };
+                  const kind = String(ev.event_type ?? "").toUpperCase();
+                  if (kind.includes("INCIDENT") || kind.includes("FAIL")) cur.incidentCount = (cur.incidentCount ?? 0) + 1;
+                  else if (kind.includes("COMPLETED") || kind.includes("ENDED")) cur.completedCount = (cur.completedCount ?? 0) + 1;
+                  else cur.activeCount = (cur.activeCount ?? 0) + 1;
+                  acc.set(ev.node_id, cur);
+                  return acc;
+                }, new Map<string, NodeTokenSummary>()).values(),
+              )}
+            />
+          ) : null}
+        </Stack>
       ) : null}
     </Stack>
   );

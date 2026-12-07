@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod config;
+#[allow(dead_code)]
+mod observability;
 
 #[cfg(target_os = "linux")]
 mod deployment_runtime;

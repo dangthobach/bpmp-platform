@@ -145,6 +145,14 @@ pub enum DiagnosticKind {
         case_id: String,
         detail: String,
     },
+    DialectConflict {
+        detail: String,
+    },
+    UnsupportedDialectFeature {
+        owner: String,
+        code: &'static str,
+        detail: String,
+    },
 }
 
 impl Display for DiagnosticKind {
@@ -308,6 +316,14 @@ impl Display for DiagnosticKind {
             Self::InvalidCaseModel { case_id, detail } => {
                 write!(formatter, "CMMN case {case_id} is invalid: {detail}")
             }
+            Self::DialectConflict { detail } => {
+                write!(formatter, "BPMP-C001: {detail}")
+            }
+            Self::UnsupportedDialectFeature {
+                owner,
+                code,
+                detail,
+            } => write!(formatter, "{code} on {owner}: {detail}"),
         }
     }
 }

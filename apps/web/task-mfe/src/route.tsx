@@ -535,6 +535,30 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
     return result.data;
   }, { shouldRetryOnError: false });
   const activeTask = detailQuery.data?.work_item ?? selectedTask;
+  const linkedCaseId = detailTaskId ? (activeTask?.instance_id || selectedTask?.instance_id || "") : "";
+  const linkedCaseQuery = useSWR<Record<string, unknown> | null>(
+    linkedCaseId ? `task-mfe:case:${linkedCaseId}` : null,
+    async () => {
+      const result = await platform.callApi<Record<string, unknown>>({
+        method: "GET",
+        path: `/v1/customer-cases/${encodeURIComponent(linkedCaseId)}`,
+      });
+      return result.ok ? result.data : null;
+    },
+    { shouldRetryOnError: false },
+  );
+  const linkedDocsQuery = useSWR<Array<{ id?: string; file_name?: string; name?: string; status?: string }>>(
+    linkedCaseId ? `task-mfe:docs:${linkedCaseId}` : null,
+    async () => {
+      const result = await platform.callApi<{ documents?: Array<{ id?: string; file_name?: string; name?: string; status?: string }>; items?: Array<{ id?: string; file_name?: string; name?: string; status?: string }> }>({
+        method: "GET",
+        path: `/v1/documents?case_id=${encodeURIComponent(linkedCaseId)}`,
+      });
+      if (!result.ok) return [];
+      return result.data.documents ?? result.data.items ?? [];
+    },
+    { shouldRetryOnError: false },
+  );
   const formKey = actionType === "complete" ? activeTask?.form_key : undefined;
   const formQuery = useSWR<PublishedFormResponse>(formKey ? `task-mfe:published-form:${formKey}` : null, async () => {
     if (!formKey) throw new Error("No published form is linked to this task");
@@ -1180,6 +1204,50 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
                   <Typography variant="body2">{activeTask?.candidate_group || "None"}</Typography>
                 </Box>
               </Stack>
+
+              {linkedCaseId ? (
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: "#fafcfa" }}>
+                  <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" flexWrap="wrap">
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={700}>Linked Case &amp; Documents</Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>
+                        Case / Instance: {linkedCaseId}
+                        {linkedCaseQuery.data && typeof linkedCaseQuery.data.orchestration_status === "string"
+                          ? ` · ${linkedCaseQuery.data.orchestration_status}`
+                          : ""}
+                      </Typography>
+                    </Box>
+                    <Stack direction="row" spacing={1}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={() => platform.navigate(`/cases?caseId=${encodeURIComponent(linkedCaseId)}`)}
+                      >
+                        Open Case
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={() => platform.navigate(`/monitoring?instanceId=${encodeURIComponent(linkedCaseId)}`)}
+                      >
+                        View Process Map
+                      </Button>
+                    </Stack>
+                  </Stack>
+                  {(linkedDocsQuery.data?.length ?? 0) > 0 ? (
+                    <Stack direction="row" spacing={0.75} sx={{ mt: 1, flexWrap: "wrap", rowGap: 0.75 }}>
+                      {(linkedDocsQuery.data ?? []).map((doc, idx) => (
+                        <Chip
+                          key={doc.id ?? idx}
+                          size="small"
+                          variant="outlined"
+                          label={doc.file_name || doc.name || doc.id || `Document ${idx + 1}`}
+                        />
+                      ))}
+                    </Stack>
+                  ) : null}
+                </Paper>
+              ) : null}
 
               <Divider sx={{ my: 1 }} />
               <Typography variant="subtitle1" fontWeight={700}>Task History</Typography>
