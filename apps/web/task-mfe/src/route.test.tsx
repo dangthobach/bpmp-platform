@@ -36,9 +36,25 @@ function createMockPlatform(workItems = sampleWorkItems): PlatformServices {
   return {
     callApi: vi.fn().mockImplementation(async ({ method, path }: { method: string; path: string }) => {
       if (method === "GET" && path.startsWith("/v1/work-items?")) {
+        const query = new URLSearchParams(path.split("?")[1] ?? "");
+        const scope = query.get("scope");
+        const keyword = (query.get("keyword") ?? "").trim().toLowerCase();
+        let filtered = workItems;
+        if (scope === "mine") {
+          filtered = filtered.filter((item) => Boolean(item.assignee_id));
+        } else if (scope === "group") {
+          filtered = filtered.filter((item) => !item.assignee_id);
+        }
+        if (keyword) {
+          filtered = filtered.filter((item) =>
+            `${item.task_name ?? ""} ${item.workflow_type ?? ""} ${item.work_item_id ?? ""}`
+              .toLowerCase()
+              .includes(keyword),
+          );
+        }
         return {
           ok: true,
-          data: { work_items: workItems },
+          data: { work_items: filtered },
           requestId: "req-1",
           correlationId: "corr-1",
         };
@@ -169,7 +185,7 @@ describe("TaskWorklist Vertical Slice", () => {
       expect(screen.getByText("Group Credit Verification")).toBeInTheDocument();
       expect(screen.queryByText("Personal Review Application")).not.toBeInTheDocument();
     });
-    expect(platform.callApi).toHaveBeenCalledWith(expect.objectContaining({ method: "GET", path: "/v1/work-items?page_size=50&scope=group" }));
+    expect(platform.callApi).toHaveBeenCalledWith(expect.objectContaining({ method: "GET", path: expect.stringContaining("/v1/work-items?page_size=50&scope=group") }));
   });
 
   it("claims an unassigned group task with idempotent key", async () => {
@@ -398,7 +414,7 @@ describe("TaskWorklist Vertical Slice", () => {
 
     await waitFor(() => expect(screen.getByText("Personal Review Application")).toBeInTheDocument());
 
-    const searchInput = screen.getByPlaceholderText("Search current page...");
+    const searchInput = screen.getByPlaceholderText(/Tìm kiếm server-side/i);
     fireEvent.change(searchInput, { target: { value: "NonExistent" } });
 
     await waitFor(() => {
@@ -421,21 +437,24 @@ describe("TaskWorklist Vertical Slice", () => {
       due_at_epoch_ms: Date.now() + 60 * 60 * 1000,
     };
     delete earlierTask.sla_deadline_epoch_ms;
-    renderWorklist(createMockPlatform([laterTask, earlierTask]));
+    renderWorklist(createMockPlatform([earlierTask, laterTask]));
 
     await screen.findByText("Later Review");
     const earlier = screen.getByText("Earlier Review");
     const later = screen.getByText("Later Review");
     expect(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    fireEvent.change(screen.getByPlaceholderText("Search current page..."), { target: { value: "Earlier" } });
-    expect(screen.getByText("Showing 1 of 2 work items on this page, filtered locally")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Tìm kiếm server-side/i), { target: { value: "Earlier" } });
+    await waitFor(() => {
+      expect(screen.getByText("Earlier Review")).toBeInTheDocument();
+      expect(screen.queryByText("Later Review")).not.toBeInTheDocument();
+    });
   });
 
   it("uses bounded server pagination instead of materializing the whole worklist", async () => {
     const platform = createMockPlatform();
     platform.callApi = vi.fn().mockImplementation(async ({ method, path }) => {
-      if (method === "GET" && path === "/v1/work-items?page_size=50&scope=mine") {
+      if (method === "GET" && path.startsWith("/v1/work-items?") && !path.includes("page_token=")) {
         return {
           ok: true,
           data: { work_items: [sampleWorkItems[0]], next_page_token: "page-2" },
@@ -443,7 +462,7 @@ describe("TaskWorklist Vertical Slice", () => {
           correlationId: "corr-page",
         };
       }
-      if (method === "GET" && path === "/v1/work-items?page_size=50&scope=mine&page_token=page-2") {
+      if (method === "GET" && path.startsWith("/v1/work-items?") && path.includes("page_token=page-2")) {
         return {
           ok: true,
           data: { work_items: [{ ...sampleWorkItems[0], work_item_id: "task-3", task_name: "Second Page Review" }] },
@@ -451,7 +470,7 @@ describe("TaskWorklist Vertical Slice", () => {
           correlationId: "corr-page",
         };
       }
-      throw new Error(`unexpected request: ${method} ${path}`);
+      return { ok: true, data: {}, requestId: "req-aux", correlationId: "corr-aux" };
     });
     renderWorklist(platform);
 

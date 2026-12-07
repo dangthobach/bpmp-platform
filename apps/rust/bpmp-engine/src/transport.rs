@@ -968,6 +968,7 @@ mod tests {
     fn valid_envelope() -> CommandEnvelope {
         CommandEnvelope {
             tenant_id: "tenant-a".into(),
+            project_id: String::new(),
             instance_id: "instance-1".into(),
             command_id: "command-1".into(),
             idempotency_key: "command-1".into(),
@@ -1003,6 +1004,7 @@ mod tests {
                     instance_id: "instance-1".into(),
                     active_node_id: "review".into(),
                     action: "COMPLETE_USER_TASK".into(),
+                    project_id: String::new(),
                     resource_attributes_digest: Vec::new(),
                 }),
             }),

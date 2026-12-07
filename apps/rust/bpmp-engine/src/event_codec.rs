@@ -607,10 +607,7 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
         } => wire::event_envelope::Event::WorkflowInstanceModified(wire::WorkflowInstanceModified {
             cancelled_node_ids: cancelled_node_ids.iter().map(ToString::to_string).collect(),
             activated_node_ids: activated_node_ids.iter().map(ToString::to_string).collect(),
-            variables: variables
-                .iter()
-                .map(|(k, v)| workflow_variable_to_wire(k, v))
-                .collect(),
+            variables: workflow_variables_to_wire(variables),
             reason: reason.clone(),
         }),
     };
@@ -1715,7 +1712,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::ServiceTaskActivated {
                 node_id: NodeId::new("charge").unwrap(),
@@ -1846,7 +1843,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::WorkflowStarted {
                 tenant_id: TenantId::new("tenant-a").unwrap(),
@@ -1886,7 +1883,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/compliance-audit").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::WorkflowTerminatedForCompliance {
                 policy_id: "erasure-policy-7".into(),
@@ -1921,7 +1918,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("claim-workflow").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::CasePlanItemTransitioned {
                 case_id: CaseId::new("case-1").unwrap(),
@@ -1956,7 +1953,7 @@ mod tests {
             encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
             workflow_type: WorkflowType::new("approval").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
-        }    project_id: None,
+            project_id: None,
         };
         let events = [
             DomainEvent::UserTaskActivated {
@@ -2023,7 +2020,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::DecisionTaskEvaluated {
                 node_id: NodeId::new("risk").unwrap(),
@@ -2055,7 +2052,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::GatewaySplitActivated {
                 gateway_id: NodeId::new("fork").unwrap(),
@@ -2092,7 +2089,7 @@ mod tests {
             encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
             workflow_type: WorkflowType::new("order").unwrap(),
             workflow_version: WorkflowVersion::new("1").unwrap(),
-        }    project_id: None,
+            project_id: None,
         };
         let node_id = NodeId::new("notify").unwrap();
         let events = vec![
@@ -2265,7 +2262,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/operational").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::ScriptTaskCompleted {
                 node_id: NodeId::new("calc").unwrap(),

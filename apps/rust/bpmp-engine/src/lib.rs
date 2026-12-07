@@ -29,6 +29,7 @@ mod remote_task;
 mod remote_worker_coordinator;
 mod remote_worker_dispatch;
 mod remote_worker_transport;
+pub mod runtime_extensions;
 mod runtime_registry;
 mod signal_broadcast_runtime;
 mod snapshot_codec;

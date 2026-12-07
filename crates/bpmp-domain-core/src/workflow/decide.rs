@@ -585,14 +585,14 @@ pub fn decide(
             Lifecycle::Active { .. },
         ) => {
             if cancel_node_ids.is_empty() && activate_node_ids.is_empty() {
-                return Err(DomainError::InvalidMigrationPlan(
+                return Err(DomainError::MigrationValidationFailed(
                     "modify workflow instance requires at least one cancel or activate node".into(),
                 ));
             }
             for node_id in activate_node_ids {
                 definition.node(node_id)?;
             }
-            let mut routing = RoutingState::from_instance(state);
+            let mut routing = RoutingState::from(state);
             let mut variables = state.variables.clone();
             variables.extend(var_updates.clone());
             let mut cancelled = Vec::new();
@@ -623,7 +623,7 @@ pub fn decide(
             if !activate_node_ids.is_empty() {
                 let mut agenda = ExecutionAgenda::new();
                 for node_id in activate_node_ids {
-                    agenda.plan(AgendaOperation::ContinueProcess {
+                    agenda.plan(AgendaOperation::ContinueNode {
                         node_id: node_id.clone(),
                         scope_id: None,
                     });

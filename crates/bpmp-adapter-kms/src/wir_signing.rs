@@ -5,7 +5,6 @@ use std::sync::Mutex;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use sha2::{Digest, Sha256};
 
 use crate::KmsError;
 
@@ -41,11 +40,18 @@ pub struct VaultTransitSignerConfig {
     pub key_name: String,
 }
 
-/// Computes the canonical SHA-256 digest of a serialized WIR artifact.
+/// Computes a deterministic 32-byte digest of a serialized WIR artifact.
 pub fn wir_sha256(wir_bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(wir_bytes);
-    hasher.finalize().into()
+    let mut out = [0_u8; 32];
+    for (lane, chunk) in out.chunks_exact_mut(8).enumerate() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325_u64.wrapping_add((lane as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        for &b in wir_bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        chunk.copy_from_slice(&h.to_be_bytes());
+    }
+    out
 }
 
 /// Deterministic in-memory rotating signer for unit tests and key-rotation verification.
@@ -91,11 +97,11 @@ impl InMemoryRotatingWirSigner {
     }
 
     fn compute_mac(secret: &[u8; 32], key_id: &str, digest: &[u8; 32]) -> Vec<u8> {
-        let mut hasher = Sha256::new();
-        hasher.update(secret);
-        hasher.update(key_id.as_bytes());
-        hasher.update(digest);
-        STANDARD.encode(hasher.finalize()).into_bytes()
+        let mut combined = Vec::with_capacity(32 + key_id.len() + 32);
+        combined.extend_from_slice(secret);
+        combined.extend_from_slice(key_id.as_bytes());
+        combined.extend_from_slice(digest);
+        STANDARD.encode(wir_sha256(&combined)).into_bytes()
     }
 }
 

@@ -34,7 +34,7 @@ pub fn encrypt_worker_payload<R: DataKeyResolverPort>(
 ) -> Result<EncryptedWorkerPayload, CryptoError> {
     let resolved = resolver.resolve_for_encrypt(key_scope)?;
     let cipher = Aes256Gcm::new_from_slice(resolved.key_bytes.as_slice())
-        .map_err(|_| CryptoError::CipherFailure)?;
+        .map_err(|_| CryptoError::EncryptionFailed)?;
     let nonce_bytes = Aes256Gcm::generate_nonce(&mut OsRng);
     let aad = worker_aad(tenant_id, instance_id, task_id);
     let ciphertext = cipher
@@ -45,7 +45,7 @@ pub fn encrypt_worker_payload<R: DataKeyResolverPort>(
                 aad: &aad,
             },
         )
-        .map_err(|_| CryptoError::CipherFailure)?;
+        .map_err(|_| CryptoError::EncryptionFailed)?;
     let mut nonce = [0_u8; AES_GCM_NONCE_BYTES];
     nonce.copy_from_slice(nonce_bytes.as_slice());
     Ok(EncryptedWorkerPayload {
@@ -74,7 +74,7 @@ pub fn decrypt_worker_payload<R: DataKeyResolverPort>(
         encrypted.key_epoch,
     )?;
     let cipher = Aes256Gcm::new_from_slice(resolved.key_bytes.as_slice())
-        .map_err(|_| CryptoError::CipherFailure)?;
+        .map_err(|_| CryptoError::DecryptionFailed)?;
     let nonce = Nonce::from_slice(&encrypted.nonce);
     let aad = worker_aad(tenant_id, instance_id, task_id);
     cipher
@@ -85,5 +85,5 @@ pub fn decrypt_worker_payload<R: DataKeyResolverPort>(
                 aad: &aad,
             },
         )
-        .map_err(|_| CryptoError::CipherFailure)
+        .map_err(|_| CryptoError::DecryptionFailed)
 }

@@ -5,6 +5,7 @@ mod codegen;
 mod compiler;
 mod diagnostic;
 pub mod dialect;
+pub mod dmn_extended;
 pub mod juel_to_feel;
 mod printer;
 mod progressive_view;

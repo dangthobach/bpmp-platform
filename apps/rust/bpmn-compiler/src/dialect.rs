@@ -10,7 +10,6 @@ use std::fmt::{self, Display};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use quick_xml::reader::NsReader;
-use serde::Serialize;
 
 pub const BPMP_CANONICAL_NAMESPACE: &str = "urn:bpmp:bpmn:v1";
 pub const BPMP_LEGACY_NAMESPACE: &str = "urn:bpmp:wir:extension:v1";
@@ -21,8 +20,7 @@ pub const FLOWABLE_NAMESPACE: &str = "http://flowable.org/bpmn";
 pub const ACTIVITI_NAMESPACE: &str = "http://activiti.org/bpmn";
 
 /// Known BPMN extension dialects supported by the canonical compiler.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum BpmnDialect {
     Bpmp,
     Camunda8,
@@ -47,7 +45,7 @@ impl Display for BpmnDialect {
 }
 
 /// Result of inspecting the root `<definitions>` element of a BPMN document.
-#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DialectDetection {
     pub dialect: BpmnDialect,
     pub vendor_namespaces: Vec<String>,
@@ -64,7 +62,7 @@ pub struct DialectConflictError {
 }
 
 /// Structured conversion summary emitted when translating a dialect to canonical BPMP.
-#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ConversionReport {
     pub dialect: BpmnDialect,
     pub source_namespaces: Vec<String>,

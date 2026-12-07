@@ -768,6 +768,7 @@ fn workflow_resource_action(command: &Command) -> Option<&'static str> {
         Command::ActivateAdHocActivity { .. } => Some("workflow.adhoc.activate"),
         Command::CompleteAdHocSubProcess { .. } => Some("workflow.adhoc.complete"),
         Command::MigrateProcessInstance { .. } => Some("workflow.migrate"),
+        Command::ModifyWorkflowInstance { .. } => Some("workflow.modify"),
         Command::ActivateCase { .. } | Command::EvaluateCaseSentries { .. } => None,
     }
 }
@@ -882,6 +883,9 @@ fn transition_selector<'a>(
         }
         Command::MigrateProcessInstance { .. } => {
             (definition.start_node.as_str(), "MIGRATE_PROCESS_INSTANCE")
+        }
+        Command::ModifyWorkflowInstance { .. } => {
+            (definition.start_node.as_str(), "MODIFY_WORKFLOW_INSTANCE")
         }
     }
 }

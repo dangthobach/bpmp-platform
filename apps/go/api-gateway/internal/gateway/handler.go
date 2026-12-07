@@ -22,6 +22,7 @@ import (
 	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	projectionv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/projection/v1"
 	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
+	"github.com/dangthobach/bpmp-platform/go/platform/metrics"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -61,6 +62,8 @@ type Handler struct {
 	oidcClient         httpDoer
 	oidcVerifier       *verifier
 	oidcTransactions   ports.OIDCTransactionStore
+	runtimeV1          http.Handler
+	metricsRegistry    *metrics.Registry
 }
 
 type RuntimePolicy struct {
@@ -178,6 +181,14 @@ func (h *Handler) Routes() http.Handler {
 	if h.sessionStore != nil {
 		mux.HandleFunc("GET /auth/session", h.getBrowserSession)
 		mux.HandleFunc("POST /auth/session/logout", h.logoutBrowserSession)
+	}
+	if h.metricsRegistry != nil {
+		mux.Handle("GET /metrics", h.metricsRegistry.Handler())
+	}
+	if h.runtimeV1 != nil {
+		mux.Handle("POST /v1/runtime/messages/correlate", h.runtimeV1)
+		mux.Handle("GET /v1/management/incidents", h.runtimeV1)
+		mux.Handle("POST /v1/management/incidents/{incidentId}/resolve", h.runtimeV1)
 	}
 	if h.oidcClient != nil {
 		mux.HandleFunc("GET /auth/oidc/login", h.startOIDCLogin)

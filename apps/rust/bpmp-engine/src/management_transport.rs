@@ -1396,6 +1396,7 @@ mod tests {
         let broadcast = service
             .broadcast_signal(Request::new(BroadcastSignalRequest {
                 tenant_id: "tenant-a".into(),
+                project_id: String::new(),
                 signal_id: "maint-1".into(),
                 signal_ref: "maintenance_window".into(),
                 occurred_at_epoch_ms: 3_000,

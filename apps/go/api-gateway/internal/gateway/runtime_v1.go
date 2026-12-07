@@ -3,9 +3,34 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/dangthobach/bpmp-platform/go/platform/metrics"
 )
+
+// WithRuntimeV1Backend mounts canonical REST v1 incident & message correlation endpoints on Handler.
+func WithRuntimeV1Backend(backend RuntimeV1Backend) HandlerOption {
+	return func(h *Handler) error {
+		if backend == nil {
+			return errors.New("runtime v1 backend is required")
+		}
+		h.runtimeV1 = NewRuntimeV1Handler(backend)
+		return nil
+	}
+}
+
+// WithMetricsRegistry exposes the shared Prometheus /metrics endpoint on Handler.
+func WithMetricsRegistry(reg *metrics.Registry) HandlerOption {
+	return func(h *Handler) error {
+		if reg == nil {
+			return errors.New("metrics registry is required")
+		}
+		h.metricsRegistry = reg
+		return nil
+	}
+}
 
 // RuntimeV1Backend abstracts engine runtime operations for REST v1 endpoints.
 type RuntimeV1Backend interface {

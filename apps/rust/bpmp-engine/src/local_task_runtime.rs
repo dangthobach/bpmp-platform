@@ -645,7 +645,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/workflow").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::ScriptTaskActivated {
                 node_id: NodeId::new("calculate").unwrap(),
@@ -695,7 +695,7 @@ mod tests {
                 encryption_key_scope: KeyScope::new("tenant-a/workflow").unwrap(),
                 workflow_type: WorkflowType::new("order").unwrap(),
                 workflow_version: WorkflowVersion::new("1").unwrap(),
-            }    project_id: None,
+                project_id: None,
             },
             event: DomainEvent::ServiceTaskActivated {
                 node_id: NodeId::new("ship").unwrap(),
