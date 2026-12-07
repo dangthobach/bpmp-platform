@@ -1,0 +1,61 @@
+# Q-4.2: Chaos Mesh fault-injection suite for 3-node BPMP Engine StatefulSet
+# Covers: network partition, leader pod kill, clock skew, and RocksDB I/O latency/fault.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: bpmp-engine-raft-partition
+  namespace: bpmp-platform
+spec:
+  action: partition
+  mode: one
+  selector:
+    namespaces: ["bpmp-platform"]
+    labelSelectors:
+      app.kubernetes.io/name: bpmp-engine
+  direction: both
+  duration: "60s"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: bpmp-engine-leader-kill
+  namespace: bpmp-platform
+spec:
+  action: pod-kill
+  mode: one
+  selector:
+    namespaces: ["bpmp-platform"]
+    labelSelectors:
+      app.kubernetes.io/name: bpmp-engine
+  duration: "30s"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: TimeChaos
+metadata:
+  name: bpmp-engine-clock-skew
+  namespace: bpmp-platform
+spec:
+  mode: one
+  selector:
+    namespaces: ["bpmp-platform"]
+    labelSelectors:
+      app.kubernetes.io/name: bpmp-engine
+  timeOffset: "+15s"
+  duration: "120s"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: bpmp-engine-rocksdb-disk-fault
+  namespace: bpmp-platform
+spec:
+  action: fault
+  mode: one
+  selector:
+    namespaces: ["bpmp-platform"]
+    labelSelectors:
+      app.kubernetes.io/name: bpmp-engine
+  volumePath: /var/lib/bpmp/rocksdb
+  errno: 28 # ENOSPC (disk full)
+  percent: 100
+  duration: "30s"

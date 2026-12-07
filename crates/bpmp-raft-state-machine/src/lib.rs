@@ -4,6 +4,8 @@
 //! resulting bytes, and every node evaluates the same preconditions before one
 //! atomic local apply. External I/O is deliberately excluded from `apply()`.
 
+pub mod multi_raft;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, BufWriter, Write as _};
 use std::path::PathBuf;

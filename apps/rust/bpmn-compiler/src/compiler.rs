@@ -29,10 +29,12 @@ use crate::{CompileDiagnostic, DiagnosticKind, SourceSpan};
 
 mod feel_parser;
 mod graph_validation;
+mod implicit_graph;
 mod normalization;
 
 use feel_parser::parse_feel_expression;
 use graph_validation::validate_gateway_structure;
+use implicit_graph::{normalize_implicit_forks, normalize_implicit_merges};
 use normalization::{
     normalize_event_based_gateways, normalize_sub_processes, resolve_boundary_targets,
     resolve_link_events,
@@ -2504,7 +2506,7 @@ fn validate_graph(
         parsed
             .diagnostics
             .push(locations.diagnostic(0, DiagnosticKind::MissingProcess));
-    } else if parsed.process_count > 1 {
+    } else if parsed.process_count > 1 && profile == CompilationProfile::Strict {
         parsed
             .diagnostics
             .push(locations.diagnostic(0, DiagnosticKind::MultipleProcesses));
@@ -2521,7 +2523,7 @@ fn validate_graph(
         parsed
             .diagnostics
             .push(locations.diagnostic(0, DiagnosticKind::MissingStartEvent));
-    } else if starts.len() > 1 {
+    } else if starts.len() > 1 && profile == CompilationProfile::Strict {
         parsed
             .diagnostics
             .push(locations.diagnostic(starts[1].1, DiagnosticKind::MultipleStartEvents));

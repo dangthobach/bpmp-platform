@@ -1,5 +1,8 @@
 //! Production KMS adapters and the bounded, revocation-aware DEK cache.
 
+pub mod vault_resilience;
+pub mod wir_signing;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;

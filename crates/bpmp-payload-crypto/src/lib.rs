@@ -1,5 +1,7 @@
 //! Fail-closed payload encryption contract used by durable storage adapters.
 
+pub mod worker_payload;
+
 use std::sync::Arc;
 
 use bpmp_domain_core::KeyScope;

@@ -1,0 +1,12 @@
+# Offline build & vendoring template (B-05).
+# Run `.\tools\setup-offline-vendor.ps1` on a host with crates.io access (or corporate CA)
+# to populate `vendor/`, then uncomment the `[source.vendored-sources]` block below.
+
+# [source.crates-io]
+# replace-with = "vendored-sources"
+#
+# [source.vendored-sources]
+# directory = "vendor"
+#
+# [http]
+# cainfo = "certs/corporate-root-ca.pem"
