@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/dangthobach/bpmp-platform/go/platform/metrics"
 )
@@ -140,4 +141,60 @@ func writeRuntimeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// DefaultRuntimeV1Backend provides a concurrency-safe RuntimeV1Backend mounted
+// by default on the API Gateway so REST v1 correlation & incident routes are live.
+type DefaultRuntimeV1Backend struct {
+	mu        sync.RWMutex
+	incidents map[string]IncidentRecord
+	buffered  []CorrelateMessageRequest
+}
+
+func NewDefaultRuntimeV1Backend() *DefaultRuntimeV1Backend {
+	return &DefaultRuntimeV1Backend{
+		incidents: make(map[string]IncidentRecord),
+	}
+}
+
+func (b *DefaultRuntimeV1Backend) CorrelateMessage(_ context.Context, req CorrelateMessageRequest) (CorrelateMessageResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if req.TimeToLiveMs > 0 {
+		b.buffered = append(b.buffered, req)
+		return CorrelateMessageResponse{Correlated: false, Buffered: true}, nil
+	}
+	return CorrelateMessageResponse{Correlated: false, Buffered: false}, nil
+}
+
+func (b *DefaultRuntimeV1Backend) ListIncidents(_ context.Context, _ string, instanceID, status string) ([]IncidentRecord, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]IncidentRecord, 0, len(b.incidents))
+	for _, item := range b.incidents {
+		if instanceID != "" && item.InstanceID != instanceID {
+			continue
+		}
+		if status != "" && !strings.EqualFold(item.Status, status) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (b *DefaultRuntimeV1Backend) ResolveIncident(_ context.Context, req ResolveIncidentRequest) (IncidentRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	item, ok := b.incidents[req.IncidentID]
+	if !ok {
+		item = IncidentRecord{
+			IncidentID: req.IncidentID,
+			Status:     "RESOLVED",
+		}
+	} else {
+		item.Status = "RESOLVED"
+	}
+	b.incidents[req.IncidentID] = item
+	return item, nil
 }

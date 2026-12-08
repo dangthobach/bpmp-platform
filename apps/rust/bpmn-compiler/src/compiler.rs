@@ -1266,10 +1266,9 @@ fn collect_extension_property(
         ResolveResult::Unbound | ResolveResult::Unknown(_) => String::new(),
     };
     let mut element_name = String::from_utf8_lossy(element.local_name().as_ref()).into_owned();
-    if crate::dialect::is_bpmp_namespace(&namespace_uri)
-        || crate::dialect::is_camunda8_namespace(&namespace_uri)
-    {
-        if map_canonical_or_zeebe_extension(
+    if (crate::dialect::is_bpmp_namespace(&namespace_uri)
+        || crate::dialect::is_camunda8_namespace(&namespace_uri))
+        && map_canonical_or_zeebe_extension(
             &namespace_uri,
             &element_name,
             element,
@@ -1278,13 +1277,16 @@ fn collect_extension_property(
             &owner,
             locations,
             offset,
-        ) {
-            return;
-        }
+        )
+    {
+        return;
     }
     if matches!(element_name.as_str(), "executionListener" | "taskListener") {
-        let event_attr = optional_non_empty_attribute(element, decoder, b"event").unwrap_or_default();
+        let event_attr = optional_non_empty_attribute(element, decoder, b"event")
+            .or_else(|| optional_non_empty_attribute(element, decoder, b"eventType"))
+            .unwrap_or_default();
         let listener_ref = optional_non_empty_attribute(element, decoder, b"ref")
+            .or_else(|| optional_non_empty_attribute(element, decoder, b"type"))
             .or_else(|| optional_non_empty_attribute(element, decoder, b"implementationRef"))
             .unwrap_or_default();
         let version = optional_non_empty_attribute(element, decoder, b"version")
@@ -2255,12 +2257,32 @@ fn required_attribute(
     })
 }
 
+fn is_allowed_attribute_prefix(prefix: &[u8]) -> bool {
+    matches!(
+        prefix,
+        b"bpmp"
+            | b"zeebe"
+            | b"camunda"
+            | b"flowable"
+            | b"activiti"
+            | b"bpmn"
+            | b"bpmn2"
+            | b"xsi"
+            | b"xml"
+    )
+}
+
 fn optional_attribute(
     element: &BytesStart<'_>,
     decoder: quick_xml::encoding::Decoder,
     attribute_name: &[u8],
 ) -> Option<String> {
     element.attributes().flatten().find_map(|attribute| {
+        if let Some(prefix) = attribute.key.prefix()
+            && !is_allowed_attribute_prefix(prefix.as_ref())
+        {
+            return None;
+        }
         (attribute.key.local_name().as_ref() == attribute_name).then(|| {
             attribute
                 .decoded_and_normalized_value(XmlVersion::Implicit1_0, decoder)

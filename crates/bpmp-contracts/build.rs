@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{root}/bpmp/wir/v1/wir.proto"),
         format!("{root}/bpmp/engine/v1/worker.proto"),
         format!("{root}/bpmp/engine/v1/deployment.proto"),
+        format!("{root}/bpmp/engine/v1/runtime_ops.proto"),
     ];
     let public_protos = [
         &proto_files[1],
@@ -21,6 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &proto_files[6],
         &proto_files[7],
         &proto_files[8],
+        &proto_files[9],
     ];
     let mut descriptor_command = std::process::Command::new(&protoc_path);
     descriptor_command

@@ -329,6 +329,10 @@ pub struct DecisionTable {
 pub enum HitPolicy {
     Unique,
     First,
+    Any,
+    Priority,
+    RuleOrder,
+    OutputOrder,
     Collect(CollectOperator),
 }
 

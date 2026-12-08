@@ -9,7 +9,7 @@ import {
   type PlatformSession,
   type RemoteCatalog,
 } from "@ods/mfe-contract";
-import { Box, ErrorPanel, LoadingPanel, OdsThemeProvider, Page } from "@ods/shared-ui";
+import { Box, ErrorPanel, LoadingPanel, OdsErrorBoundary, OdsThemeProvider, Page } from "@ods/shared-ui";
 import { initializeBrowserTelemetry, recordComponentError, startApiTrace } from "@ods/telemetry";
 import { loadShellConfig, type ShellConfig } from "./config";
 import { loadCatalog } from "./federation/catalog";
@@ -211,7 +211,12 @@ export function App(): ReactNode {
 
   const localCasePreview = state.status === "ready" && state.catalog.remotes.some((remote) => remote.name === "case-mfe");
   const notificationRemote = availableRemotes.find((remote) => remote.name === "notification-mfe");
-  const activeTitle = selectedRemoteName === undefined ? "Workspace" : formatRemoteName(selectedRemoteName);
+  const isIntakePath = currentPath === "/" || currentPath === "/intake" || currentPath.startsWith("/intake/");
+  const activeTitle = isIntakePath
+    ? "Tạo hồ sơ"
+    : selectedRemoteName === undefined
+      ? "Workspace"
+      : formatRemoteName(selectedRemoteName);
   const tenantLabel = session
     ? (session.tenantName && session.tenantCode
       ? `${session.tenantName} (${session.tenantCode})`
@@ -225,14 +230,24 @@ export function App(): ReactNode {
       remotes={availableRemotes}
       filter={moduleSearch}
       activeRemoteName={selectedRemoteName}
+      currentPath={currentPath}
       collapsed={sidebarCollapsed}
+      workspaceCode={session?.tenantCode ?? "ecmbpm"}
       preferencesKey={session ? `ods-shell:sidebar:${session.tenantId}:${session.actorId}` : "ods-shell:sidebar:v1"}
       onOpenIntake={availableRemotes.some((r) => r.name === "case-mfe") ? () => {
         setActiveRemote("case-mfe");
         navigateShell("/intake");
       } : undefined}
-      intakeActive={currentPath === "/intake" || currentPath.startsWith("/intake/")}
-      onSelect={(remote) => { setActiveRemote(remote.name); if (remote.routeBasePath !== undefined) navigateShell(remote.routeBasePath); }}
+      onOpenNotifications={notificationRemote ? () => {
+        setActiveRemote(notificationRemote.name);
+        navigateShell(notificationRemote.routeBasePath ?? "/notifications");
+      } : undefined}
+      intakeActive={isIntakePath}
+      onSelect={(remote, targetPath) => {
+        setActiveRemote(remote.name);
+        const dest = targetPath ?? remote.routeBasePath;
+        if (dest !== undefined) navigateShell(dest);
+      }}
       onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
     />
     <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
@@ -242,6 +257,8 @@ export function App(): ReactNode {
         canSearchModules={availableRemotes.length > 1}
         moduleSearch={moduleSearch}
         loading={state.status === "loading"}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((value) => !value)}
         tenantLabel={tenantLabel}
         tenantTitle={session ? `${tenantLabel} · ${session.tenantId}` : undefined}
         actorLabel={actorLabel}
@@ -260,7 +277,11 @@ export function App(): ReactNode {
             .finally(() => { window.location.assign("/auth/oidc/login"); });
         } : undefined}
       />
-      <Box component="main" sx={{ minWidth: 0, flex: 1 }}>{content}</Box>
+      <Box component="main" sx={{ minWidth: 0, flex: 1 }}>
+        <OdsErrorBoundary fallbackTitle="Không thể hiển thị phân hệ">
+          {content}
+        </OdsErrorBoundary>
+      </Box>
     </Box>
   </Box></OdsThemeProvider>;
 }

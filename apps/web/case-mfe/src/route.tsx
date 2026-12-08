@@ -45,7 +45,9 @@ interface CreateIntent { body: { customer_ref: string; workflow_type: string; wo
 
 function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
   const [activeView, setActiveView] = useState<"intake" | "builtin" | "cases">(() =>
-    typeof window !== "undefined" && window.location.pathname.startsWith("/intake") ? "intake" : "cases",
+    typeof window !== "undefined" && (window.location.pathname === "/" || window.location.pathname.startsWith("/intake"))
+      ? "intake"
+      : "cases",
   );
   const [selectedBuiltinOffering, setSelectedBuiltinOffering] = useState<IntakeOffering | null>(null);
   const [customerRef, setCustomerRef] = useState("");
@@ -146,7 +148,7 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
   useEffect(() => {
     const syncView = () => {
-      if (window.location.pathname.startsWith("/intake")) {
+      if (window.location.pathname === "/" || window.location.pathname.startsWith("/intake")) {
         setActiveView("intake");
         return;
       }
@@ -264,7 +266,56 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
       </Stack>
 
       {activeView === "intake" ? (
-        <ServiceIntakeCatalog platform={platform} onSelectBuiltinOffering={handleSelectBuiltinOffering} />
+        <Stack spacing={2.5}>
+          <ServiceIntakeCatalog platform={platform} onSelectBuiltinOffering={handleSelectBuiltinOffering} />
+          <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2.5 }}>
+            <Stack spacing={2}>
+              <Box>
+                <Typography variant="h6" fontWeight={750}>Khởi tạo hồ sơ trực tiếp (Tạo nhanh)</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Tạo mới hồ sơ khách hàng trực tiếp theo quy trình hoặc dịch vụ đang hoạt động.
+                </Typography>
+              </Box>
+              {offerings.length > 0 ? (
+                <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems="center">
+                  <FormControl size="small" sx={{ minWidth: 280 }} disabled={busy || intent !== null}>
+                    <InputLabel id="intake-quick-offering-select">Dịch vụ (Service Offering)</InputLabel>
+                    <Select
+                      labelId="intake-quick-offering-select"
+                      label="Dịch vụ (Service Offering)"
+                      value={selectedOfferingVersionId}
+                      onChange={(event) => {
+                        const verId = String(event.target.value);
+                        setSelectedOfferingVersionId(verId);
+                        const found = offerings.find((o) => o.active_version?.id === verId);
+                        if (found?.active_version) {
+                          setWorkflowType(found.active_version.workflow_type);
+                          setWorkflowVersion(found.active_version.workflow_version);
+                        }
+                      }}
+                    >
+                      <MenuItem value="">Nhập quy trình thủ công</MenuItem>
+                      {offerings.map((o) => (
+                        <MenuItem key={o.id} value={o.active_version?.id ?? ""}>
+                          {o.name} ({o.code}) · v{o.active_version?.version_number}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </Stack>
+              ) : null}
+              <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
+                <TextField size="small" fullWidth label="Mã khách hàng (Customer reference)" placeholder="VD: CIF-2026-000188" value={customerRef} onChange={(event) => setCustomerRef(event.target.value)} disabled={busy || intent !== null} />
+                <TextField size="small" fullWidth label="Loại quy trình (Workflow type)" value={workflowType} onChange={(event) => setWorkflowType(event.target.value)} disabled={busy || intent !== null || selectedOfferingVersionId !== ""} />
+                <TextField size="small" sx={{ minWidth: 140 }} label="Phiên bản" value={workflowVersion} onChange={(event) => setWorkflowVersion(event.target.value)} disabled={busy || intent !== null || selectedOfferingVersionId !== ""} />
+                <Button variant="contained" color="success" onClick={() => void createCase()} disabled={busy} sx={{ whiteSpace: "nowrap", px: 3 }}>
+                  {intent ? "Thử lại tạo hồ sơ" : "Tạo hồ sơ"}
+                </Button>
+              </Stack>
+              {error ? <ErrorPanel title="Không thể tạo hồ sơ" detail={error} onRetry={() => void createCase()} /> : null}
+            </Stack>
+          </Paper>
+        </Stack>
       ) : activeView === "builtin" && selectedBuiltinOffering ? (
         <BuiltinIntakeWorkspace
           platform={platform}

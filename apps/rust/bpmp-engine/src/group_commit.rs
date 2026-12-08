@@ -1,6 +1,7 @@
 //! P-02: Non-blocking group commit batcher and async store boundary primitives
 //! eliminating `spawn_blocking` / `block_on` thread-pool bouncing on the hot path.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -41,16 +42,31 @@ impl<Req, Resp> Clone for GroupCommitHandle<Req, Resp> {
     }
 }
 
+/// Error returned when the background group-commit worker has shut down.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct GroupCommitClosed;
+
+impl fmt::Display for GroupCommitClosed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("group commit worker is closed")
+    }
+}
+
+impl std::error::Error for GroupCommitClosed {}
+
 impl<Req, Resp> GroupCommitHandle<Req, Resp> {
     /// Submits one request and awaits its individual response after the coalesced
     /// batch commits.
     ///
     /// # Errors
-    /// Returns `Err(())` if the group-commit worker has shut down.
-    pub async fn submit(&self, req: Req) -> Result<Resp, ()> {
+    /// Returns [`GroupCommitClosed`] if the group-commit worker has shut down.
+    pub async fn submit(&self, req: Req) -> Result<Resp, GroupCommitClosed> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx.send((req, reply_tx)).await.map_err(|_| ())?;
-        reply_rx.await.map_err(|_| ())
+        self.tx
+            .send((req, reply_tx))
+            .await
+            .map_err(|_| GroupCommitClosed)?;
+        reply_rx.await.map_err(|_| GroupCommitClosed)
     }
 }
 

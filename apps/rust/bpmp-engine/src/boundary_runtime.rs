@@ -1083,7 +1083,26 @@ fn parse_cycle(
     expression: &str,
     armed_at_epoch_ms: u64,
 ) -> Result<TimerSchedule, BoundaryRuntimeError> {
-    let parts = expression.trim().split('/').collect::<Vec<_>>();
+    let trimmed = expression.trim();
+    if let Some(cron_body) = trimmed
+        .strip_prefix("cron:")
+        .map(str::trim)
+        .or_else(|| (trimmed.split_whitespace().count() == 5).then_some(trimmed))
+    {
+        let schedule = crate::cron_schedule::CronSchedule::parse(cron_body)
+            .map_err(|_| BoundaryRuntimeError::InvalidTimerExpression)?;
+        let first_due = schedule
+            .next_run_after_epoch_ms(armed_at_epoch_ms)
+            .ok_or(BoundaryRuntimeError::InvalidTimerExpression)?;
+        let second_due = schedule.next_run_after_epoch_ms(first_due);
+        let interval_ms = second_due.map(|next| next.saturating_sub(first_due).max(60_000));
+        return Ok(TimerSchedule {
+            due_at_epoch_ms: first_due,
+            interval_ms,
+            remaining_firings: None,
+        });
+    }
+    let parts = trimmed.split('/').collect::<Vec<_>>();
     if !(parts.len() == 2 || parts.len() == 3) || !parts[0].starts_with('R') {
         return Err(BoundaryRuntimeError::InvalidTimerExpression);
     }

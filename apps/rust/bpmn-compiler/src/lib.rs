@@ -6,9 +6,14 @@ mod compiler;
 mod diagnostic;
 pub mod dialect;
 pub mod dmn_extended;
+pub mod flowable_c7_adapter;
 pub mod juel_to_feel;
 mod printer;
 mod progressive_view;
+
+pub mod moddle {
+    include!(concat!(env!("OUT_DIR"), "/bpmp_moddle_types.rs"));
+}
 
 pub use codegen::CodegenError;
 pub use compiler::{

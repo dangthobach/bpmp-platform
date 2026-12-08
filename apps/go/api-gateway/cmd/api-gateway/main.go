@@ -37,6 +37,7 @@ import (
 	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	projectionv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/projection/v1"
 	platformhealth "github.com/dangthobach/bpmp-platform/go/platform/health"
+	platformmetrics "github.com/dangthobach/bpmp-platform/go/platform/metrics"
 	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
 	"github.com/dangthobach/bpmp-platform/go/platform/runtimeconfig"
 	"github.com/dangthobach/bpmp-platform/go/platform/servermiddleware"
@@ -360,6 +361,8 @@ func run(path string) error {
 	}
 	handlerOptions = append(handlerOptions,
 		gateway.WithEngineManagement(enginev1.NewEngineManagementServiceClient(engineConn)),
+		gateway.WithRuntimeV1Backend(gateway.NewDefaultRuntimeV1Backend()),
+		gateway.WithMetricsRegistry(platformmetrics.NewRegistry("api-gateway")),
 	)
 	handler, err := gateway.NewWithPolicy(
 		enginev1.NewEngineCommandServiceClient(engineConn),

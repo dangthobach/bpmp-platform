@@ -9,7 +9,7 @@ use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, Event};
 use thiserror::Error;
 
 const BPMN_MODEL_NAMESPACE: &str = "http://www.omg.org/spec/BPMN/20100524/MODEL";
-const BPMP_EXTENSION_NAMESPACE: &str = "urn:bpmp:wir:extension:v1";
+const BPMP_EXTENSION_NAMESPACE: &str = "urn:bpmp:bpmn:v1";
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn print_canonical(

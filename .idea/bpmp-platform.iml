@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module type="EMPTY_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$">
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-app/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-cli/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-core/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-db/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-db/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-engine/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-engine/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-http-middleware/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-sdk/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/crates/authz-server/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/bpmn-compiler/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/bpmn-compiler/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/bpmp-engine-server/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/bpmp-engine/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/bpmp-engine/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/apps/rust/governance-service/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-identity-jwt/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-kms/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-policy-bundle/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-rocksdb/benches" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-rocksdb/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-rocksdb/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-adapter-wasmtime/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-authz-contracts/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-authz-engine/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-contracts/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-domain-core/benches" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-domain-core/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-governance-domain/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-payload-crypto/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-raft-state-machine/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-raft-state-machine/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/bpmp-transport-observability/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/tools/bpmp-e2e-fixtures/src" isTestSource="false" />
+      <excludeFolder url="file://$MODULE_DIR$/apps/rust/authz-control-plane/target" />
+      <excludeFolder url="file://$MODULE_DIR$/target" />
+    </content>
+    <orderEntry type="inheritedJdk" />
+    <orderEntry type="sourceFolder" forTests="false" />
+  </component>
+</module>

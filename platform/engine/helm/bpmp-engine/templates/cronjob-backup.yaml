@@ -18,6 +18,16 @@ spec:
                 - /bin/sh
                 - -ec
                 - |
-                  echo "Triggering authoritative RocksDB checkpoint upload to {{ .Values.backup.objectStorageUri }}"
-                  bpmp-engine-server --checkpoint-to "{{ .Values.backup.objectStorageUri }}"
+                  TS="$(date -u +%Y%m%dT%H%M%SZ)"
+                  CHECKPOINT_DIR="/var/tmp/bpmp-backup/checkpoint-${TS}"
+                  mkdir -p /var/tmp/bpmp-backup
+                  echo "Creating RocksDB checkpoint at ${CHECKPOINT_DIR} for upload to {{ .Values.backup.objectStorageUri }}"
+                  bpmp-engine --config "${BPMP_ENGINE_CONFIG:-/etc/bpmp/engine.json}" --storage-checkpoint "${CHECKPOINT_DIR}"
+                  echo "Checkpoint created at ${CHECKPOINT_DIR}; archive/upload to {{ .Values.backup.objectStorageUri }} via sidecar or object-store CLI"
+              volumeMounts:
+                - name: backup-staging
+                  mountPath: /var/tmp/bpmp-backup
+          volumes:
+            - name: backup-staging
+              emptyDir: {}
 {{- end }}

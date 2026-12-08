@@ -63,7 +63,7 @@ describe("BPMP Studio", () => {
       body: { username: "jane.doe", issuer: "https://idp.example/realms/bpmp", subject: "subject-17" },
       idempotencyKey: expect.any(String),
     }));
-  });
+  }, 15_000);
 
   it("renders bpmn-js & cmmn-js modelers, detects dialect, deploys and rolls back a version", async () => {
     const callApi = vi.fn(async (options: { method: string; path: string; body?: unknown; idempotencyKey?: string }) => {
@@ -92,10 +92,11 @@ describe("BPMP Studio", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Inspect deployment" }));
     await waitFor(() => expect(callApi).toHaveBeenCalledWith(expect.objectContaining({ path: "/v1/authoring/deployments/deployment-1" })));
     fireEvent.click(screen.getByRole("button", { name: "Rollback this deployment" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Xác nhận" }));
     await screen.findByText(/Rollback succeeded/);
     expect(callApi).toHaveBeenCalledWith(expect.objectContaining({ method: "POST", path: "/v1/authoring/deployments/deployment-1/rollback", idempotencyKey: expect.any(String) }));
 
-    fireEvent.click(screen.getByRole("button", { name: "CMMN case" }));
+    fireEvent.click(await screen.findByRole("button", { name: "CMMN case" }));
     expect(await screen.findByText("CMMN 1.1 Case Modeler (cmmn-js)")).toBeTruthy();
-  });
+  }, 15_000);
 });

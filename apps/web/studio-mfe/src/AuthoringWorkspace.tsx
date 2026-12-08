@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import useSWR from "swr";
 import type { PlatformServices } from "@ods/mfe-contract";
 import {
@@ -6,7 +6,9 @@ import {
   Box,
   Button,
   Chip,
+  ConfirmDialog,
   LoadingPanel,
+  OdsErrorBoundary,
   Paper,
   SectionCard,
   Stack,
@@ -18,19 +20,25 @@ import {
   TableRow,
   TextField,
   Typography,
+  translate,
 } from "@ods/shared-ui";
 import { commandKey, isRecord, rows, send } from "./api";
 import { ArtifactWorkspace } from "./ArtifactWorkspace";
-import { BpmnJsModeler } from "./modeler/BpmnJsModeler";
-import { CmmnJsModeler, DEFAULT_CMMN_XML } from "./modeler/CmmnJsModeler";
+import type { ModelerDiagnosticItem } from "./modeler/BpmnJsModeler";
+import { DEFAULT_CMMN_XML } from "./modeler/CmmnJsModeler";
 import { detectBpmnDialect } from "./modeler/dialectDetector";
-import { ModelerModule, type ModelerDiagnosticItem, type ModelerVersionSummary } from "./modeler/ModelerModule";
 import { BpmnCompareModal, type ComparableBpmnSource } from "./modeler/BpmnCompareModal";
 import { KeywordProfilesModal, type ProcessModelSummaryOption, type ProjectSummaryOption } from "./KeywordProfilesModal";
-import { generateBpmnXml } from "./modeler/bpmnXmlGenerator";
-import { createStarterProcessDefinition, parseBpmnXmlToProcessDefinition } from "./modeler/bpmnXmlParser";
-import type { ProcessDefinition } from "./modeler/types/bpm";
-import type { DMNDecisionDefinition } from "./modeler/types/dmn";
+
+const LazyBpmnJsModeler = lazy(() => import("./modeler/BpmnJsModeler").then((m) => ({ default: m.BpmnJsModeler })));
+const LazyCmmnJsModeler = lazy(() => import("./modeler/CmmnJsModeler").then((m) => ({ default: m.CmmnJsModeler })));
+
+interface ConversionReportItem {
+  sourceDialect: string;
+  elementId?: string;
+  mapping: string;
+  severity: "INFO" | "WARNING" | "ERROR";
+}
 
 const starterBpmn = '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"><bpmn:process id="new-process"><bpmn:startEvent id="start"/><bpmn:endEvent id="end"/><bpmn:sequenceFlow id="start-to-end" sourceRef="start" targetRef="end"/></bpmn:process></bpmn:definitions>';
 type Notice = { kind: "status" | "alert"; text: string };
@@ -75,7 +83,13 @@ export function AuthoringWorkspace({ platform }: { platform: PlatformServices })
       </Stack>
 
       {artifact === "process" ? <ProcessWorkspace platform={platform} /> : null}
-      {artifact === "case" ? <CmmnJsModeler xml={caseXml} onChange={setCaseXml} /> : null}
+      {artifact === "case" ? (
+        <OdsErrorBoundary fallbackTitle="Lỗi hiển thị trình vẽ CMMN">
+          <Suspense fallback={<LoadingPanel label="Đang tải CMMN-js Modeler..." />}>
+            <LazyCmmnJsModeler xml={caseXml} onChange={setCaseXml} />
+          </Suspense>
+        </OdsErrorBoundary>
+      ) : null}
       {artifact === "decision" ? <ArtifactWorkspace platform={platform} kind="decision" /> : null}
       {artifact === "form" ? <ArtifactWorkspace platform={platform} kind="form" /> : null}
     </Stack>
@@ -102,11 +116,13 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   const [keywordProfilesScoped, setKeywordProfilesScoped] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareMode, setCompareMode] = useState<"versions" | "models">("versions");
+  const [confirmRollbackId, setConfirmRollbackId] = useState<string | null>(null);
 
   const [modelId, setModelId] = useState("");
   const [xml, setXml] = useState(starterBpmn);
   const [cmmnXml, setCmmnXml] = useState<string>(DEFAULT_CMMN_XML);
-  const [editorMode, setEditorMode] = useState<"bpmnjs" | "modeler" | "cmmnjs" | "source">("bpmnjs");
+  const [editorMode, setEditorMode] = useState<"bpmnjs" | "cmmnjs" | "source">("bpmnjs");
+  const [conversionReport, setConversionReport] = useState<ConversionReportItem[]>([]);
   const [showCreateModel, setShowCreateModel] = useState(false);
   const [modelKey, setModelKey] = useState("");
   const [modelName, setModelName] = useState("");
@@ -118,7 +134,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   const [deploymentId, setDeploymentId] = useState("");
   const [environment, setEnvironment] = useState("stage");
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [processDef, setProcessDef] = useState<ProcessDefinition>(() => createStarterProcessDefinition("SDD", "GIẢI NGÂN (SDD)"));
   const retry = useRef(new Map<string, { digest: string; key: string }>());
 
   const projectsSwr = useSWR(
@@ -152,16 +167,8 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   useEffect(() => {
     if (typeof draft.bpmn_xml === "string" && draft.bpmn_xml.trim()) {
       setXml(draft.bpmn_xml);
-      setProcessDef(
-        parseBpmnXmlToProcessDefinition(draft.bpmn_xml, {
-          id: modelId,
-          key: typeof model.model_key === "string" ? model.model_key : modelId,
-          name: typeof model.name === "string" ? model.name : (typeof model.model_key === "string" ? model.model_key : modelId),
-          version: Number(draft.revision) || 1,
-        }),
-      );
     }
-  }, [modelId, draft.revision, draft.bpmn_xml, model.model_key, model.name]);
+  }, [modelId, draft.revision, draft.bpmn_xml]);
 
   const projectRows = useMemo(() => (projectsSwr.data?.ok ? rows(projectsSwr.data.data, "projects") : []), [projectsSwr.data]);
   const modelRows = useMemo(() => (models.data?.ok ? rows(models.data.data, "models") : []), [models.data]);
@@ -203,17 +210,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
       };
     });
   }, [draft.diagnostics]);
-
-  const modelerVersions = useMemo<ModelerVersionSummary[]>(
-    () =>
-      versionRows.map((v) => ({
-        id: String(v.id ?? ""),
-        version_num: Number(v.version_num ?? 0),
-        version_tag: typeof v.version_tag === "string" ? v.version_tag : undefined,
-        summary: typeof v.summary === "string" ? v.summary : undefined,
-      })),
-    [versionRows],
-  );
 
   const compareSources = useMemo<ComparableBpmnSource[]>(() => {
     if (compareMode === "models") {
@@ -282,15 +278,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     await projectsSwr.mutate();
   }
 
-  const processListForModeler = useMemo<ProcessDefinition[]>(() => {
-    if (modelRows.length === 0) return [processDef];
-    return modelRows.map((item) => {
-      const id = String(item.id ?? "");
-      if (id === modelId) return processDef;
-      return createStarterProcessDefinition(String(item.model_key ?? id), String(item.name ?? item.model_key ?? id), id);
-    });
-  }, [modelRows, modelId, processDef]);
-
   async function run(name: string, method: "POST" | "PUT", path: string, body: unknown, stableKey?: string): Promise<boolean> {
     const fingerprint = JSON.stringify({ method, path, body });
     const previous = retry.current.get(path);
@@ -310,7 +297,30 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   async function createModel(): Promise<void> {
     if (!modelKey.trim() || !modelName.trim()) return;
     const path = "/v1/authoring/process-models";
-    const initialXml = editorMode === "modeler" ? generateBpmnXml({ ...processDef, key: modelKey.trim(), name: modelName.trim() }) : xml;
+    const safeKey = modelKey.trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+    const safeName = modelName.trim().replace(/[<>&"]/g, "");
+    const canonicalEmptyXml = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:bpmp="urn:bpmp:bpmn:v1"
+                  id="Definitions_${safeKey}"
+                  targetNamespace="urn:bpmp:bpmn:v1">
+  <bpmn:process id="${safeKey}" name="${safeName}" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_1" name="Start"><bpmn:outgoing>Flow_1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:endEvent id="EndEvent_1" name="End"><bpmn:incoming>Flow_1</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="StartEvent_1" targetRef="EndEvent_1" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="${safeKey}">
+      <bpmndi:BPMNShape id="StartEvent_1_di" bpmnElement="StartEvent_1"><dc:Bounds x="180" y="160" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndEvent_1_di" bpmnElement="EndEvent_1"><dc:Bounds x="340" y="160" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1"><di:waypoint x="216" y="178" /><di:waypoint x="340" y="178" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+    const initialXml = xml.trim() ? xml : canonicalEmptyXml;
     const body = {
       model_key: modelKey.trim(),
       name: modelName.trim(),
@@ -373,13 +383,22 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     }
     const meta = extractBpmnProcessMeta(text, file.name);
     setXml(text);
-    setProcessDef(parseBpmnXmlToProcessDefinition(text, { id: modelId || meta.key, key: meta.key, name: meta.name }));
     setEditorMode("bpmnjs");
+    setConversionReport([
+      {
+        sourceDialect: dialect.label,
+        mapping: dialect.dialect === "bpmp"
+          ? "Canonical urn:bpmp:bpmn:v1 — không cần chuyển đổi."
+          : `Phát hiện dialect ${dialect.label} — trình biên dịch Standard sẽ ánh xạ sang canonical WIR.`,
+        severity: dialect.dialect === "bpmp" ? "INFO" : "WARNING",
+      },
+    ]);
 
     if (mode === "update-draft" && modelId && draft.revision) {
       try {
         await saveDraft(text);
-        setNotice({ kind: "status", text: `Đã import "${file.name}" (${dialect.label}) và cập nhật Draft rev ${Number(draft.revision) + 1}.` });
+        await validateDraft();
+        setNotice({ kind: "status", text: `Đã import "${file.name}" (${dialect.label}), lưu Draft rev ${Number(draft.revision) + 1} và chạy biên dịch kiểm tra.` });
       } catch {
         // Error notice already shown by saveDraft
       }
@@ -392,9 +411,31 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   }
 
   async function validateDraft(): Promise<void> {
-    if (await run("Validation", "POST", `/v1/authoring/process-models/${encodeURIComponent(modelId)}/draft/validate`, { expected_revision: Number(draft.revision) })) {
-      await detail.mutate();
+    const path = `/v1/authoring/process-models/${encodeURIComponent(modelId)}/draft/validate`;
+    const result = await send<{ conversion_report?: { entries?: Array<{ element_id?: string; source_dialect?: string; message?: string; severity?: string }> } }>(
+      platform.callApi,
+      "POST",
+      path,
+      { expected_revision: Number(draft.revision), profile: "STANDARD" },
+      commandKey(),
+    );
+    if (!result.ok) {
+      setNotice({ kind: "alert", text: `${result.problem.title} (${result.problem.code}, HTTP ${result.problem.status}).` });
+      return;
     }
+    const entries = result.data.conversion_report?.entries;
+    if (Array.isArray(entries) && entries.length > 0) {
+      setConversionReport(
+        entries.map((entry) => ({
+          sourceDialect: String(entry.source_dialect ?? "BPMN"),
+          ...(entry.element_id ? { elementId: entry.element_id } : {}),
+          mapping: String(entry.message ?? ""),
+          severity: entry.severity === "ERROR" ? "ERROR" : entry.severity === "WARNING" ? "WARNING" : "INFO",
+        })),
+      );
+    }
+    setNotice({ kind: "status", text: `Validation succeeded (${result.requestId}).` });
+    await detail.mutate();
   }
 
   async function checkin(): Promise<void> {
@@ -421,25 +462,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
     if (await run("Rollback", "POST", `/v1/authoring/deployments/${encodeURIComponent(targetDeploymentId)}/rollback`, {})) {
       await Promise.all([deployment.mutate(), deployments.mutate()]);
     }
-  }
-
-  async function handleSaveDmnDecision(decision: DMNDecisionDefinition, dmnXml: string): Promise<void> {
-    const res = await send(platform.callApi, "POST", "/v1/authoring/decision-models", {
-      model_key: decision.key,
-      name: decision.name,
-      description: decision.description,
-      initial_dmn_xml: dmnXml,
-    }, commandKey());
-    if (!res.ok) {
-      throw new Error(`${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status})`);
-    }
-    setNotice({ kind: "status", text: `DMN decision "${decision.name}" saved to Authoring Service (${res.requestId}).` });
-  }
-
-  function handleUpdateProcess(updated: ProcessDefinition): void {
-    setProcessDef(updated);
-    const nextXml = updated.xml ?? generateBpmnXml(updated);
-    setXml(nextXml);
   }
 
   const selectedProject = useMemo(
@@ -779,9 +801,6 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                   <Button type="button" size="small" variant={editorMode === "bpmnjs" ? "contained" : "outlined"} onClick={() => setEditorMode("bpmnjs")}>
                     BPMN-js Modeler
                   </Button>
-                  <Button type="button" size="small" variant={editorMode === "modeler" ? "contained" : "outlined"} onClick={() => setEditorMode("modeler")}>
-                    Visual IDE (Camunda 8 / DMN)
-                  </Button>
                   <Button type="button" size="small" variant={editorMode === "cmmnjs" ? "contained" : "outlined"} onClick={() => setEditorMode("cmmnjs")}>
                     CMMN 1.1 (cmmn-js)
                   </Button>
@@ -846,62 +865,59 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
             </Stack>
           </Paper>
 
-          {editorMode === "bpmnjs" ? (
-            <BpmnJsModeler
-              xml={xml}
-              onChange={(nextXml) => {
-                setXml(nextXml);
-                setProcessDef(
-                  parseBpmnXmlToProcessDefinition(nextXml, {
-                    id: modelId,
-                    key: String(model.model_key ?? modelId),
-                    name: String(model.name ?? modelId),
-                  }),
-                );
-              }}
-              diagnostics={draftDiagnostics}
-              onSaveDraft={saveDraft}
-              onValidateDraft={validateDraft}
-            />
+          {conversionReport.length > 0 ? (
+            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+              <Stack spacing={0.75}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center">
+                  <Typography variant="subtitle2" fontWeight={700}>
+                    Conversion Report ({conversionReport.length})
+                  </Typography>
+                  <Button size="small" variant="text" onClick={() => setConversionReport([])}>Đóng</Button>
+                </Stack>
+                {conversionReport.map((item, idx) => (
+                  <Alert key={idx} severity={item.severity === "ERROR" ? "error" : item.severity === "WARNING" ? "warning" : "info"} sx={{ py: 0.25 }}>
+                    <strong>{item.sourceDialect}</strong>{item.elementId ? ` · ${item.elementId}` : ""}: {item.mapping}
+                  </Alert>
+                ))}
+              </Stack>
+            </Paper>
           ) : null}
+
+          {editorMode === "bpmnjs" ? (
+            <OdsErrorBoundary fallbackTitle="Lỗi hiển thị trình vẽ BPMN">
+              <Suspense fallback={<LoadingPanel label="Đang tải BPMN-js Modeler..." />}>
+                <LazyBpmnJsModeler
+                  xml={xml}
+                  onChange={setXml}
+                  diagnostics={draftDiagnostics}
+                  onSaveDraft={saveDraft}
+                  onValidateDraft={validateDraft}
+                />
+              </Suspense>
+            </OdsErrorBoundary>
+          ) : null}
+
+          <ConfirmDialog
+            open={confirmRollbackId !== null}
+            title="Xác nhận Rollback phiên bản triển khai"
+            description={`Bạn có chắc muốn rollback deployment ${confirmRollbackId ?? ""}? Quy trình sẽ quay về phiên bản hoạt động trước đó.`}
+            confirmLabel={translate("vi", "common.confirm")}
+            cancelLabel={translate("vi", "common.cancel")}
+            destructive
+            onCancel={() => setConfirmRollbackId(null)}
+            onConfirm={() => {
+              const target = confirmRollbackId;
+              setConfirmRollbackId(null);
+              if (target) void rollback(target);
+            }}
+          />
 
           {editorMode === "cmmnjs" ? (
-            <CmmnJsModeler xml={cmmnXml} onChange={setCmmnXml} />
-          ) : null}
-
-          {editorMode === "modeler" ? (
-            <ModelerModule
-              currentProcess={processDef}
-              onUpdateProcess={handleUpdateProcess}
-              processes={processListForModeler}
-              onSelectProcess={(key) => {
-                const match = modelRows.find((m) => String(m.model_key ?? m.id) === key);
-                if (match && typeof match.id === "string") setModelId(match.id);
-              }}
-              selectedModelId={modelId}
-              selectedVersionId={versionId || (typeof versionRows[0]?.id === "string" ? versionRows[0].id : "")}
-              latestDeploymentId={deploymentId || (typeof deploymentRows[0]?.id === "string" ? deploymentRows[0].id : "")}
-              diagnostics={draftDiagnostics}
-              versions={modelerVersions}
-              onSaveDraft={saveDraft}
-              onValidateDraft={validateDraft}
-              onOpenCompare={() => {
-                setCompareMode("versions");
-                setCompareOpen(true);
-              }}
-              onOpenKeyProfiles={() => {
-                setKeywordProfilesScoped(true);
-                setShowKeywordProfiles(true);
-              }}
-              onSaveDmnDecision={handleSaveDmnDecision}
-              onDeployToEngine={async (req) => {
-                if (req.action === "DEPLOY") {
-                  await deploy(req.processModelId || modelId, req.versionId || versionId, req.environment || environment);
-                } else {
-                  await rollback(req.deploymentId || deploymentId);
-                }
-              }}
-            />
+            <OdsErrorBoundary fallbackTitle="Lỗi hiển thị trình vẽ CMMN">
+              <Suspense fallback={<LoadingPanel label="Đang tải CMMN-js Modeler..." />}>
+                <LazyCmmnJsModeler xml={cmmnXml} onChange={setCmmnXml} />
+              </Suspense>
+            </OdsErrorBoundary>
           ) : null}
 
           {editorMode === "source" ? (
@@ -1081,7 +1097,7 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
                       <Button type="button" size="small" variant="outlined" onClick={() => void deployment.mutate()}>
                         Refresh deployment status
                       </Button>
-                      <Button type="button" size="small" variant="outlined" color="error" onClick={() => void rollback()}>
+                      <Button type="button" size="small" variant="outlined" color="error" onClick={() => setConfirmRollbackId(deploymentId)}>
                         Rollback this deployment
                       </Button>
                     </Stack>

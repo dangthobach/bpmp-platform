@@ -118,6 +118,18 @@ pub struct MessageCorrelationRouter {
     buffered: Vec<BufferedCorrelationMessage>,
 }
 
+/// Request payload for correlating an incoming message against active subscriptions.
+#[derive(Debug, Clone)]
+pub struct CorrelateMessageInput<'a> {
+    pub message_id: &'a str,
+    pub tenant_id: &'a str,
+    pub message_name: &'a str,
+    pub correlation_key: &'a str,
+    pub variables: BTreeMap<String, WorkflowValue>,
+    pub time_to_live_ms: u64,
+    pub occurred_at_epoch_ms: u64,
+}
+
 impl MessageCorrelationRouter {
     /// Registers a subscription; if a non-expired buffered message already matches,
     /// consumes and returns it immediately.
@@ -140,40 +152,33 @@ impl MessageCorrelationRouter {
 
     /// Correlates an incoming message against an active subscription, or buffers it
     /// until `occurred_at_epoch_ms + time_to_live_ms`.
-    pub fn correlate_message(
-        &mut self,
-        message_id: impl Into<String>,
-        tenant_id: &str,
-        message_name: &str,
-        correlation_key: &str,
-        variables: BTreeMap<String, WorkflowValue>,
-        time_to_live_ms: u64,
-        occurred_at_epoch_ms: u64,
-    ) -> CorrelationOutcome {
-        self.evict_expired(occurred_at_epoch_ms);
+    pub fn correlate_message(&mut self, input: CorrelateMessageInput<'_>) -> CorrelationOutcome {
+        self.evict_expired(input.occurred_at_epoch_ms);
         if let Some(pos) = self.subscriptions.iter().position(|sub| {
-            sub.tenant_id == tenant_id
-                && sub.message_name == message_name
-                && sub.correlation_key == correlation_key
+            sub.tenant_id == input.tenant_id
+                && sub.message_name == input.message_name
+                && sub.correlation_key == input.correlation_key
         }) {
             let matched = self.subscriptions.remove(pos);
             return CorrelationOutcome::Correlated {
                 instance_id: matched.instance_id,
                 node_id: matched.node_id,
-                variables,
+                variables: input.variables,
             };
         }
-        if time_to_live_ms == 0 {
+        if input.time_to_live_ms == 0 {
             return CorrelationOutcome::DroppedZeroTtl;
         }
-        let id = message_id.into();
-        let expires_at_epoch_ms = occurred_at_epoch_ms.saturating_add(time_to_live_ms);
+        let id = input.message_id.to_owned();
+        let expires_at_epoch_ms = input
+            .occurred_at_epoch_ms
+            .saturating_add(input.time_to_live_ms);
         self.buffered.push(BufferedCorrelationMessage {
             message_id: id.clone(),
-            tenant_id: tenant_id.to_owned(),
-            message_name: message_name.to_owned(),
-            correlation_key: correlation_key.to_owned(),
-            variables,
+            tenant_id: input.tenant_id.to_owned(),
+            message_name: input.message_name.to_owned(),
+            correlation_key: input.correlation_key.to_owned(),
+            variables: input.variables,
             expires_at_epoch_ms,
         });
         CorrelationOutcome::Buffered {

@@ -17,20 +17,41 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("WorkspaceSidebar", () => {
-  it("marks the active catalog route and sends the selected remote to Shell", () => {
+  it("renders OPS Portal sections and dispatches selection for Foundation & BPMP items", () => {
     const onSelect = vi.fn();
-    render(<WorkspaceSidebar remotes={remotes} filter="" activeRemoteName="case-mfe" collapsed={false} onSelect={onSelect} onToggleCollapsed={() => undefined} />);
+    const onOpenIntake = vi.fn();
+    render(
+      <WorkspaceSidebar
+        remotes={remotes}
+        filter=""
+        activeRemoteName="case-mfe"
+        intakeActive={true}
+        collapsed={false}
+        onSelect={onSelect}
+        onOpenIntake={onOpenIntake}
+        onToggleCollapsed={() => undefined}
+      />,
+    );
 
-    expect(screen.getByRole("button", { name: "case" }).getAttribute("aria-current")).toBe("page");
-    fireEvent.click(screen.getByRole("button", { name: "task" }));
-    expect(onSelect).toHaveBeenCalledWith(remotes[0]);
+    expect(screen.getByText("OPS Portal")).toBeTruthy();
+    expect(screen.getByText("Foundation Services")).toBeTruthy();
+    expect(screen.getByText("Nextgen BPMP")).toBeTruthy();
+    expect(screen.getByText("ODS")).toBeTruthy();
+
+    const intakeButtons = screen.getAllByRole("button", { name: "Tạo hồ sơ" });
+    expect(intakeButtons.some((btn) => btn.getAttribute("aria-current") === "page")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Tasklist" }));
+    expect(onSelect).toHaveBeenCalledWith(remotes[0], "/tasks");
+
+    fireEvent.click(intakeButtons[0]!);
+    expect(onOpenIntake).toHaveBeenCalledOnce();
   });
 
-  it("filters catalog routes without changing the available route list", () => {
-    render(<WorkspaceSidebar remotes={remotes} filter="case" activeRemoteName="case-mfe" collapsed={false} onSelect={() => undefined} onToggleCollapsed={() => undefined} />);
+  it("filters sidebar items without changing the available route list", () => {
+    render(<WorkspaceSidebar remotes={remotes} filter="tasklist" activeRemoteName="case-mfe" collapsed={false} onSelect={() => undefined} onToggleCollapsed={() => undefined} />);
 
-    expect(screen.getByRole("button", { name: "case" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "task" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Tasklist" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Identity" })).toBeNull();
   });
 
   it("keeps the collapsed toggle accessible", () => {
@@ -45,13 +66,15 @@ describe("WorkspaceSidebar", () => {
   it("supports pinning and unpinning favorites with persistence", () => {
     render(<WorkspaceSidebar remotes={remotes} filter="" activeRemoteName="case-mfe" collapsed={false} onSelect={() => undefined} onToggleCollapsed={() => undefined} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin task to favorites" }));
-    expect(screen.getByText(/Favorites \(1\)/i)).toBeTruthy();
-    expect(window.localStorage.getItem("ods-shell:sidebar:v1")).toContain("task-mfe");
+    // Default pinned are Tạo hồ sơ (intake) and Identity (identity) => 2
+    expect(screen.getByText(/ĐÃ GHIM \(2\)/i)).toBeTruthy();
 
-    const unpinButtons = screen.getAllByRole("button", { name: "Unpin task from favorites" });
-    fireEvent.click(unpinButtons[0]!);
-    expect(screen.queryByText(/Favorites \(1\)/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Pin Tasklist to favorites" }));
+    expect(screen.getByText(/ĐÃ GHIM \(3\)/i)).toBeTruthy();
+    expect(window.localStorage.getItem("ods-shell:sidebar:v1")).toContain("tasklist");
+
+    fireEvent.click(screen.getByRole("button", { name: "Unpin Tasklist from favorites" }));
+    expect(screen.getByText(/ĐÃ GHIM \(2\)/i)).toBeTruthy();
   });
 
   it("opens Quick Access command palette via button or Ctrl+K and jumps to matched module", () => {
@@ -62,7 +85,7 @@ describe("WorkspaceSidebar", () => {
     const searchInput = screen.getByPlaceholderText(/Search by module name/i);
     fireEvent.change(searchInput, { target: { value: "allocation" } });
     fireEvent.click(screen.getByText("MDM, Allocation, Tenants & Audit"));
-    expect(onSelect).toHaveBeenCalledWith(remotes[2]);
+    expect(onSelect).toHaveBeenCalledWith(remotes[2], "/admin");
   });
 
   it("allows customizing sidebar preferences", () => {

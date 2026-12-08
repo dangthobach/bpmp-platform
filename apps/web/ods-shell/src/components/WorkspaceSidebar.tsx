@@ -8,7 +8,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   FormControlLabel,
   Stack,
   Switch,
@@ -17,12 +16,15 @@ import {
   Typography,
 } from "@ods/shared-ui";
 import {
+  DEFAULT_SIDEBAR_ITEMS,
   DEFAULT_SIDEBAR_PREFERENCES,
-  SIDEBAR_CATEGORIES,
+  SIDEBAR_SECTIONS,
   getModuleMetadata,
   loadSidebarPreferences,
   saveSidebarPreferences,
   type ModuleMetadata,
+  type SidebarIconKey,
+  type SidebarNavItem,
   type SidebarPreferences,
 } from "./sidebarConfig";
 
@@ -30,10 +32,13 @@ interface Props {
   remotes: readonly RemoteCatalogEntry[];
   filter: string;
   activeRemoteName: string | undefined;
+  currentPath?: string | undefined;
   collapsed: boolean;
-  onSelect(remote: RemoteCatalogEntry): void;
+  workspaceCode?: string | undefined;
+  onSelect(remote: RemoteCatalogEntry, targetPath?: string): void;
   onToggleCollapsed(): void;
   onOpenIntake?: (() => void) | undefined;
+  onOpenNotifications?: (() => void) | undefined;
   intakeActive?: boolean | undefined;
   /** Optional storage namespace (e.g., tenantId:actorId) for per-user sidebar preferences. */
   preferencesKey?: string;
@@ -41,39 +46,155 @@ interface Props {
   moduleMetadataOverrides?: Record<string, Partial<ModuleMetadata>>;
 }
 
-function ModuleIcon({ iconKey, active }: { iconKey: ModuleMetadata["iconKey"]; active: boolean }): ReactNode {
-  const stroke = active ? "#146c43" : "#5c6861";
-  const common = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke, strokeWidth: 1.9, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+function SidebarIcon({
+  iconKey,
+  color = "#059669",
+  size = 18,
+}: {
+  iconKey: SidebarIconKey;
+  color?: string;
+  size?: number;
+}): ReactNode {
+  const common = {
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: color,
+    strokeWidth: 1.85,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+  };
   switch (iconKey) {
-    case "case":
-      return <svg {...common}><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>;
-    case "task":
-      return <svg {...common}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
-    case "document":
-      return <svg {...common}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /><path d="M8 13h8M8 17h6" /></svg>;
-    case "integration":
-      return <svg {...common}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>;
+    case "automation":
+    case "identity":
+    case "batches":
+    case "sanctions":
+      return (
+        <svg {...common}>
+          <rect x="3" y="6" width="18" height="14" rx="2.5" />
+          <path d="M3 10h18" />
+          <path d="M15 14h2" />
+        </svg>
+      );
     case "notification":
-      return <svg {...common}><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>;
-    case "monitoring":
-      return <svg {...common}><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>;
-    case "studio":
-      return <svg {...common}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><path d="M10 6.5h4M17.5 10v4" /></svg>;
-    case "admin":
-      return <svg {...common}><path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z" /><path d="M9.5 12.5l1.75 1.75 3.5-4" /></svg>;
+      return (
+        <svg {...common}>
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+      );
+    case "rule-engine":
+    case "modeler":
+      return (
+        <svg {...common}>
+          <circle cx="6" cy="6" r="2.5" />
+          <circle cx="18" cy="6" r="2.5" />
+          <circle cx="12" cy="18" r="2.5" />
+          <path d="M6 8.5v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-2" />
+          <path d="M12 13.5v2" />
+        </svg>
+      );
+    case "intake":
+      return (
+        <svg {...common}>
+          <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" />
+          <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+        </svg>
+      );
+    case "tasklist":
+      return (
+        <svg {...common}>
+          <rect x="4" y="3" width="16" height="18" rx="2" />
+          <path d="M9 12l2 2 4-4" />
+          <path d="M9 7h6" />
+        </svg>
+      );
+    case "template":
+      return (
+        <svg {...common}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6" />
+          <path d="M8 13h8M8 17h5" />
+        </svg>
+      );
+    case "mdm":
+      return (
+        <svg {...common}>
+          <path d="M12 2l8.5 5v10L12 22l-8.5-5V7L12 2z" />
+          <path d="M12 22V12" />
+          <path d="M20.5 7L12 12 3.5 7" />
+        </svg>
+      );
+    case "operation":
+      return (
+        <svg {...common}>
+          <path d="M3 12h4l3-8 4 16 3-8h4" />
+        </svg>
+      );
+    case "optimization":
+      return (
+        <svg {...common}>
+          <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+          <path d="M22 12A10 10 0 0 0 12 2v10z" />
+        </svg>
+      );
+    case "task-management":
+      return (
+        <svg {...common}>
+          <path d="M4 7h16M4 12h16M4 17h16" />
+          <circle cx="9" cy="7" r="2" fill="#ffffff" />
+          <circle cx="15" cy="12" r="2" fill="#ffffff" />
+          <circle cx="10" cy="17" r="2" fill="#ffffff" />
+        </svg>
+      );
     default:
-      return <svg {...common}><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></svg>;
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="8" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      );
   }
+}
+
+function FolderIcon(): ReactNode {
+  return (
+    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 7a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ collapsed }: { collapsed: boolean }): ReactNode {
+  return (
+    <svg
+      width={14}
+      height={14}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="#94a3b8"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)", transition: "transform 150ms ease" }}
+    >
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
 }
 
 export function WorkspaceSidebar({
   remotes,
   filter,
   activeRemoteName,
+  currentPath = "",
   collapsed,
+  workspaceCode = "ecmbpm",
   onSelect,
   onToggleCollapsed,
   onOpenIntake,
+  onOpenNotifications,
   intakeActive = false,
   preferencesKey = "ods-shell:sidebar:v1",
   moduleMetadataOverrides,
@@ -82,6 +203,8 @@ export function WorkspaceSidebar({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recentsOpen, setRecentsOpen] = useState(false);
+  const [activeItemId, setActiveItemId] = useState<string>("");
 
   const updatePrefs = useCallback((updater: (prev: SidebarPreferences) => SidebarPreferences) => {
     setPrefs((prev) => {
@@ -103,22 +226,76 @@ export function WorkspaceSidebar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const handleSelectRemote = useCallback((remote: RemoteCatalogEntry) => {
+  const remoteMap = useMemo(() => {
+    const map = new Map<string, RemoteCatalogEntry>();
+    for (const r of remotes) map.set(r.name, r);
+    return map;
+  }, [remotes]);
+
+  // Build available navigation items from DEFAULT_SIDEBAR_ITEMS (filtered by permitted remotes)
+  // plus any custom remotes in the catalog that are not covered by defaults.
+  const allNavItems = useMemo<SidebarNavItem[]>(() => {
+    const items = DEFAULT_SIDEBAR_ITEMS.filter((item) => remoteMap.has(item.remoteName));
+    const coveredRemotes = new Set(items.map((i) => i.remoteName));
+    for (const remote of remotes) {
+      if (!coveredRemotes.has(remote.name)) {
+        const meta = getModuleMetadata(remote.name, moduleMetadataOverrides);
+        items.push({
+          id: remote.name,
+          label: formatRemoteName(remote.name),
+          section: meta.category,
+          remoteName: remote.name,
+          path: remote.routeBasePath ?? `/mfe/${remote.name}`,
+          description: meta.description,
+          keywords: meta.keywords,
+          iconKey: meta.iconKey,
+        });
+      }
+    }
+    return items;
+  }, [remotes, remoteMap, moduleMetadataOverrides]);
+
+  const isItemActive = useCallback((item: SidebarNavItem): boolean => {
+    if (item.id === "intake") {
+      return intakeActive || currentPath === "/intake" || currentPath.startsWith("/intake/");
+    }
+    if (intakeActive) return false;
+    if (activeItemId && item.id === activeItemId && item.remoteName === activeRemoteName) {
+      return true;
+    }
+    if (currentPath && item.path) {
+      const basePath = item.path.split("?")[0] ?? item.path;
+      if (currentPath === basePath && !item.path.includes("?")) {
+        return item.remoteName === activeRemoteName;
+      }
+    }
+    return item.remoteName === activeRemoteName && !activeItemId;
+  }, [intakeActive, currentPath, activeItemId, activeRemoteName]);
+
+  const handleSelectItem = useCallback((item: SidebarNavItem) => {
+    setActiveItemId(item.id);
     updatePrefs((prev) => ({
       ...prev,
-      recents: [remote.name, ...prev.recents.filter((n) => n !== remote.name)].slice(0, 4),
+      recents: [item.id, ...prev.recents.filter((id) => id !== item.id)].slice(0, 6),
     }));
-    onSelect(remote);
-  }, [onSelect, updatePrefs]);
+    if (item.id === "intake" && onOpenIntake) {
+      onOpenIntake();
+      return;
+    }
+    const remote = remoteMap.get(item.remoteName);
+    if (remote) {
+      onSelect(remote, item.path);
+    }
+  }, [onOpenIntake, onSelect, remoteMap, updatePrefs]);
 
-  const toggleFavorite = useCallback((remoteName: string) => {
+  const toggleFavorite = useCallback((itemId: string) => {
     updatePrefs((prev) => {
-      const exists = prev.favorites.includes(remoteName);
+      const exists = prev.favorites.includes(itemId);
       return {
         ...prev,
         favorites: exists
-          ? prev.favorites.filter((n) => n !== remoteName)
-          : [...prev.favorites, remoteName],
+          ? prev.favorites.filter((id) => id !== itemId)
+          : [...prev.favorites, itemId],
       };
     });
   }, [updatePrefs]);
@@ -134,115 +311,208 @@ export function WorkspaceSidebar({
   }, [updatePrefs]);
 
   const query = filter.trim().toLowerCase();
-  const matchesQuery = useCallback((remote: RemoteCatalogEntry, q: string) => {
+  const matchesQuery = useCallback((item: SidebarNavItem, q: string) => {
     if (!q) return true;
-    const label = formatRemoteName(remote.name).toLowerCase();
-    const meta = getModuleMetadata(remote.name, moduleMetadataOverrides);
     return (
-      label.includes(q) ||
-      remote.name.toLowerCase().includes(q) ||
-      meta.description.toLowerCase().includes(q) ||
-      meta.keywords.some((kw) => kw.toLowerCase().includes(q))
+      item.label.toLowerCase().includes(q) ||
+      item.remoteName.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q) ||
+      item.keywords.some((kw) => kw.toLowerCase().includes(q))
     );
-  }, [moduleMetadataOverrides]);
+  }, []);
 
-  const visibleRemotes = useMemo(
-    () => remotes.filter((remote) => matchesQuery(remote, query)),
-    [remotes, query, matchesQuery],
+  const visibleItems = useMemo(
+    () => allNavItems.filter((item) => matchesQuery(item, query)),
+    [allNavItems, query, matchesQuery],
   );
 
-  const favoriteRemotes = useMemo(
+  const pinnedItems = useMemo(
     () => prefs.favorites
-      .map((name) => visibleRemotes.find((r) => r.name === name))
-      .filter((r): r is RemoteCatalogEntry => r !== undefined),
-    [prefs.favorites, visibleRemotes],
+      .map((id) => visibleItems.find((item) => item.id === id))
+      .filter((item): item is SidebarNavItem => item !== undefined),
+    [prefs.favorites, visibleItems],
   );
 
-  const recentRemotes = useMemo(
+  const recentItems = useMemo(
     () => prefs.recents
-      .map((name) => remotes.find((r) => r.name === name))
-      .filter((r): r is RemoteCatalogEntry => r !== undefined),
-    [prefs.recents, remotes],
+      .map((id) => allNavItems.find((item) => item.id === id))
+      .filter((item): item is SidebarNavItem => item !== undefined),
+    [prefs.recents, allNavItems],
   );
 
   const paletteMatches = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase();
-    return remotes.filter((r) => matchesQuery(r, q));
-  }, [remotes, paletteQuery, matchesQuery]);
+    return allNavItems.filter((item) => matchesQuery(item, q));
+  }, [allNavItems, paletteQuery, matchesQuery]);
 
   const isCompact = prefs.density === "compact";
+  const pinnedCollapsed = Boolean(prefs.collapsedSections["pinned"]);
 
-  const renderModuleRow = (remote: RemoteCatalogEntry, keyPrefix: string) => {
-    const active = remote.name === activeRemoteName;
-    const label = formatRemoteName(remote.name);
-    const meta = getModuleMetadata(remote.name, moduleMetadataOverrides);
-    const isFav = prefs.favorites.includes(remote.name);
-
-    const rowButton = (
+  const renderGridCard = (item: SidebarNavItem) => {
+    const active = isItemActive(item);
+    const isFav = prefs.favorites.includes(item.id);
+    return (
       <Box
-        component="li"
-        key={`${keyPrefix}-${remote.name}`}
+        key={item.id}
         sx={{
           position: "relative",
-          display: "flex",
-          alignItems: "center",
-          "&:hover .sidebar-pin-btn, &:focus-within .sidebar-pin-btn": { opacity: 1 },
+          borderRadius: 2.5,
+          border: active ? "1.5px solid #34d399" : "1px solid #edf1ee",
+          bgcolor: active ? "#ecfdf5" : "#ffffff",
+          boxShadow: active
+            ? "0 2px 8px rgba(5, 150, 105, 0.12)"
+            : "0 1px 2px rgba(15, 23, 42, 0.03)",
+          transition: "all 140ms ease",
+          "&:hover": {
+            borderColor: active ? "#10b981" : "#cbd8d0",
+            bgcolor: active ? "#e6faf0" : "#f9fbfa",
+          },
         }}
       >
         <Button
           fullWidth
           type="button"
-          aria-label={label}
+          aria-label={item.label}
           aria-current={active ? "page" : undefined}
-          title={collapsed ? `${label} — ${meta.description}` : undefined}
-          onClick={() => handleSelectRemote(remote)}
+          onClick={() => handleSelectItem(item)}
           sx={{
-            position: "relative",
-            justifyContent: collapsed ? "center" : "flex-start",
-            gap: 1.25,
-            minWidth: 0,
-            px: collapsed ? 1 : 1.25,
-            pr: collapsed ? 1 : 4,
-            py: isCompact ? 0.65 : 0.95,
-            borderRadius: 2,
-            color: active ? "primary.dark" : "text.primary",
-            bgcolor: active ? "#e6f4ec" : "transparent",
-            fontSize: isCompact ? 12.5 : 13.5,
-            fontWeight: active ? 750 : 600,
-            textTransform: "capitalize",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
             textAlign: "left",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            transition: "background-color 140ms ease, color 140ms ease",
-            "&:before": active
-              ? {
-                  content: '""',
-                  position: "absolute",
-                  left: 0,
-                  top: 7,
-                  bottom: 7,
-                  width: 3.5,
-                  borderRadius: "0 4px 4px 0",
-                  bgcolor: "primary.main",
-                }
-              : undefined,
-            "&:hover": { bgcolor: active ? "#dcf0e5" : "#f2f6f3" },
+            p: isCompact ? 1 : 1.25,
+            minHeight: isCompact ? 76 : 88,
+            borderRadius: 2.5,
+            textTransform: "none",
+            color: active ? "#065f46" : "#1e293b",
           }}
         >
           <Box
             aria-hidden="true"
             sx={{
-              width: isCompact ? 26 : 30,
-              height: isCompact ? 26 : 30,
-              flex: "0 0 auto",
+              width: 34,
+              height: 34,
+              borderRadius: 2,
               display: "grid",
               placeItems: "center",
-              borderRadius: 1.75,
-              bgcolor: active ? "#cfeadb" : "#f2f5f3",
+              bgcolor: active ? "#059669" : "#eaf7f0",
               transition: "background-color 140ms ease",
             }}
           >
-            <ModuleIcon iconKey={meta.iconKey} active={active} />
+            <SidebarIcon iconKey={item.iconKey} color={active ? "#ffffff" : "#059669"} size={18} />
+          </Box>
+          <Box sx={{ width: "100%", mt: 1, minWidth: 0 }}>
+            <Typography
+              component="span"
+              sx={{
+                display: "block",
+                fontSize: 12.5,
+                fontWeight: active ? 700 : 600,
+                lineHeight: 1.25,
+                color: active ? "#065f46" : "#1e293b",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {item.label}
+            </Typography>
+            {prefs.showDescriptions ? (
+              <Typography
+                component="span"
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: "block", fontSize: 10.5, lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              >
+                {item.description}
+              </Typography>
+            ) : null}
+          </Box>
+        </Button>
+
+        <Box
+          component="button"
+          type="button"
+          aria-label={isFav ? `Unpin ${item.label} from favorites` : `Pin ${item.label} to favorites`}
+          aria-pressed={isFav}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleFavorite(item.id);
+          }}
+          sx={{
+            position: "absolute",
+            top: 8,
+            right: 8,
+            width: 24,
+            height: 24,
+            display: "grid",
+            placeItems: "center",
+            border: 0,
+            borderRadius: 1.5,
+            bgcolor: "transparent",
+            color: isFav ? "#f59e0b" : "#cbd5e1",
+            cursor: "pointer",
+            fontSize: 15,
+            lineHeight: 1,
+            transition: "color 120ms ease, background-color 120ms ease",
+            "&:hover": { color: "#f59e0b", bgcolor: "rgba(245, 158, 11, 0.08)" },
+          }}
+        >
+          {isFav ? "★" : "☆"}
+        </Box>
+      </Box>
+    );
+  };
+
+  const renderListRow = (item: SidebarNavItem, keyPrefix: string) => {
+    const active = isItemActive(item);
+    const isFav = prefs.favorites.includes(item.id);
+
+    const row = (
+      <Box
+        component="li"
+        key={`${keyPrefix}-${item.id}`}
+        sx={{ position: "relative", display: "flex", alignItems: "center" }}
+      >
+        <Button
+          fullWidth
+          type="button"
+          aria-label={item.label}
+          aria-current={active ? "page" : undefined}
+          title={collapsed ? `${item.label} — ${item.description}` : undefined}
+          onClick={() => handleSelectItem(item)}
+          sx={{
+            justifyContent: collapsed ? "center" : "flex-start",
+            gap: 1.25,
+            minWidth: 0,
+            px: collapsed ? 1 : 1.25,
+            pr: collapsed ? 1 : 4,
+            py: isCompact ? 0.6 : 0.85,
+            borderRadius: 2,
+            color: active ? "#065f46" : "#334155",
+            bgcolor: active ? "#ecfdf5" : "transparent",
+            fontSize: 13.5,
+            fontWeight: active ? 700 : 500,
+            textTransform: "none",
+            textAlign: "left",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            transition: "background-color 140ms ease, color 140ms ease",
+            "&:hover": { bgcolor: active ? "#dcfce7" : "#f4f7f5" },
+          }}
+        >
+          <Box
+            aria-hidden="true"
+            sx={{
+              width: 24,
+              height: 24,
+              flex: "0 0 auto",
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <SidebarIcon iconKey={item.iconKey} color="#059669" size={17} />
           </Box>
           {!collapsed ? (
             <Box sx={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
@@ -252,21 +522,21 @@ export function WorkspaceSidebar({
                   display: "block",
                   fontSize: "inherit",
                   fontWeight: "inherit",
-                  lineHeight: 1.25,
+                  lineHeight: 1.3,
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                 }}
               >
-                {label}
+                {item.label}
               </Typography>
               {prefs.showDescriptions ? (
                 <Typography
                   component="span"
                   variant="caption"
                   color="text.secondary"
-                  sx={{ display: "block", fontSize: 11, lineHeight: 1.2, textTransform: "none", overflow: "hidden", textOverflow: "ellipsis" }}
+                  sx={{ display: "block", fontSize: 11, lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis" }}
                 >
-                  {meta.description}
+                  {item.description}
                 </Typography>
               ) : null}
             </Box>
@@ -277,12 +547,11 @@ export function WorkspaceSidebar({
           <Box
             component="button"
             type="button"
-            className="sidebar-pin-btn"
-            aria-label={isFav ? `Unpin ${label} from favorites` : `Pin ${label} to favorites`}
+            aria-label={isFav ? `Unpin ${item.label} from favorites` : `Pin ${item.label} to favorites`}
             aria-pressed={isFav}
             onClick={(e) => {
               e.stopPropagation();
-              toggleFavorite(remote.name);
+              toggleFavorite(item.id);
             }}
             sx={{
               position: "absolute",
@@ -294,13 +563,12 @@ export function WorkspaceSidebar({
               border: 0,
               borderRadius: 1.5,
               bgcolor: "transparent",
-              color: isFav ? "#d97706" : "#8a968f",
-              opacity: isFav ? 1 : 0,
+              color: isFav ? "#f59e0b" : "#cbd5e1",
               cursor: "pointer",
-              fontSize: 14,
+              fontSize: 15,
               lineHeight: 1,
-              transition: "opacity 120ms ease, background-color 120ms ease, color 120ms ease",
-              "&:hover": { bgcolor: "#e7efe9", color: "#d97706" },
+              transition: "color 120ms ease, background-color 120ms ease",
+              "&:hover": { color: "#f59e0b", bgcolor: "rgba(245, 158, 11, 0.08)" },
             }}
           >
             {isFav ? "★" : "☆"}
@@ -310,224 +578,224 @@ export function WorkspaceSidebar({
     );
 
     return collapsed ? (
-      <Tooltip key={`${keyPrefix}-${remote.name}`} title={`${label}${isFav ? " ★" : ""}`} placement="right" arrow>
-        <Box>{rowButton}</Box>
+      <Tooltip key={`${keyPrefix}-${item.id}`} title={`${item.label}${isFav ? " ★" : ""}`} placement="right" arrow>
+        <Box>{row}</Box>
       </Tooltip>
-    ) : rowButton;
+    ) : row;
   };
 
   return (
     <>
       <Box
         component="aside"
-        aria-label="BPMP workspace sidebar"
+        aria-label="OPS Portal sidebar"
         sx={{
-          width: { xs: collapsed ? 68 : 244, md: collapsed ? 72 : 272 },
+          width: { xs: collapsed ? 68 : 260, md: collapsed ? 72 : 280 },
           flex: "0 0 auto",
           display: "flex",
           flexDirection: "column",
           bgcolor: "#ffffff",
-          borderRight: "1px solid #e4eae6",
+          borderRight: "1px solid #e6ece8",
           transition: "width 180ms cubic-bezier(0.2, 0, 0, 1)",
           overflow: "hidden",
-          boxShadow: "1px 0 0 rgba(16, 24, 20, 0.02)",
         }}
       >
         {/* Brand Header */}
-        <Stack direction="row" alignItems="center" spacing={1.25} sx={{ px: 1.75, py: 1.5, minHeight: 64, borderBottom: "1px solid #eef2ef" }}>
+        <Stack
+          direction="row"
+          alignItems="center"
+          spacing={1.25}
+          sx={{ px: 1.75, py: 1.5, minHeight: 66 }}
+        >
           <Box
             aria-hidden="true"
             sx={{
-              width: 36,
-              height: 36,
+              width: 38,
+              height: 38,
               flex: "0 0 auto",
               display: "grid",
               placeItems: "center",
               borderRadius: 2.5,
-              background: "linear-gradient(135deg, #147a4d 0%, #2eb37e 100%)",
+              background: "linear-gradient(135deg, #00b87c 0%, #059669 100%)",
               color: "#ffffff",
-              fontWeight: 850,
-              fontSize: 15,
-              boxShadow: "0 2px 8px rgba(22, 132, 84, 0.28), 0 0 0 3px #e7f5ec",
+              boxShadow: "0 2px 8px rgba(5, 150, 105, 0.28)",
             }}
           >
-            B
+            <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
           </Box>
           {!collapsed ? (
-            <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography variant="subtitle2" fontWeight={800} textTransform="uppercase" letterSpacing=".04em" noWrap>
-                BPMP Platform
-              </Typography>
-              <Typography variant="caption" color="primary.main" fontWeight={650} noWrap sx={{ display: "block" }}>
-                Enterprise Operations Hub
-              </Typography>
-            </Box>
+            <>
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="subtitle1" fontWeight={800} sx={{ lineHeight: 1.2, color: "#0f172a" }} noWrap>
+                  OPS Portal
+                </Typography>
+                <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block", fontSize: 11 }}>
+                  Smart Operations, Swift Acceleration
+                </Typography>
+              </Box>
+              <Tooltip title="Tìm nhanh (Ctrl+K)" placement="bottom">
+                <Box
+                  component="button"
+                  type="button"
+                  aria-label="Open quick access command palette"
+                  onClick={() => { setPaletteQuery(""); setPaletteOpen(true); }}
+                  sx={{
+                    width: 30,
+                    height: 30,
+                    border: 0,
+                    borderRadius: 1.5,
+                    bgcolor: "transparent",
+                    color: "#64748b",
+                    display: "grid",
+                    placeItems: "center",
+                    cursor: "pointer",
+                    "&:hover": { bgcolor: "#f1f5f9", color: "#0f172a" },
+                  }}
+                >
+                  <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="M21 21l-4.35-4.35" />
+                  </svg>
+                </Box>
+              </Tooltip>
+            </>
           ) : null}
         </Stack>
 
-        {/* Quick Access Command Palette Trigger */}
-        <Box sx={{ px: 1.25, pt: 1.25, pb: 0.75 }}>
-          <Tooltip title={collapsed ? "Quick Jump (Ctrl+K)" : ""} placement="right">
-            <Button
-              fullWidth
-              type="button"
-              aria-label="Open quick access command palette"
-              onClick={() => { setPaletteQuery(""); setPaletteOpen(true); }}
-              sx={{
-                justifyContent: collapsed ? "center" : "space-between",
-                px: collapsed ? 1 : 1.25,
-                py: 0.75,
-                borderRadius: 2,
-                border: "1px solid #dfe7e2",
-                bgcolor: "#f7faf8",
-                color: "text.secondary",
-                fontSize: 12.5,
-                fontWeight: 600,
-                "&:hover": { bgcolor: "#eef5f0", borderColor: "#c5d8cc" },
-              }}
-            >
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Box aria-hidden="true" component="span" sx={{ fontSize: 14, lineHeight: 1 }}>⌕</Box>
-                {!collapsed ? <span>Quick jump…</span> : null}
-              </Stack>
-              {!collapsed ? (
-                <Box
-                  component="kbd"
-                  sx={{
-                    px: 0.75,
-                    py: 0.15,
-                    borderRadius: 1,
-                    bgcolor: "#ffffff",
-                    border: "1px solid #d8e1dc",
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    fontFamily: "inherit",
-                    color: "text.secondary",
-                  }}
-                >
-                  Ctrl K
-                </Box>
-              ) : null}
-            </Button>
-          </Tooltip>
-          {onOpenIntake ? (
-            <Tooltip title={collapsed ? "Tạo hồ sơ" : ""} placement="right">
-              <Button
-                type="button"
-                variant={intakeActive ? "contained" : "outlined"}
-                color="success"
-                fullWidth
-                size="small"
-                onClick={onOpenIntake}
-                sx={{
-                  mt: 1,
-                  justifyContent: collapsed ? "center" : "flex-start",
-                  fontWeight: 750,
-                  borderRadius: 2,
-                  py: 0.75,
-                }}
-              >
-                {collapsed ? "+" : "+ Tạo hồ sơ"}
-              </Button>
-            </Tooltip>
-          ) : null}
-        </Box>
-
-        {/* Navigation Scroll Area */}
+        {/* Scrollable Navigation Area */}
         <Box
           component="nav"
           aria-label="Workspace modules"
           sx={{
-            px: 1.25,
-            py: 0.75,
+            px: 1.5,
+            py: 0.5,
             flex: 1,
             overflowY: "auto",
             "&::-webkit-scrollbar": { width: 5 },
             "&::-webkit-scrollbar-thumb": { bgcolor: "#d7e0da", borderRadius: 4 },
           }}
         >
-          {/* Quick Access Recent Chips */}
-          {!collapsed && prefs.showQuickAccess && recentRemotes.length > 0 && !query ? (
-            <Box sx={{ mb: 1.5, px: 0.5 }}>
-              <Typography variant="overline" color="text.secondary" sx={{ px: 0.75, fontWeight: 750, letterSpacing: ".08em", fontSize: 10.5 }}>
-                Recent
-              </Typography>
-              <Stack direction="row" spacing={0.6} flexWrap="wrap" useFlexGap sx={{ mt: 0.5 }}>
-                {recentRemotes.map((r) => (
-                  <Chip
-                    key={`recent-${r.name}`}
-                    size="small"
-                    label={formatRemoteName(r.name)}
-                    onClick={() => handleSelectRemote(r)}
-                    variant={r.name === activeRemoteName ? "filled" : "outlined"}
-                    color={r.name === activeRemoteName ? "primary" : "default"}
-                    sx={{
-                      height: 24,
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      textTransform: "capitalize",
-                      borderColor: "#dbe4de",
-                    }}
-                  />
-                ))}
-              </Stack>
-            </Box>
-          ) : null}
-
-          {/* Favorites Section */}
-          {favoriteRemotes.length > 0 ? (
-            <Box sx={{ mb: 1.5 }}>
-              {!collapsed ? (
-                <Typography
-                  variant="overline"
-                  sx={{ px: 1.25, fontWeight: 750, letterSpacing: ".08em", fontSize: 10.5, color: "#b45309", display: "block" }}
-                >
-                  ★ Favorites ({favoriteRemotes.length})
-                </Typography>
+          {/* ĐÃ GHIM (Pinned) Section */}
+          {!collapsed && pinnedItems.length > 0 ? (
+            <Box sx={{ mb: 2 }}>
+              <Button
+                fullWidth
+                type="button"
+                onClick={() => toggleSection("pinned")}
+                aria-expanded={!pinnedCollapsed}
+                sx={{
+                  justifyContent: "space-between",
+                  px: 0.5,
+                  py: 0.35,
+                  minHeight: 26,
+                  textTransform: "none",
+                  "&:hover": { bgcolor: "#f8faf9" },
+                }}
+              >
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  <Box component="span" sx={{ color: "#f59e0b", fontSize: 13, lineHeight: 1 }}>★</Box>
+                  <Typography
+                    variant="caption"
+                    sx={{ fontWeight: 700, letterSpacing: ".04em", fontSize: 11, color: "#64748b" }}
+                  >
+                    ĐÃ GHIM ({pinnedItems.length})
+                  </Typography>
+                </Stack>
+                <ChevronIcon collapsed={pinnedCollapsed} />
+              </Button>
+              {!pinnedCollapsed ? (
+                <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
+                  {pinnedItems.map((item) => {
+                    const active = isItemActive(item);
+                    return (
+                      <Button
+                        key={`pin-${item.id}`}
+                        type="button"
+                        size="small"
+                        onClick={() => handleSelectItem(item)}
+                        sx={{
+                          px: 1.25,
+                          py: 0.45,
+                          minHeight: 30,
+                          borderRadius: 2,
+                          textTransform: "none",
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          gap: 0.75,
+                          border: active ? "1px solid #34d399" : "1px solid #e2e8f0",
+                          bgcolor: active ? "#ecfdf5" : "#ffffff",
+                          color: active ? "#059669" : "#334155",
+                          "&:hover": {
+                            bgcolor: active ? "#dcfce7" : "#f8fafc",
+                            borderColor: active ? "#10b981" : "#cbd5e1",
+                          },
+                        }}
+                      >
+                        <SidebarIcon iconKey={item.iconKey} color="#059669" size={14} />
+                        <span>{item.label}</span>
+                      </Button>
+                    );
+                  })}
+                </Stack>
               ) : null}
-              <Stack component="ul" spacing={0.35} sx={{ m: 0, mt: 0.4, p: 0, listStyle: "none" }}>
-                {favoriteRemotes.map((remote) => renderModuleRow(remote, "fav"))}
-              </Stack>
-              <Divider sx={{ mt: 1.25, borderColor: "#eef2ef" }} />
             </Box>
           ) : null}
 
-          {/* Categorized or Flat Module Lists */}
+          {/* Categorized Sections */}
           {prefs.groupByCategory && !collapsed && !query ? (
-            <Stack spacing={1.25}>
-              {SIDEBAR_CATEGORIES.map((cat) => {
-                const items = visibleRemotes.filter(
-                  (r) => getModuleMetadata(r.name, moduleMetadataOverrides).category === cat.id,
-                );
+            <Stack spacing={2}>
+              {SIDEBAR_SECTIONS.map((section) => {
+                const items = visibleItems.filter((item) => item.section === section.id);
                 if (items.length === 0) return null;
-                const isSectionCollapsed = Boolean(prefs.collapsedSections[cat.id]);
+                const isSectionCollapsed = Boolean(prefs.collapsedSections[section.id]);
                 return (
-                  <Box key={cat.id}>
+                  <Box key={section.id}>
                     <Button
                       fullWidth
                       type="button"
-                      onClick={() => toggleSection(cat.id)}
+                      onClick={() => toggleSection(section.id)}
                       aria-expanded={!isSectionCollapsed}
                       sx={{
                         justifyContent: "space-between",
-                        px: 1.25,
-                        py: 0.3,
-                        minHeight: 26,
-                        color: "text.secondary",
-                        "&:hover": { bgcolor: "#f5f8f6" },
+                        px: 0.5,
+                        py: 0.4,
+                        minHeight: 28,
+                        textTransform: "none",
+                        "&:hover": { bgcolor: "#f5faf7" },
                       }}
                     >
-                      <Typography variant="overline" sx={{ fontWeight: 750, letterSpacing: ".08em", fontSize: 10.5, lineHeight: 1.2 }}>
-                        {cat.label}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontSize: 11, fontWeight: 700 }}>
-                        {items.length} {isSectionCollapsed ? "▸" : "▾"}
-                      </Typography>
-                    </Button>
-                    {!isSectionCollapsed ? (
-                      <Stack component="ul" spacing={0.35} sx={{ m: 0, mt: 0.35, p: 0, listStyle: "none" }}>
-                        {items.map((remote) => renderModuleRow(remote, cat.id))}
+                      <Stack direction="row" spacing={0.9} alignItems="center">
+                        <FolderIcon />
+                        <Typography
+                          variant="body2"
+                          sx={{ fontWeight: 700, fontSize: 13, color: "#059669" }}
+                        >
+                          {section.label}
+                        </Typography>
                       </Stack>
+                      <ChevronIcon collapsed={isSectionCollapsed} />
+                    </Button>
+
+                    {!isSectionCollapsed ? (
+                      section.layout === "grid" ? (
+                        <Box
+                          sx={{
+                            mt: 1,
+                            display: "grid",
+                            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                            gap: 1.25,
+                          }}
+                        >
+                          {items.map((item) => renderGridCard(item))}
+                        </Box>
+                      ) : (
+                        <Stack component="ul" spacing={0.25} sx={{ m: 0, mt: 0.5, p: 0, listStyle: "none" }}>
+                          {items.map((item) => renderListRow(item, section.id))}
+                        </Stack>
+                      )
                     ) : null}
                   </Box>
                 );
@@ -535,20 +803,15 @@ export function WorkspaceSidebar({
             </Stack>
           ) : (
             <Box>
-              {!collapsed ? (
-                <Typography variant="overline" color="text.secondary" sx={{ px: 1.25, fontWeight: 750, letterSpacing: ".09em", fontSize: 10.5 }}>
-                  Workspace
-                </Typography>
-              ) : null}
-              <Stack component="ul" spacing={0.4} sx={{ m: 0, mt: 0.6, p: 0, listStyle: "none" }}>
-                {visibleRemotes.map((remote) => renderModuleRow(remote, "all"))}
+              <Stack component="ul" spacing={0.4} sx={{ m: 0, p: 0, listStyle: "none" }}>
+                {visibleItems.map((item) => renderListRow(item, "all"))}
                 {remotes.length === 0 && !collapsed ? (
-                  <Typography component="li" variant="caption" color="text.secondary" sx={{ px: 1.25, py: 1 }}>
+                  <Typography component="li" variant="caption" color="text.secondary" sx={{ px: 1, py: 1 }}>
                     No modules are available for this session.
                   </Typography>
                 ) : null}
-                {remotes.length > 0 && visibleRemotes.length === 0 && !collapsed ? (
-                  <Typography component="li" variant="caption" color="text.secondary" sx={{ px: 1.25, py: 1 }}>
+                {remotes.length > 0 && visibleItems.length === 0 && !collapsed ? (
+                  <Typography component="li" variant="caption" color="text.secondary" sx={{ px: 1, py: 1 }}>
                     No matching modules.
                   </Typography>
                 ) : null}
@@ -557,59 +820,137 @@ export function WorkspaceSidebar({
           )}
         </Box>
 
-        {/* Footer: Customize & Collapse Controls */}
-        <Stack spacing={0.5} sx={{ p: 1.25, borderTop: "1px solid #eef2ef", bgcolor: "#fafcfa" }}>
-          <Tooltip title={collapsed ? "Customize sidebar" : ""} placement="right">
+        {/* Footer: Gần đây, Workspace, Thông báo chung */}
+        <Stack spacing={0.25} sx={{ px: 1.5, py: 1.25, borderTop: "1px solid #eef2ef", bgcolor: "#ffffff" }}>
+          <Tooltip title={collapsed ? "Gần đây" : ""} placement="right">
+            <Button
+              fullWidth
+              type="button"
+              onClick={() => setRecentsOpen(true)}
+              sx={{
+                justifyContent: collapsed ? "center" : "space-between",
+                px: collapsed ? 1 : 1,
+                py: 0.7,
+                borderRadius: 1.75,
+                color: "#475569",
+                textTransform: "none",
+                fontSize: 13,
+                fontWeight: 500,
+                "&:hover": { bgcolor: "#f4f7f5" },
+              }}
+            >
+              <Stack direction="row" spacing={1.25} alignItems="center">
+                <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3 2" />
+                </svg>
+                {!collapsed ? <span>Gần đây</span> : null}
+              </Stack>
+              {!collapsed ? <Typography component="span" color="text.secondary" sx={{ fontSize: 14 }}>›</Typography> : null}
+            </Button>
+          </Tooltip>
+
+          <Tooltip title={collapsed ? `Workspace (${workspaceCode})` : ""} placement="right">
             <Button
               fullWidth
               type="button"
               aria-label="Customize sidebar"
               onClick={() => setSettingsOpen(true)}
               sx={{
-                justifyContent: collapsed ? "center" : "flex-start",
-                color: "text.secondary",
-                fontSize: 12,
-                fontWeight: 600,
-                py: 0.65,
-                "&:hover": { bgcolor: "#edf3ef" },
+                justifyContent: collapsed ? "center" : "space-between",
+                px: collapsed ? 1 : 1,
+                py: 0.7,
+                borderRadius: 1.75,
+                color: "#475569",
+                textTransform: "none",
+                fontSize: 13,
+                fontWeight: 500,
+                "&:hover": { bgcolor: "#f4f7f5" },
               }}
             >
-              <Box aria-hidden="true" component="span" sx={{ fontSize: 15, lineHeight: 1, mr: collapsed ? 0 : 1 }}>⚙</Box>
-              {!collapsed ? "Customize sidebar" : null}
+              <Stack direction="row" spacing={1.25} alignItems="center">
+                <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="7" height="7" rx="1.2" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.2" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.2" />
+                  <rect x="14" y="14" width="7" height="7" rx="1.2" />
+                </svg>
+                {!collapsed ? <span>Workspace</span> : null}
+              </Stack>
+              {!collapsed ? (
+                <Chip
+                  size="small"
+                  label={workspaceCode}
+                  sx={{
+                    height: 20,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    bgcolor: "#e8f8f0",
+                    color: "#059669",
+                    borderRadius: 1.5,
+                  }}
+                />
+              ) : null}
             </Button>
           </Tooltip>
-          <Button
-            fullWidth
-            type="button"
-            onClick={onToggleCollapsed}
-            aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
-            aria-expanded={!collapsed}
-            sx={{
-              justifyContent: collapsed ? "center" : "flex-start",
-              color: "text.secondary",
-              fontSize: 12,
-              fontWeight: 600,
-              py: 0.65,
-              "&:hover": { bgcolor: "#edf3ef" },
-            }}
-          >
-            <Box aria-hidden="true" component="span" sx={{ fontSize: 18, lineHeight: 1, mr: collapsed ? 0 : 1 }}>
-              {collapsed ? "›" : "‹"}
-            </Box>
-            {!collapsed ? "Collapse navigation" : null}
-          </Button>
+
+          <Tooltip title={collapsed ? "Thông báo chung" : ""} placement="right">
+            <Button
+              fullWidth
+              type="button"
+              onClick={() => {
+                if (onOpenNotifications) {
+                  onOpenNotifications();
+                } else {
+                  const notif = remoteMap.get("notification-mfe");
+                  if (notif) onSelect(notif, "/notifications");
+                }
+              }}
+              sx={{
+                justifyContent: collapsed ? "center" : "flex-start",
+                gap: 1.25,
+                px: collapsed ? 1 : 1,
+                py: 0.7,
+                borderRadius: 1.75,
+                color: "#475569",
+                textTransform: "none",
+                fontSize: 13,
+                fontWeight: 500,
+                "&:hover": { bgcolor: "#f4f7f5" },
+              }}
+            >
+              <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 11l18-5v12L3 13v-2z" />
+                <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+              </svg>
+              {!collapsed ? <span>Thông báo chung</span> : null}
+            </Button>
+          </Tooltip>
+
+          {collapsed ? (
+            <Button
+              fullWidth
+              type="button"
+              onClick={onToggleCollapsed}
+              aria-label="Expand navigation"
+              aria-expanded={false}
+              sx={{ justifyContent: "center", py: 0.6, color: "#64748b", "&:hover": { bgcolor: "#f4f7f5" } }}
+            >
+              ›
+            </Button>
+          ) : null}
         </Stack>
       </Box>
 
       {/* Quick Access Command Palette Dialog (Ctrl+K) */}
       <Dialog open={paletteOpen} onClose={() => setPaletteOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ pb: 1 }}>Quick Access — Jump to Module</DialogTitle>
+        <DialogTitle sx={{ pb: 1 }}>Tìm nhanh ứng dụng — OPS Portal</DialogTitle>
         <DialogContent>
           <TextField
             autoFocus
             fullWidth
             size="small"
-            placeholder="Search by module name, feature (e.g., template, sftp, mdm, allocation)…"
+            placeholder="Search by module name, feature (e.g., tạo hồ sơ, template, mdm, allocation)…"
             value={paletteQuery}
             onChange={(e) => setPaletteQuery(e.target.value)}
             sx={{ mt: 0.5, mb: 1.5 }}
@@ -619,16 +960,14 @@ export function WorkspaceSidebar({
               <Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: "center" }}>
                 No matching modules found.
               </Typography>
-            ) : paletteMatches.map((remote) => {
-              const label = formatRemoteName(remote.name);
-              const meta = getModuleMetadata(remote.name, moduleMetadataOverrides);
-              const isFav = prefs.favorites.includes(remote.name);
+            ) : paletteMatches.map((item) => {
+              const isFav = prefs.favorites.includes(item.id);
               return (
                 <Button
-                  key={`pal-${remote.name}`}
+                  key={`pal-${item.id}`}
                   fullWidth
                   onClick={() => {
-                    handleSelectRemote(remote);
+                    handleSelectItem(item);
                     setPaletteOpen(false);
                   }}
                   sx={{
@@ -637,27 +976,59 @@ export function WorkspaceSidebar({
                     py: 1,
                     borderRadius: 1.5,
                     color: "text.primary",
-                    textTransform: "capitalize",
-                    "&:hover": { bgcolor: "#eef6f1" },
+                    textTransform: "none",
+                    "&:hover": { bgcolor: "#ecfdf5" },
                   }}
                 >
                   <Stack direction="row" spacing={1.25} alignItems="center">
-                    <ModuleIcon iconKey={meta.iconKey} active={remote.name === activeRemoteName} />
+                    <SidebarIcon iconKey={item.iconKey} color="#059669" size={18} />
                     <Box sx={{ textAlign: "left" }}>
-                      <Typography variant="body2" fontWeight={700}>{label}</Typography>
-                      <Typography variant="caption" color="text.secondary" sx={{ textTransform: "none" }}>
-                        {meta.description}
+                      <Typography variant="body2" fontWeight={700}>{item.label}</Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        {item.description}
                       </Typography>
                     </Box>
                   </Stack>
-                  {isFav ? <Chip size="small" label="★ Favorite" sx={{ bgcolor: "#fef3c7", color: "#92400e", fontWeight: 700 }} /> : null}
+                  {isFav ? <Chip size="small" label="★ Đã ghim" sx={{ bgcolor: "#fef3c7", color: "#92400e", fontWeight: 700 }} /> : null}
                 </Button>
               );
             })}
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setPaletteOpen(false)}>Close</Button>
+          <Button onClick={() => setPaletteOpen(false)}>Đóng</Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Recents Dialog */}
+      <Dialog open={recentsOpen} onClose={() => setRecentsOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Truy cập gần đây</DialogTitle>
+        <DialogContent>
+          {recentItems.length === 0 ? (
+            <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
+              Chưa có ứng dụng nào được truy cập gần đây.
+            </Typography>
+          ) : (
+            <Stack spacing={0.5}>
+              {recentItems.map((item) => (
+                <Button
+                  key={`rec-${item.id}`}
+                  fullWidth
+                  onClick={() => {
+                    handleSelectItem(item);
+                    setRecentsOpen(false);
+                  }}
+                  sx={{ justifyContent: "flex-start", gap: 1.25, textTransform: "none", py: 1 }}
+                >
+                  <SidebarIcon iconKey={item.iconKey} color="#059669" size={16} />
+                  <Typography variant="body2" fontWeight={600}>{item.label}</Typography>
+                </Button>
+              ))}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRecentsOpen(false)}>Đóng</Button>
         </DialogActions>
       </Dialog>
 
@@ -683,15 +1054,6 @@ export function WorkspaceSidebar({
                 />
               }
               label="Group modules by category"
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={prefs.showQuickAccess}
-                  onChange={(_, checked) => updatePrefs((p) => ({ ...p, showQuickAccess: checked }))}
-                />
-              }
-              label="Show Recent quick access chips"
             />
             <FormControlLabel
               control={

@@ -124,6 +124,7 @@ impl BpmnCompilerService for CompilerService {
                     artifact_sha256: Vec::new(),
                     artifact_id: String::new(),
                     diagnostics: to_diagnostics(diagnostics),
+                    ..Default::default()
                 }));
             }
         };
@@ -151,6 +152,7 @@ impl BpmnCompilerService for CompilerService {
                     line: 0,
                     column: 0,
                 }],
+                ..Default::default()
             }));
         }
         let workflow_type = wir.workflow_type.clone();
@@ -165,6 +167,7 @@ impl BpmnCompilerService for CompilerService {
             diagnostics: Vec::new(),
             artifact_id,
             workflow_type,
+            ..Default::default()
         }))
     }
 
@@ -225,6 +228,7 @@ impl BpmnCompilerService for CompilerService {
             Ok(_) => ValidateBpmnResponse {
                 valid: true,
                 diagnostics: Vec::new(),
+                ..Default::default()
             },
             Err(diagnostics) => ValidateBpmnResponse {
                 valid: false,
@@ -239,6 +243,7 @@ impl BpmnCompilerService for CompilerService {
                         column: u64::from(diagnostic.span.column),
                     })
                     .collect(),
+                ..Default::default()
             },
         };
         Ok(Response::new(response))

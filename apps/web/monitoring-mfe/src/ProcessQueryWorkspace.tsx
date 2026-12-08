@@ -217,6 +217,7 @@ export function ProcessQueryWorkspace({
   const [asOf, setAsOf] = useState("");
   const [instances, setInstances] = useState<ProcessInstanceItem[]>([]);
   const [selectedInstanceId, setSelectedInstanceId] = useState("");
+  const [selectedBpmnXml, setSelectedBpmnXml] = useState("");
   const [events, setEvents] = useState<ProcessEventItem[]>([]);
   const [queryPlan, setQueryPlan] = useState("");
   const [error, setError] = useState("");
@@ -266,6 +267,34 @@ export function ProcessQueryWorkspace({
       });
     return () => { active = false; };
   }, [platform, selectedProjectId, selectedModelId, workflowFilter]);
+
+  useEffect(() => {
+    if (!selectedInstanceId) {
+      setSelectedBpmnXml("");
+      return;
+    }
+    const inst = instances.find((item) => item.instance_id === selectedInstanceId);
+    const matchedModel = models.find(
+      (m) => (inst?.workflow_type && (m.model_key === inst.workflow_type || m.name === inst.workflow_type))
+        || (selectedModelId && m.id === selectedModelId),
+    );
+    if (!matchedModel?.id) {
+      setSelectedBpmnXml("");
+      return;
+    }
+    let active = true;
+    void platform
+      .callApi<{ draft?: { bpmn_xml?: string }; model?: { bpmn_xml?: string }; bpmn_xml?: string }>({
+        method: "GET",
+        path: `/v1/authoring/process-models/${encodeURIComponent(matchedModel.id)}/draft`,
+      })
+      .then((res) => {
+        if (!active || !res.ok) return;
+        const xmlText = res.data.draft?.bpmn_xml ?? res.data.model?.bpmn_xml ?? res.data.bpmn_xml ?? "";
+        setSelectedBpmnXml(xmlText);
+      });
+    return () => { active = false; };
+  }, [platform, selectedInstanceId, instances, models, selectedModelId]);
 
   const visibleColumns = useMemo(
     () => resolvedProfile.items.filter((c) => c.visible),
@@ -683,7 +712,7 @@ export function ProcessQueryWorkspace({
           {events.some((ev) => Boolean(ev.node_id)) ? (
             <BpmnTokenViewer
               title={`Token Overlay · ${selectedInstanceId}`}
-              xml=""
+              xml={selectedBpmnXml}
               tokens={Array.from(
                 events.reduce((acc, ev) => {
                   if (!ev.node_id) return acc;

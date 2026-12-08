@@ -14,8 +14,8 @@ pub use decide::decide;
 pub use errors::DomainError;
 pub use evolve::{evolve, rehydrate};
 pub use incident::{
-    BufferedCorrelationMessage, CorrelationOutcome, IncidentKind, IncidentRecord, IncidentStatus,
-    MessageCorrelationRouter, MessageCorrelationSubscription,
+    BufferedCorrelationMessage, CorrelateMessageInput, CorrelationOutcome, IncidentKind,
+    IncidentRecord, IncidentStatus, MessageCorrelationRouter, MessageCorrelationSubscription,
 };
 pub use migration::{decide_migration, validate_migration_plan};
 pub use types::{

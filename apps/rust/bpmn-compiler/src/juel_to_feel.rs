@@ -26,6 +26,13 @@ pub fn is_juel_expression(input: &str) -> bool {
     (trimmed.starts_with("${") || trimmed.starts_with("#{")) && trimmed.ends_with('}')
 }
 
+fn is_juel_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "and" | "or" | "not" | "empty" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "mod" | "div"
+    )
+}
+
 /// Translates a JUEL expression (`${...}` or `#{...}`) into canonical FEEL.
 ///
 /// Non-JUEL expressions are returned trimmed without modification.
@@ -48,24 +55,35 @@ pub fn translate_juel_to_feel(input: &str) -> Result<String, JuelTranslationErro
     }
 
     let tokens = tokenize(body)?;
+    reject_bean_invocations(&tokens)?;
+    emit_feel_tokens(&tokens)
+}
+
+fn reject_bean_invocations(tokens: &[Token]) -> Result<(), JuelTranslationError> {
     for window in tokens.windows(2) {
         if let (Token::Ident(name), Token::LParen) = (&window[0], &window[1]) {
-            return Err(JuelTranslationError {
-                code: "BPMP-C301",
-                detail: format!(
-                    "JUEL bean/method invocation '{name}(...)' is not supported in canonical FEEL"
-                ),
-            });
+            if !is_juel_keyword(name) {
+                return Err(JuelTranslationError {
+                    code: "BPMP-C301",
+                    detail: format!(
+                        "JUEL bean/method invocation '{name}(...)' is not supported in canonical FEEL"
+                    ),
+                });
+            }
         }
     }
+    Ok(())
+}
 
+fn emit_feel_tokens(tokens: &[Token]) -> Result<String, JuelTranslationError> {
     let mut output = Vec::with_capacity(tokens.len());
     let mut idx = 0;
     while idx < tokens.len() {
         match &tokens[idx] {
-            Token::Bang if matches!(tokens.get(idx + 1), Some(Token::Ident(kw)) if kw == "empty") =>
+            Token::Bang
+                if matches!(tokens.get(idx + 1), Some(Token::Ident(kw)) if kw == "empty") =>
             {
-                let target = expect_operand(&tokens, idx + 2)?;
+                let target = expect_operand(tokens, idx + 2)?;
                 output.push(format!("({target} != null and {target} != \"\")"));
                 idx += 3;
             }
@@ -73,72 +91,51 @@ pub fn translate_juel_to_feel(input: &str) -> Result<String, JuelTranslationErro
                 if kw == "not"
                     && matches!(tokens.get(idx + 1), Some(Token::Ident(next)) if next == "empty") =>
             {
-                let target = expect_operand(&tokens, idx + 2)?;
+                let target = expect_operand(tokens, idx + 2)?;
                 output.push(format!("({target} != null and {target} != \"\")"));
                 idx += 3;
             }
             Token::Ident(kw) if kw == "empty" => {
-                let target = expect_operand(&tokens, idx + 1)?;
+                let target = expect_operand(tokens, idx + 1)?;
                 output.push(format!("({target} = null or {target} = \"\")"));
                 idx += 2;
             }
             Token::Bang => {
-                let target = expect_operand(&tokens, idx + 1)?;
+                let target = expect_operand(tokens, idx + 1)?;
                 output.push(format!("not({target})"));
                 idx += 2;
             }
-            Token::EqEq => {
-                output.push("=".into());
-                idx += 1;
-            }
-            Token::NotEq => {
-                output.push("!=".into());
-                idx += 1;
-            }
-            Token::AndAnd => {
-                output.push("and".into());
-                idx += 1;
-            }
-            Token::OrOr => {
-                output.push("or".into());
-                idx += 1;
-            }
-            Token::Ident(ident) => {
-                let mapped = match ident.as_str() {
-                    "eq" => "=",
-                    "ne" => "!=",
-                    "lt" => "<",
-                    "le" => "<=",
-                    "gt" => ">",
-                    "ge" => ">=",
-                    "and" => "and",
-                    "or" => "or",
-                    "not" => "not",
-                    other => other,
-                };
-                output.push(mapped.to_owned());
-                idx += 1;
-            }
-            Token::Str(s) => {
-                output.push(format!("\"{}\"", s.replace('"', "\\\"")));
-                idx += 1;
-            }
-            Token::Num(n) | Token::Op(n) => {
-                output.push(n.clone());
-                idx += 1;
-            }
-            Token::LParen => {
-                output.push("(".into());
-                idx += 1;
-            }
-            Token::RParen => {
-                output.push(")".into());
+            token => {
+                output.push(format_simple_token(token));
                 idx += 1;
             }
         }
     }
-
     Ok(output.join(" "))
+}
+
+fn format_simple_token(token: &Token) -> String {
+    match token {
+        Token::EqEq => "=".into(),
+        Token::NotEq => "!=".into(),
+        Token::AndAnd => "and".into(),
+        Token::OrOr => "or".into(),
+        Token::Ident(ident) => match ident.as_str() {
+            "eq" => "=",
+            "ne" => "!=",
+            "lt" => "<",
+            "le" => "<=",
+            "gt" => ">",
+            "ge" => ">=",
+            other => other,
+        }
+        .to_owned(),
+        Token::Str(s) => format!("\"{}\"", s.replace('"', "\\\"")),
+        Token::Num(n) | Token::Op(n) => n.clone(),
+        Token::LParen => "(".into(),
+        Token::RParen => ")".into(),
+        Token::Bang => "not".into(),
+    }
 }
 
 fn expect_operand(tokens: &[Token], index: usize) -> Result<String, JuelTranslationError> {
@@ -168,6 +165,50 @@ enum Token {
     RParen,
 }
 
+fn scan_string(chars: &[char], start: usize) -> Result<(Token, usize), JuelTranslationError> {
+    let quote = chars[start];
+    let mut i = start + 1;
+    let mut literal = String::new();
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            literal.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if chars[i] == quote {
+            return Ok((Token::Str(literal), i + 1));
+        }
+        literal.push(chars[i]);
+        i += 1;
+    }
+    Err(JuelTranslationError {
+        code: "BPMP-C301",
+        detail: "unterminated string literal in JUEL expression".into(),
+    })
+}
+
+fn scan_operator(ch: char, next: Option<char>) -> Result<(Token, usize), JuelTranslationError> {
+    let matched = match (ch, next) {
+        ('=', Some('=')) => (Token::EqEq, 2),
+        ('!', Some('=')) => (Token::NotEq, 2),
+        ('&', Some('&')) => (Token::AndAnd, 2),
+        ('|', Some('|')) => (Token::OrOr, 2),
+        ('<', Some('=')) => (Token::Op("<=".into()), 2),
+        ('>', Some('=')) => (Token::Op(">=".into()), 2),
+        ('!', _) => (Token::Bang, 1),
+        ('(', _) => (Token::LParen, 1),
+        (')', _) => (Token::RParen, 1),
+        ('<' | '>' | '+' | '-' | '*' | '/', _) => (Token::Op(ch.to_string()), 1),
+        _ => {
+            return Err(JuelTranslationError {
+                code: "BPMP-C301",
+                detail: format!("unsupported token '{ch}' in JUEL expression"),
+            });
+        }
+    };
+    Ok(matched)
+}
+
 fn tokenize(input: &str) -> Result<Vec<Token>, JuelTranslationError> {
     let chars: Vec<char> = input.chars().collect();
     let mut tokens = Vec::new();
@@ -177,45 +218,17 @@ fn tokenize(input: &str) -> Result<Vec<Token>, JuelTranslationError> {
         let ch = chars[i];
         if ch.is_whitespace() {
             i += 1;
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            let quote = ch;
-            i += 1;
-            let mut literal = String::new();
-            let mut closed = false;
-            while i < chars.len() {
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    literal.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == quote {
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                literal.push(chars[i]);
-                i += 1;
-            }
-            if !closed {
-                return Err(JuelTranslationError {
-                    code: "BPMP-C301",
-                    detail: "unterminated string literal in JUEL expression".into(),
-                });
-            }
-            tokens.push(Token::Str(literal));
-            continue;
-        }
-        if ch.is_ascii_digit() {
+        } else if ch == '\'' || ch == '"' {
+            let (tok, next_i) = scan_string(&chars, i)?;
+            tokens.push(tok);
+            i = next_i;
+        } else if ch.is_ascii_digit() {
             let start = i;
             while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
                 i += 1;
             }
             tokens.push(Token::Num(chars[start..i].iter().collect()));
-            continue;
-        }
-        if ch.is_ascii_alphabetic() || ch == '_' {
+        } else if ch.is_ascii_alphabetic() || ch == '_' {
             let start = i;
             while i < chars.len()
                 && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.')
@@ -223,56 +236,10 @@ fn tokenize(input: &str) -> Result<Vec<Token>, JuelTranslationError> {
                 i += 1;
             }
             tokens.push(Token::Ident(chars[start..i].iter().collect()));
-            continue;
-        }
-        let next = chars.get(i + 1).copied();
-        match (ch, next) {
-            ('=', Some('=')) => {
-                tokens.push(Token::EqEq);
-                i += 2;
-            }
-            ('!', Some('=')) => {
-                tokens.push(Token::NotEq);
-                i += 2;
-            }
-            ('&', Some('&')) => {
-                tokens.push(Token::AndAnd);
-                i += 2;
-            }
-            ('|', Some('|')) => {
-                tokens.push(Token::OrOr);
-                i += 2;
-            }
-            ('<', Some('=')) => {
-                tokens.push(Token::Op("<=".into()));
-                i += 2;
-            }
-            ('>', Some('=')) => {
-                tokens.push(Token::Op(">=".into()));
-                i += 2;
-            }
-            ('!', _) => {
-                tokens.push(Token::Bang);
-                i += 1;
-            }
-            ('(', _) => {
-                tokens.push(Token::LParen);
-                i += 1;
-            }
-            (')', _) => {
-                tokens.push(Token::RParen);
-                i += 1;
-            }
-            ('<' | '>' | '+' | '-' | '*' | '/', _) => {
-                tokens.push(Token::Op(ch.to_string()));
-                i += 1;
-            }
-            _ => {
-                return Err(JuelTranslationError {
-                    code: "BPMP-C301",
-                    detail: format!("unsupported token '{ch}' in JUEL expression"),
-                });
-            }
+        } else {
+            let (tok, step) = scan_operator(ch, chars.get(i + 1).copied())?;
+            tokens.push(tok);
+            i += step;
         }
     }
 
@@ -292,6 +259,18 @@ mod tests {
         assert_eq!(
             translate_juel_to_feel("#{tier eq 'GOLD' || !isBlocked}").unwrap(),
             "tier = \"GOLD\" or not(isBlocked)"
+        );
+    }
+
+    #[test]
+    fn translates_grouped_boolean_keywords_without_false_bean_rejection() {
+        assert_eq!(
+            translate_juel_to_feel("${a and (b or c)}").unwrap(),
+            "a and ( b or c )"
+        );
+        assert_eq!(
+            translate_juel_to_feel("${not (x == 1)}").unwrap(),
+            "not ( x = 1 )"
         );
     }
 

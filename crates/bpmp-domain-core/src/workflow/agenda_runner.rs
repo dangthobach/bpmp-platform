@@ -2529,13 +2529,22 @@ fn evaluate_decision_table<V: VariableLookup + ?Sized>(
         };
     }
 
-    let mut selected = None;
+    let mut selected: Option<&DecisionRule> = None;
     for rule in &table.rules {
         if decision_rule_matches(table, rule, variables)? {
             match table.hit_policy {
-                HitPolicy::First => {
+                HitPolicy::First | HitPolicy::Priority | HitPolicy::RuleOrder | HitPolicy::OutputOrder => {
                     selected = Some(rule);
                     break;
+                }
+                HitPolicy::Any => {
+                    if let Some(prev) = selected {
+                        if prev.output_values != rule.output_values {
+                            return Err(DomainError::AmbiguousDecisionTable(table.id.clone()));
+                        }
+                    } else {
+                        selected = Some(rule);
+                    }
                 }
                 HitPolicy::Unique if selected.is_none() => selected = Some(rule),
                 HitPolicy::Unique => {

@@ -43,7 +43,8 @@ use bpmp_engine::{
     ConfigurationProviderPort, DeadLetterEntry, DeadLetterReplayError,
     DeadLetterReplayExecutorPort, DeadLetterReplayRuntime, EmbeddedAuthorizationProvider, Engine,
     EngineBoundaryCommandDispatcher, EngineProcessMigrationService, GrpcEngineCommandService,
-    GrpcEngineGovernanceService, GrpcEngineHistoryService, GrpcEngineManagementService, GrpcRemoteWorkerDispatchService,
+    GrpcEngineGovernanceService, GrpcEngineHistoryService, GrpcEngineManagementService,
+    GrpcRemoteWorkerDispatchService, GrpcRuntimeOperationsService,
     GrpcTransportConfig, LoadedInstance, LocalTaskActivation, LocalTaskCompletionDispatcherPort,
     LocalTaskExecutionOutcome, LocalTaskExecutorPort, LocalTaskKind, LocalTaskRetryPolicy,
     LocalTaskRetryPolicyHandle, LocalTaskRuntime, LocalTaskRuntimeError, OutboxBoundaryEventSource,
@@ -1165,6 +1166,7 @@ pub async fn run(path: PathBuf) -> Result<()> {
                 .with_service_name("bpmp.engine.v1.EngineDeploymentService")
                 .with_service_name("bpmp.engine.v1.EngineHistoryService")
                 .with_service_name("bpmp.engine.v1.EngineManagementService")
+                .with_service_name("bpmp.engine.v1.RuntimeOperationsService")
                 .build_v1()
         })
         .transpose()
@@ -1173,6 +1175,23 @@ pub async fn run(path: PathBuf) -> Result<()> {
         AdmissionLimiter::try_new(config.grpc.admission_rate_rps, config.grpc.admission_burst)
             .map_err(anyhow::Error::msg)
             .context("build engine admission limiter")?;
+    let observability_metrics = Arc::new(crate::observability::EngineMetrics::default());
+    let metrics_addr = std::env::var("BPMP_METRICS_ADDR").unwrap_or_else(|_| "0.0.0.0:9090".into());
+    if let Ok(metrics_listener) = tokio::net::TcpListener::bind(&metrics_addr).await {
+        info!(%metrics_addr, "starting engine observability HTTP server (/healthz, /readyz, /metrics)");
+        let metrics_handle = Arc::clone(&observability_metrics);
+        tokio::spawn(async move {
+            if let Err(err) = crate::observability::serve_observability(metrics_listener, metrics_handle).await {
+                warn!(error = %err, "engine observability HTTP server exited");
+            }
+        });
+    } else {
+        warn!(%metrics_addr, "failed to bind engine observability HTTP listener");
+    }
+    observability_metrics
+        .ready
+        .store(true, std::sync::atomic::Ordering::Release);
+
     let server = Server::builder()
         .layer(
             RequestMetadataLayer::new("bpmp-engine")
@@ -1186,6 +1205,10 @@ pub async fn run(path: PathBuf) -> Result<()> {
         .add_service(deployment_grpc)
         .add_service(history_grpc)
         .add_service(management_grpc)
+        .add_service(GrpcRuntimeOperationsService::new().into_server(
+            config.grpc.max_decoding_bytes,
+            config.grpc.max_encoding_bytes,
+        ))
         .add_optional_service(reflection)
         .serve_with_shutdown(config.listen_addr, shutdown());
     tokio::pin!(server);

@@ -1,16 +1,53 @@
 #!/usr/bin/env node
 /**
- * Q-2.1: Flowable BPMN 2.0 Compatibility Corpus Scanner
- * Scans flowable-engine/modules/star/src/test/resources/star.bpmn20.xml and reports
- * dialect classification, JUEL/Java delegate compatibility, and pass rate by diagnostic code.
+ * Q-2.1: Flowable BPMN 2.0 Compatibility Corpus Runner
+ * Invokes the real `bpmn-compiler` binary against every `.bpmn20.xml` / `.bpmn`
+ * file under `flowable-engine/` and reports actual compiler pass/fail counts
+ * grouped by diagnostic code.
+ *
+ * Usage:
+ *   node tests/compat/run-flowable-corpus.mjs [corpusDir] [--compiler-bin path] [--limit N]
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-const rootDir = path.resolve(process.argv[2] || "flowable-engine");
+const args = process.argv.slice(2);
+let rootArg = "flowable-engine";
+let explicitBin = "";
+let limit = 0;
+
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === "--compiler-bin" && args[i + 1]) {
+    explicitBin = args[++i];
+  } else if (args[i] === "--limit" && args[i + 1]) {
+    limit = Number(args[++i]) || 0;
+  } else if (!args[i].startsWith("--")) {
+    rootArg = args[i];
+  }
+}
+
+const rootDir = path.resolve(rootArg);
 if (!fs.existsSync(rootDir)) {
   console.error(`Corpus directory not found: ${rootDir}`);
   process.exit(1);
+}
+
+const candidateBins = [
+  explicitBin,
+  process.env.BPMN_COMPILER_BIN || "",
+  path.resolve("target/release/bpmn-compiler"),
+  path.resolve("target/release/bpmn-compiler.exe"),
+  path.resolve("target/debug/bpmn-compiler"),
+  path.resolve("target/debug/bpmn-compiler.exe"),
+].filter(Boolean);
+
+const compilerBin = candidateBins.find((p) => fs.existsSync(p));
+if (!compilerBin) {
+  console.error(
+    "Real bpmn-compiler binary not found. Build it first (`cargo build -p bpmn-compiler`) or pass `--compiler-bin <path>`.",
+  );
+  process.exit(2);
 }
 
 const files = [];
@@ -27,44 +64,41 @@ function walk(dir) {
 }
 walk(rootDir);
 
-const counts = {
-  total: files.length,
-  compatible_standard: 0,
-  BPMP_C001_dialect_conflict: 0,
-  BPMP_C201_java_delegate: 0,
-  BPMP_C301_juel_bean_call: 0,
-  multi_pool_message_flow: 0,
-};
+const targetFiles = limit > 0 ? files.slice(0, limit) : files;
+let passed = 0;
+let failed = 0;
+const diagnosticBuckets = {};
 
-for (const file of files) {
-  const xml = fs.readFileSync(file, "utf8");
-  const hasZeebe = xml.includes("http://camunda.org/schema/zeebe/1.0");
-  const hasC7Family =
-    xml.includes("http://flowable.org/bpmn") ||
-    xml.includes("http://activiti.org/bpmn") ||
-    xml.includes("http://camunda.org/schema/1.0/bpmn");
-
-  let blocked = false;
-  if (hasZeebe && hasC7Family) {
-    counts.BPMP_C001_dialect_conflict++;
-    blocked = true;
-  }
-  if (/\b(?:flowable|activiti|camunda):(?:class|delegateExpression)\s*=/.test(xml)) {
-    counts.BPMP_C201_java_delegate++;
-    blocked = true;
-  }
-  if (/\$\{[^}]*[a-zA-Z_][a-zA-Z0-9_.]*\s*\([^}]*\}/.test(xml)) {
-    counts.BPMP_C301_juel_bean_call++;
-    blocked = true;
-  }
-  if (/<(?:\w+:)?messageFlow\b/.test(xml)) {
-    counts.multi_pool_message_flow++;
-    blocked = true;
-  }
-  if (!blocked) {
-    counts.compatible_standard++;
+for (const file of targetFiles) {
+  const res = spawnSync(compilerBin, ["--profile", "standard", "--validate", file], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  if (res.status === 0) {
+    passed += 1;
+  } else {
+    failed += 1;
+    const stderr = (res.stderr || res.stdout || "UNKNOWN_ERROR").trim();
+    const codeMatch = stderr.match(/BPMP-[A-Z0-9]+|[A-Z][A-Za-z]+Error/);
+    const bucket = codeMatch ? codeMatch[0] : "COMPILE_ERROR";
+    diagnosticBuckets[bucket] = (diagnosticBuckets[bucket] || 0) + 1;
   }
 }
 
-const passRate = counts.total > 0 ? ((counts.compatible_standard / counts.total) * 100).toFixed(2) : "0.00";
-console.log(JSON.stringify({ corpus_root: rootDir, pass_rate_percent: Number(passRate), ...counts }, null, 2));
+const passRate = targetFiles.length > 0 ? Number(((passed / targetFiles.length) * 100).toFixed(2)) : 0;
+console.log(
+  JSON.stringify(
+    {
+      mode: "real_compiler",
+      compiler_bin: compilerBin,
+      corpus_root: rootDir,
+      total: targetFiles.length,
+      passed,
+      failed,
+      pass_rate_percent: passRate,
+      diagnostics: diagnosticBuckets,
+    },
+    null,
+    2,
+  ),
+);

@@ -1,7 +1,7 @@
 //! E-05: Hierarchical Call Activity lifecycle propagation (parent->child cancel/suspend/resume
 //! and child->parent error/escalation bubbling across multi-level nested call hierarchies).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum CallActivityState {
@@ -54,6 +54,7 @@ impl CallActivityRegistry {
         target_state: CallActivityState,
     ) -> Vec<String> {
         let mut affected = Vec::new();
+        let mut visited = BTreeSet::from([parent_instance_id.to_owned()]);
         let mut queue = vec![parent_instance_id.to_owned()];
         while let Some(current_parent) = queue.pop() {
             let children: Vec<String> = self
@@ -61,11 +62,18 @@ impl CallActivityRegistry {
                 .values()
                 .filter(|link| {
                     link.parent_instance_id == current_parent
-                        && !matches!(link.state, CallActivityState::Completed | CallActivityState::Cancelled)
+                        && !visited.contains(&link.child_instance_id)
+                        && !matches!(
+                            link.state,
+                            CallActivityState::Completed | CallActivityState::Cancelled
+                        )
                 })
                 .map(|link| link.child_instance_id.clone())
                 .collect();
             for child_id in children {
+                if !visited.insert(child_id.clone()) {
+                    continue;
+                }
                 if let Some(link) = self.by_child.get_mut(&child_id) {
                     link.state = target_state;
                 }
@@ -78,9 +86,20 @@ impl CallActivityRegistry {
 
     /// Bubbles a child BPMN error or escalation upward until a parent Call Activity
     /// declares a matching boundary catch code (or reaches the root instance).
-    pub fn propagate_child_error(&mut self, child_instance_id: &str, error_code: &str) -> ChildSignalOutcome {
+    pub fn propagate_child_error(
+        &mut self,
+        child_instance_id: &str,
+        error_code: &str,
+    ) -> ChildSignalOutcome {
         let mut current = child_instance_id.to_owned();
+        let mut visited = BTreeSet::new();
         loop {
+            if !visited.insert(current.clone()) {
+                return ChildSignalOutcome::EscalatedToRoot {
+                    root_instance_id: current,
+                    code: error_code.to_owned(),
+                };
+            }
             let Some(link) = self.by_child.get_mut(&current) else {
                 return ChildSignalOutcome::EscalatedToRoot {
                     root_instance_id: current,

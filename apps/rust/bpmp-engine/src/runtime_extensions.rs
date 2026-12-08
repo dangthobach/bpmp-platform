@@ -36,11 +36,10 @@ pub struct AsyncJobRecord {
 impl AsyncJobRecord {
     pub fn record_failure(&mut self, error: impl Into<String>) {
         self.last_error = Some(error.into());
-        if self.retries_remaining > 1 {
+        if self.retries_remaining > 0 {
             self.retries_remaining -= 1;
             self.status = AsyncJobStatus::Pending;
         } else {
-            self.retries_remaining = 0;
             self.status = AsyncJobStatus::IncidentRaised;
         }
     }
@@ -133,6 +132,10 @@ mod tests {
         job.record_failure("transient timeout");
         assert_eq!(job.status, AsyncJobStatus::Pending);
         assert_eq!(job.retries_remaining, 1);
+
+        job.record_failure("second timeout");
+        assert_eq!(job.status, AsyncJobStatus::Pending);
+        assert_eq!(job.retries_remaining, 0);
 
         job.record_failure("persistent error");
         assert_eq!(job.status, AsyncJobStatus::IncidentRaised);

@@ -16,7 +16,13 @@ import {
 } from "@ods/shared-ui";
 import { bpmpModdleDescriptor } from "./bpmpModdle";
 import { detectBpmnDialect } from "./dialectDetector";
-import type { ModelerDiagnosticItem } from "./ModelerModule";
+
+export interface ModelerDiagnosticItem {
+  code: string;
+  severity: string;
+  message: string;
+  element_id?: string;
+}
 
 export interface BpmnJsModelerProps {
   xml: string;
@@ -141,6 +147,8 @@ export function BpmnJsModeler({
   const selectedElementRef = useRef<BpmnCanvasElement | null>(null);
   const lastExportedXmlRef = useRef<string>("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const [importError, setImportError] = useState<string>("");
   const [selected, setSelected] = useState<SelectedElementState | null>(null);
@@ -155,14 +163,14 @@ export function BpmnJsModeler({
       const result = await modeler.saveXML({ format: true });
       if (result.xml) {
         lastExportedXmlRef.current = result.xml;
-        onChange(result.xml);
+        onChangeRef.current(result.xml);
         return result.xml;
       }
     } catch (error) {
       setImportError(error instanceof Error ? error.message : String(error));
     }
     return null;
-  }, [onChange]);
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -252,23 +260,33 @@ export function BpmnJsModeler({
 
       const bo = element.businessObject;
       const existingValues = Array.isArray(bo.extensionElements?.values)
-        ? [...bo.extensionElements.values]
+        ? bo.extensionElements.values
         : [];
       const fullType = `bpmp:${extensionType}`;
-      let targetExt = existingValues.find((item) => item.$type === fullType);
-
-      if (!targetExt) {
-        targetExt = moddle.create(fullType, {});
-        existingValues.push(targetExt);
+      const prevExt = existingValues.find((item) => item.$type === fullType);
+      const nextProps: Record<string, unknown> = {};
+      if (prevExt) {
+        for (const [k, v] of Object.entries(prevExt)) {
+          if (k !== "$type" && k !== "$parent" && v !== undefined) {
+            nextProps[k] = v;
+          }
+        }
       }
       for (const [k, v] of Object.entries(attrs)) {
-        targetExt[k] = v || undefined;
+        if (v) {
+          nextProps[k] = v;
+        } else {
+          delete nextProps[k];
+        }
       }
-
-      const extensionElements =
-        bo.extensionElements ?? moddle.create("bpmn:ExtensionElements", { values: [] });
-      extensionElements.values = existingValues;
-      modeling.updateProperties(element, { extensionElements });
+      const nextExt = moddle.create(fullType, nextProps);
+      const nextValues = prevExt
+        ? existingValues.map((item) => (item === prevExt ? nextExt : item))
+        : [...existingValues, nextExt];
+      const nextExtensionElements = moddle.create("bpmn:ExtensionElements", {
+        values: nextValues,
+      });
+      modeling.updateProperties(element, { extensionElements: nextExtensionElements });
       setSelected(readSelectedState(element));
     },
     [],
@@ -296,8 +314,11 @@ export function BpmnJsModeler({
     if (!file) return;
     const text = await file.text();
     lastExportedXmlRef.current = "";
-    onChange(text);
+    onChangeRef.current(text);
     event.target.value = "";
+    if (onValidateDraft) {
+      void onValidateDraft();
+    }
   };
 
   const handleDownloadXml = async (): Promise<void> => {

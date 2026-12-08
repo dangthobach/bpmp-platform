@@ -13,6 +13,8 @@ interface Props {
   canSearchModules: boolean;
   moduleSearch: string;
   loading: boolean;
+  sidebarCollapsed?: boolean | undefined;
+  onToggleSidebar?: (() => void) | undefined;
   tenantLabel?: string | undefined;
   tenantTitle?: string | undefined;
   actorLabel?: string | undefined;
@@ -32,6 +34,8 @@ export function WorkspaceNavbar({
   canSearchModules,
   moduleSearch,
   loading,
+  sidebarCollapsed = false,
+  onToggleSidebar,
   tenantLabel,
   tenantTitle,
   actorLabel,
@@ -46,7 +50,35 @@ export function WorkspaceNavbar({
 }: Props): ReactNode {
   return <Box component="header" role="region" aria-label="Workspace toolbar" sx={{ minHeight: 58, px: { xs: 2, md: 3 }, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2, bgcolor: "rgba(255,255,255,.94)", borderBottom: "1px solid #e2e7e3", position: "sticky", top: 0, zIndex: 5, backdropFilter: "blur(12px)" }}>
     <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
-      <Typography variant="body2" color="text.secondary" noWrap>Workspace</Typography>
+      {onToggleSidebar ? (
+        <Box
+          component="button"
+          type="button"
+          onClick={onToggleSidebar}
+          aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}
+          aria-expanded={!sidebarCollapsed}
+          title={sidebarCollapsed ? "Mở rộng menu" : "Thu gọn menu"}
+          sx={{
+            width: 30,
+            height: 30,
+            border: "1px solid #e2e8f0",
+            borderRadius: 1.5,
+            bgcolor: "#ffffff",
+            color: "#475569",
+            display: "grid",
+            placeItems: "center",
+            cursor: "pointer",
+            mr: 0.5,
+            "&:hover": { bgcolor: "#f8fafc", borderColor: "#cbd5e1" },
+          }}
+        >
+          <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M9 3v18" />
+          </svg>
+        </Box>
+      ) : null}
+      <Typography variant="body2" color="text.secondary" noWrap>Organizations</Typography>
       <Typography aria-hidden="true" color="text.disabled">›</Typography>
       <Typography variant="body2" fontWeight={750} textTransform="capitalize" noWrap>{title}</Typography>
       {localPreview && <Chip size="small" label="Local preview" color="success" variant="outlined" />}

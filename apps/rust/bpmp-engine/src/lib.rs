@@ -30,6 +30,7 @@ mod remote_worker_coordinator;
 mod remote_worker_dispatch;
 mod remote_worker_transport;
 pub mod runtime_extensions;
+mod runtime_ops_grpc;
 mod runtime_registry;
 mod signal_broadcast_runtime;
 mod snapshot_codec;
@@ -92,6 +93,7 @@ pub use local_task_runtime::{
 pub use management_transport::{
     EngineProcessMigrationService, GrpcEngineManagementService, ManagementTransportError,
 };
+pub use runtime_ops_grpc::GrpcRuntimeOperationsService;
 pub use outbox::{
     IntegrationEventPublisherPort, OutboxError, OutboxPublisher, OutboxPublisherConfig,
     OutboxRecord, OutboxStorePort, PublishAcknowledgement, PublishBatchOutcome, RetryDelayPort,

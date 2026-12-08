@@ -728,6 +728,7 @@ async fn resolve_deployment(
 ) -> Result<ResolvedDeployment> {
     let definition =
         bpmp_engine::WirLoader::load(artifact, verifier).context("verify and decode signed WIR")?;
+    let _wir_fingerprint = bpmp_adapter_kms::wir_signing::wir_sha256(artifact);
     if definition.tenant_id.as_str() != tenant_id
         || definition.workflow_type.as_str() != workflow_type
         || definition.workflow_version.as_str() != workflow_version
