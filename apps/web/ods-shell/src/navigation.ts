@@ -59,19 +59,14 @@ export function resolveRemoteForIntakeLaunch(
   return undefined;
 }
 
-const ADMIN_ROLE_SET = new Set(["ADMIN", "SUPER_ADMIN"]);
-
-export function hasAdminRole(grantedRoles?: readonly string[]): boolean {
-  return Boolean(grantedRoles?.some((role) => ADMIN_ROLE_SET.has(role.toUpperCase())));
-}
-
 export function filterRemotesByCapabilities(
   remotes: readonly RemoteCatalogEntry[],
   grantedCapabilities?: ReadonlySet<string>,
-  grantedRoles?: readonly string[],
+  _grantedRoles?: readonly string[],
 ): RemoteCatalogEntry[] {
-  if (hasAdminRole(grantedRoles) || grantedCapabilities === undefined) {
-    return [...remotes];
+  // Fail-closed: never fall open when capabilities are absent, and never bypass via hardcoded role names.
+  if (grantedCapabilities === undefined) {
+    return [];
   }
   return remotes.filter((remote) =>
     remote.requiredCapabilities.every((capability) => grantedCapabilities.has(capability)),

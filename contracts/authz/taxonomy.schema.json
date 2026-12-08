@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BPMP Canonical Authorization Naming Taxonomy & Governance Schema",
+  "version": "1.0.0",
+  "patterns": {
+    "tenant_code": "^[a-z0-9][a-z0-9_-]{2,30}$",
+    "tenant_uuid": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    "resource_urn": "^urn:[a-z0-9-]+:([a-z0-9_-]+|\\*):[a-z0-9-]+:[a-z0-9_]+:[a-zA-Z0-9_/*-]+$",
+    "permission": "^[a-z][a-z0-9_]{1,23}:[a-z][a-z0-9_]{1,31}:[a-z][a-z0-9_]{1,23}$",
+    "permission_wildcard": "^(\\*|[a-z][a-z0-9_]{1,23}):(\\*|[a-z][a-z0-9_]{1,31}):(\\*|[a-z][a-z0-9_]{1,23})$",
+    "capability": "^cap:[a-z0-9-]{2,24}:[a-z0-9_]{2,32}:[a-z0-9_]{2,24}$",
+    "system_role": "^sys:role:[a-z0-9_]+\\.[a-z0-9_]+$",
+    "custom_role": "^tnt:[a-z0-9_-]+:role:[a-z0-9_-]{3,40}$",
+    "candidate_group": "^grp:[a-z0-9_-]+:[a-z0-9_.-]{2,48}$"
+  },
+  "data_scopes": [
+    "SELF",
+    "ORG_UNIT",
+    "ORG_SUBTREE",
+    "CUSTOM_SET",
+    "TENANT_ALL"
+  ],
+  "standard_verbs": {
+    "ods_crud": [
+      "list",
+      "read",
+      "create",
+      "update",
+      "delete",
+      "export"
+    ],
+    "business_and_sensitive": [
+      "approve",
+      "reject",
+      "submit",
+      "cancel",
+      "archive",
+      "reveal_pii"
+    ],
+    "bpmp_process_lifecycle": [
+      "deploy",
+      "read_definition",
+      "start_instance",
+      "read_instance",
+      "suspend_instance",
+      "cancel_instance",
+      "modify_instance",
+      "read_user_task",
+      "claim_user_task",
+      "update_user_task",
+      "complete_user_task"
+    ],
+    "bpmp_user_task_lifecycle": [
+      "read",
+      "claim",
+      "unclaim",
+      "assign",
+      "delegate",
+      "resolve",
+      "complete",
+      "escalate"
+    ],
+    "iam_and_platform": [
+      "manage",
+      "assign_role",
+      "impersonate",
+      "audit_read",
+      "audit_verify"
+    ]
+  },
+  "wildcard_governance": {
+    "forbid_mid_segment_glob": true,
+    "forbid_wildcard_in_custom_role_allow": true,
+    "forbid_wildcard_in_service_account_allow": true,
+    "require_static_expansion_before_save": true
+  }
+}

@@ -96,30 +96,19 @@ pub async fn get_user_effective_permissions(
         .into());
     }
 
+    // Exact direct role resolution (no implicit recursive parent_role_id inheritance per D8).
     let role_rows = sqlx::query(
-        r#"WITH RECURSIVE role_tree AS (
-               SELECT r.id, r.code, r.parent_role_id, true AS is_direct, 0 AS depth
-               FROM user_role ur
-               JOIN role r ON r.id = ur.role_id
-                 AND r.tenant_id = ur.tenant_id
-                 AND NOT r.is_deleted
-               WHERE ur.tenant_id = $1
-                 AND ur.user_id = $2
-                 AND NOT ur.is_deleted
-                 AND ur.resource_scope_id IS NULL
-                 AND (ur.expires_at IS NULL OR ur.expires_at > now())
-               UNION ALL
-               SELECT parent.id, parent.code, parent.parent_role_id, false AS is_direct, rt.depth + 1
-               FROM role_tree rt
-               JOIN role parent ON parent.id = rt.parent_role_id
-                 AND parent.tenant_id = $1
-                 AND NOT parent.is_deleted
-               WHERE rt.depth < 16
-           )
-           SELECT DISTINCT code, bool_or(is_direct) AS is_direct
-           FROM role_tree
-           GROUP BY code
-           ORDER BY code"#,
+        r#"SELECT DISTINCT r.code, true AS is_direct
+           FROM user_role ur
+           JOIN role r ON r.id = ur.role_id
+             AND r.tenant_id = ur.tenant_id
+             AND NOT r.is_deleted
+           WHERE ur.tenant_id = $1
+             AND ur.user_id = $2
+             AND NOT ur.is_deleted
+             AND ur.resource_scope_id IS NULL
+             AND (ur.expires_at IS NULL OR ur.expires_at > now())
+           ORDER BY r.code"#,
     )
     .bind(query.tenant_id)
     .bind(user_id)

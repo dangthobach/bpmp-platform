@@ -293,8 +293,14 @@ func (s *Server) DelegateWorkItem(ctx context.Context, r *humanv1.DelegateWorkIt
 	return &humanv1.DelegateWorkItemResponse{CommandId: r.GetCommandId(), WorkItemVersion: r.GetExpectedVersion() + 1}, nil
 }
 func (s *Server) GetCase(ctx context.Context, r *humanv1.GetCaseRequest) (*humanv1.GetCaseResponse, error) {
-	if _, _, err := s.verify(ctx, r.GetTenantId(), "", r.GetActorProof(), s.now()); err != nil {
+	_, identity, err := s.verify(ctx, r.GetTenantId(), "", r.GetActorProof(), s.now())
+	if err != nil {
 		return nil, err
+	}
+	_, canReadCase := identity.Capabilities["case.read"]
+	_, canReadTask := identity.Capabilities["task.read"]
+	if !canReadCase && !canReadTask {
+		return nil, status.Error(codes.PermissionDenied, "actor lacks case.read or task.read capability")
 	}
 	view, err := s.query.GetCase(ctx, r.GetTenantId(), r.GetCaseId())
 	if err != nil {
@@ -495,7 +501,9 @@ func (s *Server) BulkMutateWorkItems(ctx context.Context, r *humanv1.BulkMutateW
 	default:
 		return nil, status.Error(codes.InvalidArgument, "bulk action is required")
 	}
-	if _, allowed := identity.Capabilities["human.task.bulk."+strings.ToLower(string(action))]; !allowed {
+	_, allowedBulkManifest := identity.Capabilities["task.bulk"]
+	_, allowedBulkAction := identity.Capabilities["human.task.bulk."+strings.ToLower(string(action))]
+	if !allowedBulkManifest && !allowedBulkAction {
 		return nil, status.Error(codes.PermissionDenied, "actor lacks permission for this bulk action")
 	}
 	if r.GetMode() == humanv1.WorkItemBulkMode_WORK_ITEM_BULK_MODE_ATOMIC {

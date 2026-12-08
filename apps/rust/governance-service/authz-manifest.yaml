@@ -1,0 +1,34 @@
+schema_version: "1.0.0"
+service: governance-service
+domain: bpmp
+permissions:
+  - id: bpmp:governance_approval:read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:governance_approval:create
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:governance_approval:approve
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:governance_approval:reject
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:governance_approval:submit
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:bpmp.governance_approver
+    effect: ALLOW
+    permissions:
+      - bpmp:governance_approval:read
+      - bpmp:governance_approval:approve
+      - bpmp:governance_approval:reject
+api_route_action_map:
+  - method: POST
+    path: /v1/governance/approvals
+    permission: bpmp:governance_approval:create
+  - method: POST
+    path: /v1/governance/approvals/{requestID}/decisions
+    permission: bpmp:governance_approval:approve
+  - method: POST
+    path: /v1/governance/approvals/{requestID}/submit
+    permission: bpmp:governance_approval:submit
+  - method: GET
+    path: /v1/governance/approvals/{requestID}
+    permission: bpmp:governance_approval:read

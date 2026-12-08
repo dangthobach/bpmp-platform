@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/api-gateway/internal/config"
@@ -58,12 +59,16 @@ type Handler struct {
 	upstreams          *upstreamController
 	sessionStore       ports.BrowserSessionStore
 	sessionConfig      config.BrowserSession
-	oidcConfig         config.OIDC
-	oidcClient         httpDoer
-	oidcVerifier       *verifier
-	oidcTransactions   ports.OIDCTransactionStore
-	runtimeV1          http.Handler
-	metricsRegistry    *metrics.Registry
+	oidcConfig          config.OIDC
+	oidcClient          httpDoer
+	oidcJWKSMu          sync.RWMutex
+	oidcVerifier        *verifier
+	oidcJWKSRefreshedAt time.Time
+	oidcTransactions    ports.OIDCTransactionStore
+	runtimeV1Backend    RuntimeV1Backend
+	metricsRegistry     *metrics.Registry
+	entitlementProvider TenantEntitlementProvider
+	membershipProvider  TenantMembershipProvider
 }
 
 type RuntimePolicy struct {
@@ -181,14 +186,17 @@ func (h *Handler) Routes() http.Handler {
 	if h.sessionStore != nil {
 		mux.HandleFunc("GET /auth/session", h.getBrowserSession)
 		mux.HandleFunc("POST /auth/session/logout", h.logoutBrowserSession)
+		mux.HandleFunc("GET /bff/session/manifest", h.getDynamicCapabilityManifest)
+		mux.HandleFunc("GET /bff/session/tenants", h.listSessionTenants)
+		mux.HandleFunc("POST /bff/session/switch-tenant", h.switchSessionTenant)
 	}
 	if h.metricsRegistry != nil {
 		mux.Handle("GET /metrics", h.metricsRegistry.Handler())
 	}
-	if h.runtimeV1 != nil {
-		mux.Handle("POST /v1/runtime/messages/correlate", h.runtimeV1)
-		mux.Handle("GET /v1/management/incidents", h.runtimeV1)
-		mux.Handle("POST /v1/management/incidents/{incidentId}/resolve", h.runtimeV1)
+	if h.runtimeV1Backend != nil {
+		mux.HandleFunc("POST /v1/runtime/messages/correlate", h.correlateRuntimeMessage)
+		mux.HandleFunc("GET /v1/management/incidents", h.listRuntimeIncidents)
+		mux.HandleFunc("POST /v1/management/incidents/{incidentId}/resolve", h.resolveRuntimeIncident)
 	}
 	if h.oidcClient != nil {
 		mux.HandleFunc("GET /auth/oidc/login", h.startOIDCLogin)
@@ -862,11 +870,17 @@ func (h *Handler) authenticateRequest(r *http.Request, commandRequired bool) (re
 	caseRoute := r.URL.Path == "/v1/customer-cases" || strings.HasPrefix(r.URL.Path, "/v1/customer-cases/") ||
 		r.URL.Path == "/v1/service-offerings" || strings.HasPrefix(r.URL.Path, "/v1/service-offerings/")
 	notificationRoute := r.URL.Path == notificationPath || strings.HasPrefix(r.URL.Path, notificationPath+"/")
-	documentRoute := r.URL.Path == "/v1/documents" || strings.HasPrefix(r.URL.Path, "/v1/documents/")
-	integrationRoute := r.URL.Path == "/v1/admin/endpoints" || strings.HasPrefix(r.URL.Path, "/v1/admin/endpoints/") || strings.HasPrefix(r.URL.Path, "/v1/admin/integration/")
+	documentRoute := r.URL.Path == "/v1/documents" || strings.HasPrefix(r.URL.Path, "/v1/documents/") ||
+		r.URL.Path == "/v1/document-templates" || strings.HasPrefix(r.URL.Path, "/v1/document-templates/")
+	integrationRoute := r.URL.Path == "/v1/admin/endpoints" || strings.HasPrefix(r.URL.Path, "/v1/admin/endpoints/") ||
+		strings.HasPrefix(r.URL.Path, "/v1/admin/integration/") ||
+		strings.HasPrefix(r.URL.Path, "/v1/data-transform/") ||
+		strings.HasPrefix(r.URL.Path, "/v1/admin/data-transform/")
 	mdmRoute := r.URL.Path == "/v1/mdm" || strings.HasPrefix(r.URL.Path, "/v1/mdm/")
 	auditRoute := r.URL.Path == "/v1/audit" || strings.HasPrefix(r.URL.Path, "/v1/audit/")
-	contextAudienceRequired := identity.fromBrowserSession || strings.HasPrefix(r.URL.Path, "/realtime/") || caseRoute || notificationRoute || documentRoute || integrationRoute || mdmRoute || auditRoute
+	allocationRoute := r.URL.Path == "/v1/allocations" || strings.HasPrefix(r.URL.Path, "/v1/allocations/")
+	decisionRoute := strings.HasPrefix(r.URL.Path, "/v1/decisions/")
+	contextAudienceRequired := identity.fromBrowserSession || strings.HasPrefix(r.URL.Path, "/realtime/") || caseRoute || notificationRoute || documentRoute || integrationRoute || mdmRoute || auditRoute || allocationRoute || decisionRoute
 	if contextAudienceRequired && (identity.proofType != authv1.ActorProofType_ACTOR_PROOF_TYPE_SIGNED_INTERNAL_CONTEXT || len(identity.signedProof) == 0) {
 		audience, audienceOK := actorContextAudience(r.URL.Path, h.workload.id)
 		if !audienceOK || h.authorizationProxy == nil {

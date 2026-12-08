@@ -1,0 +1,43 @@
+schema_version: "1.0.0"
+service: authoring-service
+domain: bpmp
+permissions:
+  - id: bpmp:process_def:list
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_def:read_definition
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_def:create
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_def:update
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_def:submit
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_def:deploy
+    scopes: [TENANT_ALL]
+  - id: bpmp:decision_def:read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:decision_def:deploy
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:bpmp.process_author
+    effect: ALLOW
+    permissions:
+      - bpmp:process_def:list
+      - bpmp:process_def:read_definition
+      - bpmp:process_def:create
+      - bpmp:process_def:update
+      - bpmp:process_def:submit
+      - bpmp:decision_def:read
+api_route_action_map:
+  - method: GET
+    path: /v1/authoring/process-models
+    permission: bpmp:process_def:list
+  - method: POST
+    path: /v1/authoring/process-models
+    permission: bpmp:process_def:create
+  - method: POST
+    path: /v1/authoring/process-models/{modelID}/deploy
+    permission: bpmp:process_def:deploy
+  - method: POST
+    path: /v1/decisions/evaluate
+    permission: bpmp:decision_def:read

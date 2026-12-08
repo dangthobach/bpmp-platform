@@ -45,9 +45,14 @@ func newCaseProxy(client httpDoer, rawURL string) (*caseProxy, error) {
 
 func (h *Handler) proxyCase(w http.ResponseWriter, r *http.Request) {
 	setCorrelationHeader(w, r)
-	scope, err := h.authenticate(r)
+	var (
+		scope requestScope
+		err   error
+	)
 	if r.Method == http.MethodGet {
 		scope, err = h.authenticateQuery(r)
+	} else {
+		scope, err = h.authenticate(r)
 	}
 	if err != nil {
 		writeError(w, err)

@@ -64,11 +64,10 @@ impl JitAttributeFetcher for NoopJitFetcher {
 }
 
 /// Builds the Axum router.
+/// Phase 2 (WP2.5): Legacy 5-layer PDP routes (/authz/v1/{check,filter,query,explain}) are
+/// retired by default and only mountable during rollback via ENABLE_LEGACY_5LAYER_PDP=true.
 pub fn build_router(state: AppState, transport: TransportConfig) -> Result<Router> {
-    let protected_routes = Router::new()
-        .route("/authz/v1/check", post(crate::handlers::check_handler))
-        .route("/authz/v1/filter", post(crate::handlers::filter_handler))
-        .route("/authz/v1/query", post(crate::handlers::query::query))
+    let mut protected_routes = Router::new()
         .route(
             "/authz/v1/query-revoke-feed",
             post(crate::handlers::query_revoke::feed),
@@ -77,16 +76,27 @@ pub fn build_router(state: AppState, transport: TransportConfig) -> Result<Route
             "/admin/v1/query-revoke",
             post(crate::handlers::query_revoke::change),
         )
-        .route("/authz/v1/explain", post(crate::handlers::explain_handler))
         .route(
             "/authz/v1/actor-context",
             post(crate::handlers::actor_context::issue),
         )
-        .nest("/admin/v1", crate::handlers::admin::admin_routes())
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_service_jwt,
-        ));
+        .nest("/admin/v1", crate::handlers::admin::admin_routes());
+
+    if std::env::var("ENABLE_LEGACY_5LAYER_PDP")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        protected_routes = protected_routes
+            .route("/authz/v1/check", post(crate::handlers::check_handler))
+            .route("/authz/v1/filter", post(crate::handlers::filter_handler))
+            .route("/authz/v1/query", post(crate::handlers::query::query))
+            .route("/authz/v1/explain", post(crate::handlers::explain_handler));
+    }
+
+    let protected_routes = protected_routes.layer(middleware::from_fn_with_state(
+        state.clone(),
+        require_service_jwt,
+    ));
 
     let router = Router::new()
         // Health check

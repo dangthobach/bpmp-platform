@@ -1,0 +1,74 @@
+schema_version: "1.0.0"
+service: human-runtime
+domain: bpmp
+permissions:
+  - id: bpmp:user_task:read
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: bpmp:user_task:claim
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: bpmp:user_task:unclaim
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:user_task:assign
+    scopes: [ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:user_task:delegate
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:user_task:resolve
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE]
+  - id: bpmp:user_task:complete
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE]
+  - id: bpmp:user_task:update
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:user_task:escalate
+    scopes: [ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:assignment_policy:read
+    scopes: [TENANT_ALL]
+  - id: bpmp:assignment_policy:manage
+    scopes: [TENANT_ALL]
+  - id: bpmp:allocation_rule:read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:allocation_rule:manage
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:bpmp.task_worker
+    effect: ALLOW
+    permissions:
+      - bpmp:user_task:read
+      - bpmp:user_task:claim
+      - bpmp:user_task:unclaim
+      - bpmp:user_task:delegate
+      - bpmp:user_task:resolve
+      - bpmp:user_task:complete
+  - role: sys:role:bpmp.task_supervisor
+    effect: ALLOW
+    permissions:
+      - bpmp:user_task:read
+      - bpmp:user_task:assign
+      - bpmp:user_task:escalate
+      - bpmp:user_task:update
+      - bpmp:assignment_policy:read
+      - bpmp:allocation_rule:read
+api_route_action_map:
+  - method: GET
+    path: /v1/work-items
+    permission: bpmp:user_task:read
+  - method: POST
+    path: /v1/work-items/{workItemID}/claim
+    permission: bpmp:user_task:claim
+  - method: POST
+    path: /v1/work-items/{workItemID}/unclaim
+    permission: bpmp:user_task:unclaim
+  - method: POST
+    path: /v1/work-items/{workItemID}/complete
+    permission: bpmp:user_task:complete
+  - method: POST
+    path: /v1/work-items/{workItemID}/delegate
+    permission: bpmp:user_task:delegate
+  - method: GET
+    path: /v1/assignment-policies
+    permission: bpmp:assignment_policy:read
+  - method: POST
+    path: /v1/assignment-policies
+    permission: bpmp:assignment_policy:manage
+  - method: GET
+    path: /v1/allocations
+    permission: bpmp:allocation_rule:read

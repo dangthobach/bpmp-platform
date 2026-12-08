@@ -1,0 +1,92 @@
+schema_version: "1.0.0"
+service: authz-control-plane
+domain: iam
+permissions:
+  - id: iam:policy_catalog:read
+    scopes: [TENANT_ALL]
+  - id: iam:policy_catalog:update
+    scopes: [TENANT_ALL]
+  - id: iam:policy_catalog:deploy
+    scopes: [TENANT_ALL]
+  - id: iam:role:manage
+    scopes: [TENANT_ALL]
+  - id: iam:role_assignment:assign_role
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: iam:role_assignment:delete
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: iam:permission:read
+    scopes: [SELF, TENANT_ALL]
+  - id: iam:user_account:read
+    scopes: [SELF, ORG_SUBTREE, TENANT_ALL]
+  - id: iam:user_account:manage
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: iam:user_attribute:read
+    scopes: [SELF, ORG_SUBTREE, TENANT_ALL]
+  - id: iam:user_attribute:manage
+    scopes: [TENANT_ALL]
+  - id: iam:user_preference:read
+    scopes: [SELF]
+  - id: iam:user_preference:update
+    scopes: [SELF]
+  - id: iam:session:read
+    scopes: [SELF, TENANT_ALL]
+  - id: iam:session:cancel
+    scopes: [SELF, TENANT_ALL]
+  - id: iam:org_unit:read
+    scopes: [ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: iam:org_unit:manage
+    scopes: [TENANT_ALL]
+  - id: platform:tenant:read
+    scopes: [SELF, TENANT_ALL]
+  - id: platform:tenant:manage
+    scopes: [TENANT_ALL]
+  - id: platform:support_session:impersonate
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:tenant.admin
+    effect: ALLOW
+    permissions:
+      - iam:policy_catalog:read
+      - iam:policy_catalog:update
+      - iam:policy_catalog:deploy
+      - iam:role:manage
+      - iam:role_assignment:assign_role
+      - iam:role_assignment:delete
+      - iam:permission:read
+      - iam:user_account:read
+      - iam:user_account:manage
+      - iam:user_attribute:read
+      - iam:user_attribute:manage
+      - iam:session:read
+      - iam:session:cancel
+      - iam:org_unit:read
+      - iam:org_unit:manage
+      - platform:tenant:read
+  - role: sys:role:platform.operator
+    effect: ALLOW
+    permissions:
+      - platform:tenant:read
+      - platform:tenant:manage
+      - platform:support_session:impersonate
+api_route_action_map:
+  - method: GET
+    path: /v1/access/catalog/entries
+    permission: iam:policy_catalog:read
+  - method: POST
+    path: /v1/access/catalog/publish
+    permission: iam:policy_catalog:deploy
+  - method: POST
+    path: /v1/admin/tenants
+    permission: platform:tenant:manage
+  - method: GET
+    path: /v1/organizations
+    permission: iam:org_unit:read
+  - method: POST
+    path: /v1/organizations
+    permission: iam:org_unit:manage
+  - method: GET
+    path: /v1/me/preferences
+    permission: iam:user_preference:read
+  - method: PUT
+    path: /v1/me/preferences
+    permission: iam:user_preference:update

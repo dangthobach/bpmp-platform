@@ -1,0 +1,21 @@
+schema_version: "1.0.0"
+service: configuration-service
+domain: platform
+permissions:
+  - id: platform:configuration:read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: platform:configuration:manage
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:platform.config_admin
+    effect: ALLOW
+    permissions:
+      - platform:configuration:read
+      - platform:configuration:manage
+api_route_action_map:
+  - method: GET
+    path: /v1/configuration/profiles
+    permission: platform:configuration:read
+  - method: PUT
+    path: /v1/configuration/profiles
+    permission: platform:configuration:manage

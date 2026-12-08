@@ -12,6 +12,7 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/api-gateway/internal/core/ports"
 	authv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1"
 	"github.com/dangthobach/bpmp-platform/go/platform/jwtauth"
+	"google.golang.org/protobuf/proto"
 )
 
 type actorIdentity struct {
@@ -154,8 +155,20 @@ func (h *Handler) authenticateActor(
 	if !safeMethod(r.Method) && !h.validCSRFToken(r, session.CSRFTokenSHA256) {
 		return authenticatedActor{}, errForbidden
 	}
+	var sessionCaps []string
+	if len(session.SignedActorContext) > 0 {
+		var parsed authv1.SignedActorContext
+		if err := proto.Unmarshal(session.SignedActorContext, &parsed); err == nil {
+			if (parsed.GetTenantId() != "" && parsed.GetTenantId() != session.TenantID) ||
+				(parsed.GetActorId() != "" && parsed.GetActorId() != session.ActorID) {
+				return authenticatedActor{}, errUnauthorized
+			}
+			sessionCaps = append([]string(nil), parsed.GetCapabilities()...)
+		}
+	}
 	return authenticatedActor{
 		tenantID: session.TenantID, actorID: session.ActorID,
+		capabilities:       sessionCaps,
 		proofType:          authv1.ActorProofType_ACTOR_PROOF_TYPE_SIGNED_INTERNAL_CONTEXT,
 		signedProof:        append([]byte(nil), session.SignedActorContext...),
 		fromBrowserSession: true, sessionExpiresAt: session.ExpiresAt,

@@ -65,7 +65,7 @@ func (s *Service) CreateQueryExport(ctx context.Context, tenant string, query Pr
 	if _, err = rand.Read(idBytes); err != nil {
 		return QueryExport{}, err
 	}
-	item := QueryExport{TenantID: tenant, ID: hex.EncodeToString(idBytes), OwnerSubject: normalized.AuthorizationSubject, Status: QueryExportPending, Query: normalized, MaxRows: maxRows, ExpiresAt: time.Now().UTC().Add(24 * time.Hour)}
+	item := QueryExport{TenantID: tenant, ID: hex.EncodeToString(idBytes), OwnerSubject: normalized.AuthorizationSubject, Status: QueryExportPending, Query: normalized, MaxRows: maxRows, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(24 * time.Hour)}
 	return store.CreateQueryExport(ctx, item)
 }
 
@@ -140,7 +140,33 @@ func (s *Service) RunExportWorker(ctx context.Context) error {
 	}
 }
 
+func (s *Service) checkExportRevocation(ctx context.Context, item QueryExport) string {
+	if !item.ExpiresAt.IsZero() && !time.Now().UTC().Before(item.ExpiresAt) {
+		return "export_expired"
+	}
+	if s.policy != nil {
+		policy, err := s.policy.Policy(item.TenantID)
+		if err != nil {
+			return "policy_unavailable"
+		}
+		if policy.QueryActorRevokeEpochs != nil {
+			if revokedEpoch := policy.QueryActorRevokeEpochs[item.OwnerSubject]; revokedEpoch > 0 {
+				return "actor_revoked"
+			}
+		}
+	}
+	if s.revocationChecker != nil {
+		if err := s.revocationChecker.Check(ctx, item.TenantID, item.OwnerSubject, 0); err != nil {
+			return "actor_revoked"
+		}
+	}
+	return ""
+}
+
 func (s *Service) renderExport(ctx context.Context, item QueryExport) ([]byte, uint64, string) {
+	if code := s.checkExportRevocation(ctx, item); code != "" {
+		return nil, 0, code
+	}
 	query := item.Query
 	query.ExpandEvents = nil
 	var buffer bytes.Buffer
@@ -164,6 +190,9 @@ func (s *Service) renderExport(ctx context.Context, item QueryExport) ([]byte, u
 	}
 	var count uint64
 	for count < uint64(item.MaxRows) {
+		if code := s.checkExportRevocation(ctx, item); code != "" {
+			return nil, count, code
+		}
 		query.Limit = min(500, item.MaxRows-int(count))
 		rows, err := s.store.QueryInstances(ctx, query)
 		if err != nil {

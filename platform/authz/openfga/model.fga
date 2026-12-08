@@ -1,0 +1,45 @@
+model
+  schema 1.1
+
+type user
+
+type tenant
+  relations
+    define member: [user]
+    define admin: [user]
+
+type org_unit
+  relations
+    define tenant: [tenant]
+    define parent: [org_unit]
+    define member: [user] or member from parent
+
+type folder
+  relations
+    define tenant: [tenant]
+    define parent: [folder]
+    define owner: [user]
+    define editor: [user, org_unit#member] or owner or editor from parent
+    define viewer: [user, org_unit#member] or editor or viewer from parent
+
+type document
+  relations
+    define tenant: [tenant]
+    define parent: [folder]
+    define owner: [user]
+    define editor: [user, org_unit#member] or owner or editor from parent
+    define viewer: [user, org_unit#member] or editor or viewer from parent
+    define can_read: viewer
+    define can_update: editor
+    define can_export: viewer
+    define can_delete: owner
+
+type customer_case
+  relations
+    define tenant: [tenant]
+    define owner_org_unit: [org_unit]
+    define owner: [user]
+    define collaborator: [user, org_unit#member] or owner or member from owner_org_unit
+    define viewer: [user, org_unit#member] or collaborator
+    define can_read: viewer
+    define can_update: collaborator

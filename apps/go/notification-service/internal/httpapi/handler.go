@@ -161,7 +161,7 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, mutating 
 }
 
 func (h *Handler) listCategories(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.category.read", "notification.template.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -174,7 +174,7 @@ func (h *Handler) listCategories(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createCategory(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, true, "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, true, "notification.category.write", "notification.template.write", "notification.manage")
 	if !ok {
 		return
 	}
@@ -193,7 +193,7 @@ func (h *Handler) createCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listApplications(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.application.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -206,7 +206,7 @@ func (h *Handler) listApplications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createApplication(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, true, "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, true, "notification.application.write", "notification.manage")
 	if !ok {
 		return
 	}
@@ -225,7 +225,7 @@ func (h *Handler) createApplication(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.template.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -249,7 +249,7 @@ func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getTemplate(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.template.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -262,7 +262,7 @@ func (h *Handler) getTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createTemplate(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.template.write", "notification.manage")
 	if !ok {
 		return
 	}
@@ -299,7 +299,7 @@ func (h *Handler) createTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listTemplateVersions(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.template.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -312,7 +312,7 @@ func (h *Handler) listTemplateVersions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.template.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -325,7 +325,7 @@ func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) saveTemplateVersionDraft(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.template.write", "notification.manage")
 	if !ok {
 		return
 	}
@@ -397,7 +397,7 @@ func (h *Handler) saveTemplateVersionDraft(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) publishTemplateVersion(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.template.publish", "notification.manage")
 	if !ok {
 		return
 	}
@@ -426,7 +426,7 @@ func (h *Handler) publishTemplateVersion(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) listTemplateReleases(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.template.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -439,7 +439,7 @@ func (h *Handler) listTemplateReleases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) activateTemplateRelease(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.release.activate", "notification.release.rollback", "notification.manage")
 	if !ok {
 		return
 	}
@@ -477,7 +477,7 @@ func (h *Handler) activateTemplateRelease(w http.ResponseWriter, r *http.Request
 func (h *Handler) renderPreview(w http.ResponseWriter, r *http.Request) {
 	// Preview accepts both read-style calls and command-style calls from BFF.
 	hasCmd := r.Header.Get("X-Command-ID") != "" && r.Header.Get("Idempotency-Key") != ""
-	id, _, _, ok := h.authenticate(w, r, hasCmd, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, hasCmd, "notification.preview.render", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -530,7 +530,7 @@ func (h *Handler) renderPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) sendTestNotification(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.operations.test_send", "notification.manage")
 	if !ok {
 		return
 	}
@@ -567,7 +567,7 @@ func (h *Handler) sendTestNotification(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.provider.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -580,7 +580,7 @@ func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, true, "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, true, "notification.provider.write", "notification.manage")
 	if !ok {
 		return
 	}
@@ -612,7 +612,7 @@ func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listCircuitBreakers(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.provider.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -629,7 +629,7 @@ func (h *Handler) listCircuitBreakers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) setBreakerOverride(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.breaker.override", "notification.manage")
 	if !ok {
 		return
 	}
@@ -720,7 +720,7 @@ func (h *Handler) submitNotification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.send", "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.operations.send", "notification.send", "notification.manage")
 	if !ok {
 		return
 	}
@@ -763,7 +763,7 @@ func (h *Handler) submitNotification(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getNotificationRequest(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.send", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.delivery.read", "notification.read", "notification.send", "notification.manage")
 	if !ok {
 		return
 	}
@@ -776,7 +776,7 @@ func (h *Handler) getNotificationRequest(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) queryDeliveries(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.delivery.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -826,7 +826,7 @@ func (h *Handler) queryDeliveries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getDelivery(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.delivery.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -839,7 +839,7 @@ func (h *Handler) getDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) resendDelivery(w http.ResponseWriter, r *http.Request) {
-	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.send", "notification.manage")
+	id, cmdID, idempKey, ok := h.authenticate(w, r, true, "notification.delivery.resend", "notification.send", "notification.manage")
 	if !ok {
 		return
 	}
@@ -858,7 +858,7 @@ func (h *Handler) resendDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listAudit(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.manage")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.audit.read", "notification.read", "notification.manage")
 	if !ok {
 		return
 	}
@@ -879,7 +879,7 @@ func (h *Handler) listAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listInbox(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.inbox", "notification.read")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.inbox.read", "notification.inbox", "notification.read")
 	if !ok {
 		return
 	}
@@ -899,7 +899,7 @@ func (h *Handler) listInbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) markInboxRead(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, true, "notification.inbox", "notification.read")
+	id, _, _, ok := h.authenticate(w, r, true, "notification.inbox.write", "notification.inbox", "notification.read")
 	if !ok {
 		return
 	}
@@ -918,7 +918,7 @@ func (h *Handler) markInboxRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getPreferences(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.inbox", "notification.read")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.preference.read", "notification.inbox.read", "notification.inbox", "notification.read")
 	if !ok {
 		return
 	}
@@ -931,7 +931,7 @@ func (h *Handler) getPreferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) updatePreferences(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, true, "notification.inbox", "notification.read")
+	id, _, _, ok := h.authenticate(w, r, true, "notification.preference.write", "notification.inbox.write", "notification.updateNotificationPreferences", "notification.inbox", "notification.read")
 	if !ok {
 		return
 	}
@@ -1001,7 +1001,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 }
 
 func (h *Handler) queryMetrics(w http.ResponseWriter, r *http.Request) {
-	id, _, _, ok := h.authenticate(w, r, false, "notification.read", "notification.delivery.read")
+	id, _, _, ok := h.authenticate(w, r, false, "notification.metrics.read", "notification.read", "notification.delivery.read")
 	if !ok {
 		return
 	}

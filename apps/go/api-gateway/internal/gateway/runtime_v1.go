@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -11,13 +10,13 @@ import (
 	"github.com/dangthobach/bpmp-platform/go/platform/metrics"
 )
 
-// WithRuntimeV1Backend mounts canonical REST v1 incident & message correlation endpoints on Handler.
+// WithRuntimeV1Backend mounts authenticated canonical REST v1 incident & message correlation endpoints on Handler.
 func WithRuntimeV1Backend(backend RuntimeV1Backend) HandlerOption {
 	return func(h *Handler) error {
 		if backend == nil {
 			return errors.New("runtime v1 backend is required")
 		}
-		h.runtimeV1 = NewRuntimeV1Handler(backend)
+		h.runtimeV1Backend = backend
 		return nil
 	}
 }
@@ -73,74 +72,104 @@ type ResolveIncidentRequest struct {
 	GrantRetries     int            `json:"grant_retries,omitempty"`
 }
 
-// NewRuntimeV1Handler returns an http.Handler serving canonical REST v1
-// message correlation and incident management routes.
-func NewRuntimeV1Handler(backend RuntimeV1Backend) http.Handler {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("POST /v1/runtime/messages/correlate", func(w http.ResponseWriter, r *http.Request) {
-		var req CorrelateMessageRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(req.MessageName) == "" || strings.TrimSpace(req.CorrelationKey) == "" {
-			http.Error(w, `{"error":"message_name and correlation_key are required"}`, http.StatusBadRequest)
-			return
-		}
-		if req.TenantID == "" {
-			req.TenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-		}
-		res, err := backend.CorrelateMessage(r.Context(), req)
-		if err != nil {
-			http.Error(w, `{"error":"message correlation failed"}`, http.StatusBadGateway)
-			return
-		}
-		writeRuntimeJSON(w, http.StatusOK, res)
-	})
-
-	mux.HandleFunc("GET /v1/management/incidents", func(w http.ResponseWriter, r *http.Request) {
-		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-		instanceID := strings.TrimSpace(r.URL.Query().Get("instance_id"))
-		status := strings.TrimSpace(r.URL.Query().Get("status"))
-		items, err := backend.ListIncidents(r.Context(), tenantID, instanceID, status)
-		if err != nil {
-			http.Error(w, `{"error":"failed to list incidents"}`, http.StatusBadGateway)
-			return
-		}
-		writeRuntimeJSON(w, http.StatusOK, map[string]any{"incidents": items})
-	})
-
-	mux.HandleFunc("POST /v1/management/incidents/{incidentId}/resolve", func(w http.ResponseWriter, r *http.Request) {
-		incidentID := strings.TrimSpace(r.PathValue("incidentId"))
-		if incidentID == "" {
-			http.Error(w, `{"error":"incidentId is required"}`, http.StatusBadRequest)
-			return
-		}
-		var req ResolveIncidentRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		req.IncidentID = incidentID
-		if req.TenantID == "" {
-			req.TenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-		}
-		if req.GrantRetries <= 0 {
-			req.GrantRetries = 1
-		}
-		res, err := backend.ResolveIncident(r.Context(), req)
-		if err != nil {
-			http.Error(w, `{"error":"failed to resolve incident"}`, http.StatusBadGateway)
-			return
-		}
-		writeRuntimeJSON(w, http.StatusOK, map[string]any{"incident": res, "retried": true})
-	})
-
-	return mux
+func (h *Handler) correlateRuntimeMessage(w http.ResponseWriter, r *http.Request) {
+	setCorrelationHeader(w, r)
+	scope, err := h.authenticate(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.message.correlate", "workflow.boundary.trigger", "workflow.manage"}) {
+		writeError(w, errForbidden)
+		return
+	}
+	if h.runtimeV1Backend == nil {
+		writeError(w, errUpstream)
+		return
+	}
+	var req CorrelateMessageRequest
+	if err = decodeBody(w, r, &req, scope.runtimePolicy.MaxRequestBodyBytes); err != nil {
+		writeError(w, errInvalid)
+		return
+	}
+	if strings.TrimSpace(req.MessageName) == "" || strings.TrimSpace(req.CorrelationKey) == "" {
+		writeError(w, errInvalid)
+		return
+	}
+	// Never trust caller-supplied tenant_id in body or header; bind strictly to verified scope.
+	req.TenantID = scope.tenantID
+	res, err := h.runtimeV1Backend.CorrelateMessage(upstreamContext(r, scope), req)
+	if err != nil {
+		writeError(w, errUpstream)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
-func writeRuntimeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+func (h *Handler) listRuntimeIncidents(w http.ResponseWriter, r *http.Request) {
+	setCorrelationHeader(w, r)
+	scope, err := h.authenticateQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.incident.read", "workflow.manage", "workflow.query.all"}) {
+		writeError(w, errForbidden)
+		return
+	}
+	if h.runtimeV1Backend == nil {
+		writeError(w, errUpstream)
+		return
+	}
+	instanceID := strings.TrimSpace(r.URL.Query().Get("instance_id"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	items, err := h.runtimeV1Backend.ListIncidents(upstreamContext(r, scope), scope.tenantID, instanceID, status)
+	if err != nil {
+		writeError(w, errUpstream)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"incidents": items})
+}
+
+func (h *Handler) resolveRuntimeIncident(w http.ResponseWriter, r *http.Request) {
+	setCorrelationHeader(w, r)
+	scope, err := h.authenticate(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.incident.resolve", "workflow.manage"}) {
+		writeError(w, errForbidden)
+		return
+	}
+	if h.runtimeV1Backend == nil {
+		writeError(w, errUpstream)
+		return
+	}
+	incidentID := strings.TrimSpace(r.PathValue("incidentId"))
+	if !validID(incidentID) {
+		writeError(w, errInvalid)
+		return
+	}
+	var req ResolveIncidentRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err = decodeBody(w, r, &req, scope.runtimePolicy.MaxRequestBodyBytes); err != nil {
+			writeError(w, errInvalid)
+			return
+		}
+	}
+	req.IncidentID = incidentID
+	req.TenantID = scope.tenantID
+	req.ActorID = scope.actorID
+	if req.GrantRetries <= 0 {
+		req.GrantRetries = 1
+	}
+	res, err := h.runtimeV1Backend.ResolveIncident(upstreamContext(r, scope), req)
+	if err != nil {
+		writeError(w, errUpstream)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"incident": res, "retried": true})
 }
 
 // DefaultRuntimeV1Backend provides a concurrency-safe RuntimeV1Backend mounted

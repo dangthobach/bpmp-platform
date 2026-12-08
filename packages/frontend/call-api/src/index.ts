@@ -42,6 +42,8 @@ export interface CallApiConfiguration {
   csrfToken?: () => string | undefined;
   startTrace?: StartApiTrace;
   onProtocolError?: (error: Error) => void;
+  onUnauthorized?: () => void;
+  onEpochStale?: (staleHeader: string) => void;
   transport?: AxiosInstance;
 }
 
@@ -113,6 +115,13 @@ export function createCallApi(configuration: CallApiConfiguration): CallApi {
       safeEndTrace(traceSpan, { status: response.status, error: response.status >= 400 }, configuration.onProtocolError);
       const responseRequestId = headerIdentifier(response.headers["x-request-id"]) ?? requestId;
       const responseCorrelationId = headerIdentifier(response.headers["x-correlation-id"]) ?? correlationId;
+      const staleHeader = response.headers["x-authz-epoch-stale"];
+      if (typeof staleHeader === "string" && staleHeader.toLowerCase() === "true") {
+        configuration.onEpochStale?.(staleHeader);
+      }
+      if (response.status === 401) {
+        configuration.onUnauthorized?.();
+      }
       if (response.status >= 200 && response.status < 300) {
         return {
           ok: true,

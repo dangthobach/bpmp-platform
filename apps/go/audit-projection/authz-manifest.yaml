@@ -1,0 +1,23 @@
+schema_version: "1.0.0"
+service: audit-projection
+domain: platform
+permissions:
+  - id: platform:audit_log:audit_read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: platform:audit_log:audit_verify
+    scopes: [TENANT_ALL]
+  - id: platform:audit_log:manage
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:platform.auditor
+    effect: ALLOW
+    permissions:
+      - platform:audit_log:audit_read
+      - platform:audit_log:audit_verify
+api_route_action_map:
+  - method: GET
+    path: /v1/audit/entries
+    permission: platform:audit_log:audit_read
+  - method: POST
+    path: /v1/audit/rebuild
+    permission: platform:audit_log:manage

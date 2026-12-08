@@ -62,12 +62,8 @@ function hasOfferingPermission(
   session: PlatformServices["session"],
 ): boolean {
   if (!requiredCaps || requiredCaps.length === 0) return true;
-  if (!session) return true;
-  const roles = session.roles ?? [];
-  if (roles.some((r) => r.toUpperCase() === "ADMIN" || r.toUpperCase() === "SUPER_ADMIN")) {
-    return true;
-  }
-  if (!session.capabilities) return true;
+  // Fail-closed: never bypass via hardcoded role names and never allow when capabilities are missing.
+  if (!session || !session.capabilities) return false;
   const granted = new Set(session.capabilities);
   return requiredCaps.every((cap) => granted.has(cap));
 }

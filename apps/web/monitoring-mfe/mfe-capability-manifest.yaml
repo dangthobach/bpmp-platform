@@ -1,0 +1,25 @@
+schema_version: "1.0.0"
+remote_name: monitoring-mfe
+route_prefix: /monitoring
+capabilities:
+  - id: cap:monitoring-mfe:instances:view
+    match: ALL
+    required_permissions:
+      - bpmp:process_instance:list
+  - id: cap:monitoring-mfe:instances:export
+    match: ALL
+    required_permissions:
+      - bpmp:process_instance:export
+  - id: cap:monitoring-mfe:instances:modify
+    match: ALL
+    required_permissions:
+      - bpmp:process_instance:modify_instance
+  - id: cap:monitoring-mfe:incidents:resolve
+    match: ALL
+    required_permissions:
+      - bpmp:process_instance:modify_instance
+  - id: cap:monitoring-mfe:batches:manage
+    match: ALL
+    required_permissions:
+      - bpmp:batch_operation:create
+      - bpmp:batch_operation:cancel

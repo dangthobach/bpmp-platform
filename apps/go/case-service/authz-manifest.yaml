@@ -1,0 +1,35 @@
+schema_version: "1.0.0"
+service: case-service
+domain: ods
+permissions:
+  - id: ods:customer_case:list
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: ods:customer_case:read
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: ods:customer_case:create
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: ods:customer_case:update
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: ods:customer_case:reveal_pii
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:ods.case_operator
+    effect: ALLOW
+    permissions:
+      - ods:customer_case:list
+      - ods:customer_case:read
+      - ods:customer_case:create
+      - ods:customer_case:update
+api_route_action_map:
+  - method: GET
+    path: /v1/customer-cases
+    permission: ods:customer_case:list
+  - method: POST
+    path: /v1/customer-cases
+    permission: ods:customer_case:create
+  - method: GET
+    path: /v1/service-offerings
+    permission: ods:customer_case:read
+  - method: POST
+    path: /v1/service-offerings
+    permission: ods:customer_case:create

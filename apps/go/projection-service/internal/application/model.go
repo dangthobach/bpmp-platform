@@ -167,13 +167,28 @@ type RuntimePolicyProvider interface {
 	Policy(string) (RuntimePolicy, error)
 }
 
+type ExportRevocationChecker interface {
+	Check(ctx context.Context, tenant, actor string, tokenEpoch uint64) error
+}
+
 type Service struct {
-	store      Store
-	policy     RuntimePolicyProvider
-	authorizer QueryAuthorizer
+	store             Store
+	policy            RuntimePolicyProvider
+	authorizer        QueryAuthorizer
+	revocationChecker ExportRevocationChecker
 }
 
 type ServiceOption func(*Service) error
+
+func WithExportRevocationChecker(checker ExportRevocationChecker) ServiceOption {
+	return func(service *Service) error {
+		if checker == nil {
+			return errors.New("projection export revocation checker is required")
+		}
+		service.revocationChecker = checker
+		return nil
+	}
+}
 
 func WithQueryAuthorizer(authorizer QueryAuthorizer) ServiceOption {
 	return func(service *Service) error {

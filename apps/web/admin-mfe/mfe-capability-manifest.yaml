@@ -1,0 +1,49 @@
+schema_version: "1.0.0"
+remote_name: admin-mfe
+route_prefix: /admin
+capabilities:
+  - id: cap:admin-mfe:mdm:view
+    match: ANY
+    required_permissions:
+      - ods:master_data:list
+      - ods:master_data:read
+  - id: cap:admin-mfe:mdm:edit
+    match: ALL
+    required_permissions:
+      - ods:master_data:update
+  - id: cap:admin-mfe:mdm:approve
+    match: ALL
+    required_permissions:
+      - ods:master_data:approve
+  - id: cap:admin-mfe:allocation:view
+    match: ALL
+    required_permissions:
+      - bpmp:allocation_rule:read
+  - id: cap:admin-mfe:allocation:manage
+    match: ALL
+    required_permissions:
+      - bpmp:allocation_rule:manage
+  - id: cap:admin-mfe:tenants:view
+    match: ALL
+    required_permissions:
+      - platform:tenant:read
+  - id: cap:admin-mfe:tenants:manage
+    match: ALL
+    required_permissions:
+      - platform:tenant:manage
+  - id: cap:admin-mfe:org:view
+    match: ALL
+    required_permissions:
+      - iam:org_unit:read
+  - id: cap:admin-mfe:org:manage
+    match: ALL
+    required_permissions:
+      - iam:org_unit:manage
+  - id: cap:admin-mfe:audit:view
+    match: ALL
+    required_permissions:
+      - platform:audit_log:audit_read
+  - id: cap:admin-mfe:governance:approve
+    match: ALL
+    required_permissions:
+      - bpmp:governance_approval:approve

@@ -1,0 +1,46 @@
+schema_version: "1.0.0"
+service: master-data-service
+domain: ods
+permissions:
+  - id: ods:master_data:list
+    scopes: [TENANT_ALL]
+  - id: ods:master_data:read
+    scopes: [TENANT_ALL]
+  - id: ods:master_data:update
+    scopes: [TENANT_ALL]
+  - id: ods:master_data:approve
+    scopes: [TENANT_ALL]
+  - id: ods:master_data:reject
+    scopes: [TENANT_ALL]
+  - id: ods:master_data:submit
+    scopes: [TENANT_ALL]
+  - id: ods:master_data:export
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:ods.mdm_steward
+    effect: ALLOW
+    permissions:
+      - ods:master_data:list
+      - ods:master_data:read
+      - ods:master_data:update
+      - ods:master_data:submit
+  - role: sys:role:ods.mdm_approver
+    effect: ALLOW
+    permissions:
+      - ods:master_data:list
+      - ods:master_data:read
+      - ods:master_data:approve
+      - ods:master_data:reject
+api_route_action_map:
+  - method: GET
+    path: /v1/mdm/datasets
+    permission: ods:master_data:list
+  - method: POST
+    path: /v1/mdm/datasets/{code}/change-requests
+    permission: ods:master_data:update
+  - method: POST
+    path: /v1/mdm/change-requests/{id}/approve
+    permission: ods:master_data:approve
+  - method: GET
+    path: /v1/mdm/datasets/{code}/export
+    permission: ods:master_data:export

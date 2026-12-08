@@ -1,0 +1,21 @@
+schema_version: "1.0.0"
+remote_name: case-mfe
+route_prefix: /cases
+capabilities:
+  - id: cap:case-mfe:cases:view
+    match: ANY
+    required_permissions:
+      - ods:customer_case:list
+      - ods:customer_case:read
+  - id: cap:case-mfe:cases:create
+    match: ALL
+    required_permissions:
+      - ods:customer_case:create
+  - id: cap:case-mfe:cases:update
+    match: ALL
+    required_permissions:
+      - ods:customer_case:update
+  - id: cap:case-mfe:cases_pii:reveal
+    match: ALL
+    required_permissions:
+      - ods:customer_case:reveal_pii

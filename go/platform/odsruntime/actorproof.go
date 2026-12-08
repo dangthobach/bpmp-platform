@@ -10,18 +10,14 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/go/platform/actorcontext"
+	"github.com/dangthobach/bpmp-platform/go/platform/txntoken"
 )
 
-// LoadActorVerifier loads an Ed25519 actor-context verifier when keyPath is set.
-// Fails closed when BPMP_ENV=production or REQUIRE_ACTOR_PROOF=true and keyPath is empty.
+// LoadActorVerifier loads an Ed25519 actor-context verifier.
+// Always fails closed when keyPath, keyID, or workloadID is missing or invalid.
 func LoadActorVerifier(keyID, workloadID, keyPath string) (*actorcontext.Verifier, error) {
 	if strings.TrimSpace(keyPath) == "" {
-		env := strings.ToLower(strings.TrimSpace(os.Getenv("BPMP_ENV")))
-		requireProof := strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_ACTOR_PROOF")), "true")
-		if env == "production" || env == "prod" || requireProof {
-			return nil, errors.New("actor proof public key path is required in production or when REQUIRE_ACTOR_PROOF=true")
-		}
-		return nil, nil
+		return nil, errors.New("actor proof public key path is required (fail-closed)")
 	}
 	raw, err := os.ReadFile(keyPath)
 	if err != nil {
@@ -40,18 +36,19 @@ func LoadActorVerifier(keyID, workloadID, keyPath string) (*actorcontext.Verifie
 	})
 }
 
-// ActorProofMiddleware enforces Ed25519-signed actor context on authenticated domain API routes
-// when verifier != nil. Health, metrics, and provider callback routes bypass browser actor proof.
+// ActorProofMiddleware enforces Ed25519-signed actor context on authenticated domain API routes.
+// Fails closed when verifier == nil. Health, metrics, and provider callback routes bypass browser actor proof.
 func ActorProofMiddleware(verifier *actorcontext.Verifier, next http.Handler) http.Handler {
-	if verifier == nil {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "/healthz" || p == "/readyz" || p == "/metrics" ||
 			strings.HasPrefix(p, "/v1/documents/scan-callbacks/") ||
 			strings.HasPrefix(p, "/v1/integration/callbacks/") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if verifier == nil {
+			writeUnauthorized(w, "actor proof verifier is not configured")
 			return
 		}
 
@@ -77,6 +74,42 @@ func ActorProofMiddleware(verifier *actorcontext.Verifier, next http.Handler) ht
 		r.Header.Set("X-BPMP-Actor-ID", verified.ActorID)
 		r.Header.Set("X-BPMP-Capabilities", strings.Join(verified.Capabilities, ","))
 		next.ServeHTTP(w, r)
+	})
+}
+
+// DualActorProofMiddleware supports Phase 2 transition (ADG-4):
+//   - Prefers canonical IETF `Txn-Token` header when txnVerifier is configured and header is present.
+//   - Falls back to legacy `X-BPMP-Signed-Actor-Context` when actorVerifier is configured.
+//   - Always fails closed if neither verifier is configured or verification fails.
+func DualActorProofMiddleware(txnVerifier *txntoken.Verifier, actorVerifier *actorcontext.Verifier, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/healthz" || p == "/readyz" || p == "/metrics" ||
+			strings.HasPrefix(p, "/v1/documents/scan-callbacks/") ||
+			strings.HasPrefix(p, "/v1/integration/callbacks/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if rawTxn := strings.TrimSpace(r.Header.Get(txntoken.HeaderName)); rawTxn != "" {
+			if txnVerifier == nil {
+				writeUnauthorized(w, "txn-token verifier is not configured")
+				return
+			}
+			claims, err := txnVerifier.Verify(rawTxn, time.Now().UTC())
+			if err != nil {
+				writeUnauthorized(w, "invalid or expired txn-token")
+				return
+			}
+			r.Header.Set("X-BPMP-Tenant-ID", claims.Tctx.TenantID)
+			r.Header.Set("X-BPMP-Actor-ID", claims.Subject)
+			r.Header.Set("X-BPMP-Capabilities", strings.Join(claims.Scopes(), ","))
+			if claims.Tctx.ActiveTaskID != "" {
+				r.Header.Set("X-BPMP-Active-Task-ID", claims.Tctx.ActiveTaskID)
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		ActorProofMiddleware(actorVerifier, next).ServeHTTP(w, r)
 	})
 }
 

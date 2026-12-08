@@ -18,7 +18,7 @@ import { federationRuntime } from "./federation/runtime";
 import { RemoteSlot } from "./federation/RemoteSlot";
 import { filterRemotesByCapabilities, navigateShell, resolveRemoteForIntakeLaunch } from "./navigation";
 import { WorkspaceSidebar, formatRemoteName } from "./components/WorkspaceSidebar";
-import { WorkspaceNavbar, type NavbarProjectOption } from "./components/WorkspaceNavbar";
+import { WorkspaceNavbar, type NavbarProjectOption, type NavbarTenantOption } from "./components/WorkspaceNavbar";
 
 type CatalogState =
   | { status: "loading" }
@@ -40,6 +40,8 @@ export function App(): ReactNode {
   const [moduleSearch, setModuleSearch] = useState("");
   const [projects, setProjects] = useState<NavbarProjectOption[]>([]);
   const [activeProjectId, setActiveProjectIdState] = useState("");
+  const [tenants, setTenants] = useState<NavbarTenantOption[]>([]);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
   const config = bootstrap?.config;
   const session = auth.status === "authenticated" ? auth.session : null;
   const setActiveProjectId = (projectId: string) => {
@@ -75,6 +77,11 @@ export function App(): ReactNode {
       maxResponseBytes: config?.maxApiResponseBytes ?? 4 * 1024 * 1024,
       ...(config === undefined ? {} : { startTrace: startApiTrace }),
       onProtocolError: (error) => reportError(error, { remote: "shell", phase: "api-protocol" }),
+      onEpochStale: () => setSessionAttempt((v) => v + 1),
+      onUnauthorized: () => {
+        const returnTo = encodeURIComponent(window.location.href);
+        window.location.assign(`/auth/oidc/login?return_to=${returnTo}`);
+      },
     }),
     navigate: navigateShell,
     reportError,
@@ -101,8 +108,31 @@ export function App(): ReactNode {
       if (!active || !res.ok) return;
       setProjects(res.data.projects ?? res.data.items ?? []);
     });
+    void platform.callApi<{ tenants?: NavbarTenantOption[] }>({
+      method: "GET",
+      path: "/bff/session/tenants",
+    }).then((res) => {
+      if (!active || !res.ok) return;
+      setTenants(res.data.tenants ?? []);
+    });
     return () => { active = false; };
   }, [session?.tenantId]);
+
+  const handleSwitchTenant = (targetTenantId: string) => {
+    if (!session || targetTenantId === session.tenantId) return;
+    setProjects([]);
+    setActiveProjectIdState("");
+    void platform.callApi({
+      method: "POST",
+      path: "/bff/session/switch-tenant",
+      body: { tenant_id: targetTenantId },
+    }).then((res) => {
+      if (res.ok) {
+        setSessionAttempt((v) => v + 1);
+        setAttempt((v) => v + 1);
+      }
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -151,7 +181,7 @@ export function App(): ReactNode {
         if (active) setAuth({ status: "failed", error: error instanceof Error ? error : new Error("Session lookup failed") });
       });
     return () => { active = false; };
-  }, []);
+  }, [sessionAttempt]);
 
   useEffect(() => {
     const syncPath = () => setCurrentPath(window.location.pathname);
@@ -261,6 +291,9 @@ export function App(): ReactNode {
         onToggleSidebar={() => setSidebarCollapsed((value) => !value)}
         tenantLabel={tenantLabel}
         tenantTitle={session ? `${tenantLabel} · ${session.tenantId}` : undefined}
+        tenants={tenants}
+        activeTenantId={session?.tenantId}
+        onSwitchTenant={handleSwitchTenant}
         actorLabel={actorLabel}
         actorTitle={session ? `${actorLabel} · ${session.actorId}` : undefined}
         projects={projects}

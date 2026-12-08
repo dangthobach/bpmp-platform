@@ -7,6 +7,13 @@ export interface NavbarProjectOption {
   project_key?: string;
 }
 
+export interface NavbarTenantOption {
+  tenant_id: string;
+  tenant_code?: string;
+  tenant_name?: string;
+  is_current?: boolean;
+}
+
 interface Props {
   title: string;
   localPreview: boolean;
@@ -17,6 +24,9 @@ interface Props {
   onToggleSidebar?: (() => void) | undefined;
   tenantLabel?: string | undefined;
   tenantTitle?: string | undefined;
+  tenants?: readonly NavbarTenantOption[] | undefined;
+  activeTenantId?: string | undefined;
+  onSwitchTenant?: ((tenantId: string) => void) | undefined;
   actorLabel?: string | undefined;
   actorTitle?: string | undefined;
   projects?: readonly NavbarProjectOption[] | undefined;
@@ -38,6 +48,9 @@ export function WorkspaceNavbar({
   onToggleSidebar,
   tenantLabel,
   tenantTitle,
+  tenants,
+  activeTenantId,
+  onSwitchTenant,
   actorLabel,
   actorTitle,
   projects,
@@ -101,7 +114,25 @@ export function WorkspaceNavbar({
           </Select>
         </FormControl>
       )}
-      {tenantLabel && <Chip size="small" label={tenantLabel} color="success" variant="outlined" title={tenantTitle} />}
+      {onSwitchTenant && tenants && tenants.length > 1 ? (
+        <FormControl size="small" sx={{ minWidth: 165 }}>
+          <InputLabel id="ods-global-tenant-select">Tenant</InputLabel>
+          <Select
+            labelId="ods-global-tenant-select"
+            label="Tenant"
+            value={activeTenantId ?? ""}
+            onChange={(event) => onSwitchTenant(String(event.target.value))}
+          >
+            {tenants.map((t) => (
+              <MenuItem key={t.tenant_id} value={t.tenant_id}>
+                {t.tenant_name || t.tenant_code || t.tenant_id}
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+      ) : (
+        tenantLabel && <Chip size="small" label={tenantLabel} color="success" variant="outlined" title={tenantTitle} />
+      )}
       {actorLabel && <Chip size="small" label={actorLabel} variant="outlined" title={actorTitle} />}
       {onOpenNotifications && (
         <Button type="button" variant="outlined" size="small" onClick={onOpenNotifications} title="Open Notification workspace">

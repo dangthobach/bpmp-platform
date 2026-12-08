@@ -1,0 +1,21 @@
+{
+  "name": "bpmp-authz-cdc-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "authz-postgres",
+    "database.port": "5432",
+    "database.user": "authz_svc",
+    "database.password": "authz_svc_local_dev",
+    "database.dbname": "authz_db",
+    "topic.prefix": "bpmp.authz.cdc",
+    "plugin.name": "pgoutput",
+    "slot.name": "bpmp_authz_opal_slot",
+    "publication.autocreate.mode": "filtered",
+    "table.include.list": "public.tenant,public.tenant_entitlements,public.feature_flags,public.tenant_memberships,public.role,public.user_role,public.role_permission,public.user_attribute,public.authorization_policy_bundle_outbox,public.query_revoke_feed,authz_app.org_node,authz_app.org_unit_closure",
+    "tombstones.on.delete": "true",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false"
+  }
+}

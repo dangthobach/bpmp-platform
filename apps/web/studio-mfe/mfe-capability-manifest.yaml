@@ -1,0 +1,42 @@
+schema_version: "1.0.0"
+remote_name: studio-mfe
+route_prefix: /studio
+capabilities:
+  - id: cap:studio-mfe:authoring:view
+    match: ALL
+    required_permissions:
+      - bpmp:process_def:list
+  - id: cap:studio-mfe:authoring:edit
+    match: ALL
+    required_permissions:
+      - bpmp:process_def:create
+      - bpmp:process_def:update
+  - id: cap:studio-mfe:authoring:deploy
+    match: ALL
+    required_permissions:
+      - bpmp:process_def:deploy
+  - id: cap:studio-mfe:decisions:view
+    match: ALL
+    required_permissions:
+      - bpmp:decision_def:read
+  - id: cap:studio-mfe:decisions:deploy
+    match: ALL
+    required_permissions:
+      - bpmp:decision_def:deploy
+  - id: cap:studio-mfe:access:view
+    match: ALL
+    required_permissions:
+      - iam:policy_catalog:read
+  - id: cap:studio-mfe:access:manage
+    match: ALL
+    required_permissions:
+      - iam:policy_catalog:update
+      - iam:role:manage
+  - id: cap:studio-mfe:configuration:view
+    match: ALL
+    required_permissions:
+      - platform:configuration:read
+  - id: cap:studio-mfe:configuration:manage
+    match: ALL
+    required_permissions:
+      - platform:configuration:manage

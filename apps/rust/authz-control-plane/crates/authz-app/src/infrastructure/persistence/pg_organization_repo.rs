@@ -90,13 +90,13 @@ pub(crate) async fn save_aggregate(
     org: &Organization,
     expected_version: i64,
 ) -> Result<(), AppError> {
-    // Upsert aggregate row with optimistic lock CAS.
+    // Upsert aggregate row with optimistic lock CAS and strict tenant guard.
     let updated = sqlx::query(
         "INSERT INTO org_aggregate (id, tenant_id, root_node_id, version) \
          VALUES ($1, $2, $3, $4) \
          ON CONFLICT (id) DO UPDATE \
             SET version = org_aggregate.version + 1, updated_at = now() \
-            WHERE org_aggregate.version = $4 \
+            WHERE org_aggregate.tenant_id = $2 AND org_aggregate.version = $4 \
          RETURNING id",
     )
     .bind(org.id().0)
@@ -119,9 +119,9 @@ pub(crate) async fn save_aggregate(
         return Err(AppError::Conflict("optimistic lock failed".into()));
     }
 
-    // Upsert all nodes (small N: a single organization tree).
+    // Upsert all nodes (small N: a single organization tree) with strict tenant guard.
     for n in org.nodes() {
-        sqlx::query(
+        let affected = sqlx::query(
             "INSERT INTO org_node \
               (id, org_id, tenant_id, parent_id, code, name, kind, path, is_active, created_at, updated_at) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8::ltree,$9,$10,$11) \
@@ -132,7 +132,8 @@ pub(crate) async fn save_aggregate(
                 kind = EXCLUDED.kind, \
                 path = EXCLUDED.path, \
                 is_active = EXCLUDED.is_active, \
-                updated_at = EXCLUDED.updated_at",
+                updated_at = EXCLUDED.updated_at \
+             WHERE org_node.tenant_id = EXCLUDED.tenant_id",
         )
         .bind(n.id.0)
         .bind(org.id().0)
@@ -146,8 +147,45 @@ pub(crate) async fn save_aggregate(
         .bind(n.created_at)
         .bind(n.updated_at)
         .execute(&mut **tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if affected == 0 {
+            return Err(AppError::Conflict(
+                "org_node tenant mismatch on upsert".into(),
+            ));
+        }
     }
+
+    // Maintain org_unit_closure atomically in the same transaction (Adjacency List + Closure Table).
+    sqlx::query("DELETE FROM org_unit_closure WHERE tenant_id = $1 AND org_id = $2")
+        .bind(org.tenant_id())
+        .bind(org.id().0)
+        .execute(&mut **tx)
+        .await?;
+
+    sqlx::query(
+        "WITH RECURSIVE closure_rows AS ( \
+             SELECT tenant_id, org_id, id AS ancestor_id, id AS descendant_id, 0::INT AS depth \
+             FROM org_node \
+             WHERE tenant_id = $1 AND org_id = $2 \
+             UNION ALL \
+             SELECT c.tenant_id, c.org_id, cr.ancestor_id, c.id AS descendant_id, cr.depth + 1 \
+             FROM closure_rows cr \
+             JOIN org_node c \
+               ON c.tenant_id = cr.tenant_id \
+              AND c.org_id = cr.org_id \
+              AND c.parent_id = cr.descendant_id \
+             WHERE cr.depth < 128 \
+         ) \
+         INSERT INTO org_unit_closure (tenant_id, org_id, ancestor_id, descendant_id, depth) \
+         SELECT tenant_id, org_id, ancestor_id, descendant_id, depth FROM closure_rows \
+         ON CONFLICT (tenant_id, ancestor_id, descendant_id) DO UPDATE SET depth = EXCLUDED.depth",
+    )
+    .bind(org.tenant_id())
+    .bind(org.id().0)
+    .execute(&mut **tx)
+    .await?;
+
     Ok(())
 }
 
@@ -192,25 +230,19 @@ pub(crate) async fn resolve_branch_scope(
     tenant_id: Uuid,
     branch_id: Uuid,
 ) -> Result<BranchScope, AppError> {
+    // O(depth) indexed B-tree lookup via org_unit_closure (no per-request WITH RECURSIVE CTE).
     let row = sqlx::query_as::<_, (Uuid, i64, Vec<Uuid>, bool, bool)>(
-        "WITH RECURSIVE target AS ( \
-             SELECT id, org_id FROM org_node \
-             WHERE id = $2 AND tenant_id = $1 AND kind = 'BRANCH' AND is_active \
-         ), ancestry AS ( \
-             SELECT n.id, n.parent_id, n.org_id, n.is_active, 0::INT AS depth \
-             FROM org_node n JOIN target t ON t.id = n.id AND t.org_id = n.org_id \
-             UNION ALL \
-             SELECT p.id, p.parent_id, p.org_id, p.is_active, a.depth + 1 \
-             FROM org_node p JOIN ancestry a ON p.id = a.parent_id AND p.org_id = a.org_id \
-             WHERE p.tenant_id = $1 AND a.depth < 128 \
-         ) \
-         SELECT t.org_id, aggregate.version, \
-                array_agg(a.id ORDER BY a.depth DESC), \
-                bool_and(a.is_active), bool_or(a.parent_id IS NULL) \
-         FROM target t \
-         JOIN org_aggregate aggregate ON aggregate.id = t.org_id AND aggregate.tenant_id = $1 \
-         JOIN ancestry a ON a.org_id = t.org_id \
-         GROUP BY t.org_id, aggregate.version",
+        "SELECT target.org_id, aggregate.version, \
+                array_agg(anc.id ORDER BY c.depth DESC), \
+                bool_and(anc.is_active), bool_or(anc.parent_id IS NULL) \
+         FROM org_node target \
+         JOIN org_aggregate aggregate ON aggregate.id = target.org_id AND aggregate.tenant_id = $1 \
+         JOIN org_unit_closure c \
+           ON c.tenant_id = $1 AND c.org_id = target.org_id AND c.descendant_id = target.id \
+         JOIN org_node anc \
+           ON anc.tenant_id = $1 AND anc.org_id = target.org_id AND anc.id = c.ancestor_id \
+         WHERE target.id = $2 AND target.tenant_id = $1 AND target.kind = 'BRANCH' AND target.is_active \
+         GROUP BY target.org_id, aggregate.version",
     )
     .bind(tenant_id)
     .bind(branch_id)
@@ -249,33 +281,31 @@ pub(crate) async fn resolve_branch_descendants(
             "branch descendant batch is outside limits".into(),
         ));
     }
+    // Direct indexed lookup via org_unit_closure (no per-request WITH RECURSIVE CTE).
     let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, Vec<Uuid>, bool)>(
-        "WITH RECURSIVE roots AS ( \
-             SELECT n.id AS branch_id, n.org_id \
-             FROM org_node n \
-             WHERE n.id = ANY($2) AND n.tenant_id = $1 AND n.kind = 'BRANCH' AND n.is_active \
-         ), tree AS ( \
-             SELECT r.branch_id, n.id AS node_id, n.parent_id, n.org_id, n.kind, n.is_active, \
-                    ARRAY[n.id] AS visited, 0::INT AS depth \
-             FROM roots r JOIN org_node n ON n.id = r.branch_id AND n.org_id = r.org_id \
-             UNION ALL \
-             SELECT t.branch_id, c.id, c.parent_id, c.org_id, c.kind, c.is_active, \
-                    t.visited || c.id, t.depth + 1 \
-             FROM tree t JOIN org_node c ON c.parent_id = t.node_id AND c.org_id = t.org_id \
-             WHERE c.tenant_id = $1 AND c.is_active AND t.depth < 128 AND NOT c.id = ANY(t.visited) \
-         ) \
-         SELECT r.branch_id, r.org_id, a.version, \
-                array_agg(t.node_id ORDER BY t.node_id) FILTER (WHERE t.kind = 'BRANCH'), \
-                bool_or(t.depth = 128 AND EXISTS ( \
-                    SELECT 1 FROM org_node child \
-                    WHERE child.parent_id = t.node_id AND child.org_id = t.org_id \
-                      AND child.tenant_id = $1 AND child.is_active \
-                )) \
-         FROM roots r \
+        "SELECT r.id AS branch_id, r.org_id, a.version, \
+                array_agg(d.id ORDER BY d.id) FILTER (WHERE d.kind = 'BRANCH' AND d.is_active), \
+                bool_or(c.depth >= 128) \
+         FROM org_node r \
          JOIN org_aggregate a ON a.id = r.org_id AND a.tenant_id = $1 \
-         JOIN tree t ON t.branch_id = r.branch_id \
-         GROUP BY r.branch_id, r.org_id, a.version \
-         ORDER BY r.branch_id",
+         JOIN org_unit_closure c \
+           ON c.tenant_id = $1 AND c.org_id = r.org_id AND c.ancestor_id = r.id \
+         JOIN org_node d \
+           ON d.tenant_id = $1 AND d.org_id = r.org_id AND d.id = c.descendant_id \
+         WHERE r.id = ANY($2) AND r.tenant_id = $1 AND r.kind = 'BRANCH' AND r.is_active \
+           AND NOT EXISTS ( \
+               SELECT 1 \
+               FROM org_unit_closure c_up \
+               JOIN org_unit_closure c_down \
+                 ON c_down.tenant_id = $1 AND c_down.org_id = r.org_id \
+                AND c_down.ancestor_id = c_up.descendant_id AND c_down.descendant_id = d.id \
+               JOIN org_node mid \
+                 ON mid.tenant_id = $1 AND mid.org_id = r.org_id AND mid.id = c_up.descendant_id \
+               WHERE c_up.tenant_id = $1 AND c_up.org_id = r.org_id AND c_up.ancestor_id = r.id \
+                 AND NOT mid.is_active \
+           ) \
+         GROUP BY r.id, r.org_id, a.version \
+         ORDER BY r.id",
     )
     .bind(tenant_id)
     .bind(branch_ids)

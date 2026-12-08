@@ -1,0 +1,32 @@
+schema_version: "1.0.0"
+remote_name: task-mfe
+route_prefix: /tasks
+capabilities:
+  - id: cap:task-mfe:inbox:view
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:read
+  - id: cap:task-mfe:task:claim
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:claim
+  - id: cap:task-mfe:task:unclaim
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:unclaim
+  - id: cap:task-mfe:task:complete
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:complete
+  - id: cap:task-mfe:task:delegate
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:delegate
+  - id: cap:task-mfe:task:assign
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:assign
+  - id: cap:task-mfe:task:bulk
+    match: ALL
+    required_permissions:
+      - bpmp:user_task:update

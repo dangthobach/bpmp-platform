@@ -717,6 +717,9 @@ func (s *Service) ResolveKeywordProfile(ctx context.Context, req ResolveKeywordP
 	if err != nil {
 		return ResolvedKeywordProfile{}, err
 	}
+	if err = s.authorizer.Authorize(ctx, req.TenantID, actor, "authoring.listProcessModel", strings.TrimSpace(req.ProjectID), AuthorizationRequirements{}); err != nil {
+		return ResolvedKeywordProfile{}, ErrForbidden
+	}
 	userID := strings.TrimSpace(req.UserID)
 	if userID == "" {
 		userID = actor.ID

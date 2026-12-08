@@ -24,6 +24,10 @@ func (h *Handler) createBatchOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.batch.create", "workflow.manage"}) {
+		writeError(w, errForbidden)
+		return
+	}
 	if h.engineManagement == nil {
 		writeError(w, errUpstream)
 		return
@@ -63,6 +67,10 @@ func (h *Handler) listBatchOperations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.batch.read", "workflow.manage", "workflow.query.all"}) {
+		writeError(w, errForbidden)
+		return
+	}
 	if h.engineManagement == nil {
 		writeError(w, errUpstream)
 		return
@@ -99,6 +107,10 @@ func (h *Handler) getBatchOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.batch.read", "workflow.manage", "workflow.query.all"}) {
+		writeError(w, errForbidden)
+		return
+	}
 	if h.engineManagement == nil {
 		writeError(w, errUpstream)
 		return
@@ -129,6 +141,10 @@ func (h *Handler) cancelBatchOperation(w http.ResponseWriter, r *http.Request) {
 	scope, err := h.authenticate(r)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.batch.cancel", "workflow.manage"}) {
+		writeError(w, errForbidden)
 		return
 	}
 	if h.engineManagement == nil {
@@ -176,6 +192,10 @@ func (h *Handler) modifyWorkflowInstance(w http.ResponseWriter, r *http.Request)
 	scope, err := h.authenticate(r)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.instance.modify", "workflow.manage"}) {
+		writeError(w, errForbidden)
 		return
 	}
 	var body modifyInstanceRequest
@@ -259,6 +279,10 @@ func (h *Handler) migrateProcessInstance(w http.ResponseWriter, r *http.Request)
 		writeError(w, err)
 		return
 	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.instance.migrate", "workflow.manage"}) {
+		writeError(w, errForbidden)
+		return
+	}
 	if h.engineManagement == nil {
 		writeError(w, errUpstream)
 		return
@@ -296,6 +320,10 @@ func (h *Handler) broadcastSignal(w http.ResponseWriter, r *http.Request) {
 	scope, err := h.authenticate(r)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.signal.broadcast", "workflow.boundary.trigger", "workflow.manage"}) {
+		writeError(w, errForbidden)
 		return
 	}
 	if h.engineManagement == nil {
@@ -337,6 +365,10 @@ func (h *Handler) listActiveTimers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.timer.read", "workflow.manage", "workflow.query.all"}) {
+		writeError(w, errForbidden)
+		return
+	}
 	if h.engineManagement == nil {
 		writeError(w, errUpstream)
 		return
@@ -366,6 +398,10 @@ func (h *Handler) rescheduleTimer(w http.ResponseWriter, r *http.Request) {
 	scope, err := h.authenticate(r)
 	if err != nil {
 		writeError(w, err)
+		return
+	}
+	if !hasAnyCapability(scope.capabilities, []string{"workflow.timer.reschedule", "workflow.manage"}) {
+		writeError(w, errForbidden)
 		return
 	}
 	if h.engineManagement == nil {

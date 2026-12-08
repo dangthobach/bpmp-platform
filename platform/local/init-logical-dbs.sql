@@ -1,19 +1,22 @@
--- Standard Logical Database & Dedicated Role Bootstrap for BPMP Platform (ADR-011)
--- Creates 11 isolated logical databases + 11 service-owned roles so local/dev and
--- 4-cluster production deployments share identical logical ownership boundaries.
+-- Standard Logical Database & Dedicated Role Separation Bootstrap for BPMP Platform (ADR-011 + WP1.3)
+-- Separates migration-owner roles (<svc>_svc) from non-owner runtime roles (<svc>_app)
+-- so runtime services NEVER own tables, NEVER have SUPERUSER, and NEVER have BYPASSRLS.
 --
 -- Usage (local/dev single-cluster bootstrap):
 --   psql -v ON_ERROR_STOP=1 -U postgres -f platform/local/init-logical-dbs.sql
 
--- Cluster A (Control Plane & Governance): authz_db, configuration_db, governance_db, mdm_db
--- Cluster B (Core Operational OLTP):      authoring_db, case_db, human_db, document_db, integration_db
--- Cluster C (High-Throughput Messaging):  notification_db
--- Cluster D (Read Models & Audit Search): projection_db, audit_db
-
 DO $$
 DECLARE
   spec RECORD;
+  app_role TEXT;
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
+    CREATE ROLE app_runtime NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'audit_owner') THEN
+    CREATE ROLE audit_owner NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
+
   FOR spec IN
     SELECT * FROM (VALUES
       ('authz_svc',         'authz_db',         'access'),
@@ -30,9 +33,33 @@ BEGIN
       ('audit_svc',         'audit_db',         'audit_search')
     ) AS t(role_name, db_name, schema_name)
   LOOP
+    -- Migration owner role (owns schema/tables; used ONLY for DDL migrations)
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = spec.role_name) THEN
-      EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', spec.role_name, spec.role_name || '_local_dev');
+      EXECUTE format(
+        'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD %L',
+        spec.role_name, spec.role_name || '_local_dev'
+      );
+    ELSE
+      EXECUTE format(
+        'ALTER ROLE %I NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE',
+        spec.role_name
+      );
     END IF;
+
+    -- Dedicated non-owner runtime role (enforces PostgreSQL FORCE RLS strictly)
+    app_role := regexp_replace(spec.role_name, '_svc$', '_app');
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = app_role) THEN
+      EXECUTE format(
+        'CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD %L',
+        app_role, app_role || '_local_dev'
+      );
+    ELSE
+      EXECUTE format(
+        'ALTER ROLE %I NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE',
+        app_role
+      );
+    END IF;
+    EXECUTE format('GRANT app_runtime TO %I', app_role);
   END LOOP;
 END $$;
 

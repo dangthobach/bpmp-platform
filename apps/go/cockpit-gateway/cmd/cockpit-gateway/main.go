@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -178,10 +179,23 @@ func run(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("load cockpit gateway TLS identity: %w", err)
 	}
-	public.TLSConfig = &tls.Config{
+	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{certificate},
 	}
+	if value.TLS.ClientCAFile != "" {
+		caPEM, caErr := os.ReadFile(value.TLS.ClientCAFile)
+		if caErr != nil {
+			return fmt.Errorf("load cockpit gateway client CA: %w", caErr)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return errors.New("cockpit gateway client CA PEM is invalid")
+		}
+		tlsCfg.ClientCAs = pool
+		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	public.TLSConfig = tlsCfg
 	errs := make(chan error, 3)
 	go func() { errs <- consumer.Run(ctx) }()
 	go func() {

@@ -1,0 +1,20 @@
+schema_version: "1.0.0"
+remote_name: ods-shell
+route_prefix: /
+capabilities:
+  - id: cap:ods-shell:nav:view
+    match: ANY
+    required_permissions:
+      - bpmp:user_task:read
+      - ods:customer_case:read
+      - bpmp:process_def:list
+      - bpmp:process_instance:list
+      - ods:document:read
+      - ods:master_data:read
+      - ods:notification_template:read
+      - ods:integration_endpoint:read
+  - id: cap:ods-shell:preferences:manage
+    match: ALL
+    required_permissions:
+      - iam:user_preference:read
+      - iam:user_preference:update

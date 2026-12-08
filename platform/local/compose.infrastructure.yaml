@@ -300,6 +300,135 @@ services:
       timeout: 3s
       retries: 15
 
+  # ============================================================================
+  # Authorization Control & Decision Plane (Phase 2: OPA + OPAL + Debezium CDC)
+  # ============================================================================
+  opa:
+    image: ${OPA_IMAGE:-openpolicyagent/opa:1.4.2-static}
+    restart: unless-stopped
+    command:
+      - "run"
+      - "--server"
+      - "--addr=0.0.0.0:8181"
+      - "--log-level=info"
+      - "/policies"
+    ports:
+      - "${OPA_PORT:-8181}:8181"
+    volumes:
+      - ../authz/opa/policies:/policies:ro
+    healthcheck:
+      test: ["CMD", "/opa", "version"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  opal-server:
+    image: ${OPAL_SERVER_IMAGE:-permitio/opal-server:0.8.2}
+    restart: unless-stopped
+    environment:
+      UVICORN_NUM_WORKERS: "2"
+      OPAL_BROADCAST_URI: "redis://redis:6379/2"
+      OPAL_POLICY_REPO_URL: "${OPAL_POLICY_REPO_URL:-}"
+      OPAL_POLICY_REPO_POLLING_INTERVAL: "30"
+      OPAL_DATA_CONFIG_SOURCES: '{"config":{"entries":[{"url":"http://authz-server:8080/internal/v1/opal/data","topics":["policy_data"]}]}}'
+      OPAL_AUTH_PRIVATE_KEY: "${OPAL_AUTH_PRIVATE_KEY:-}"
+      OPAL_AUTH_PUBLIC_KEY: "${OPAL_AUTH_PUBLIC_KEY:-}"
+    ports:
+      - "${OPAL_SERVER_PORT:-7002}:7002"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7002/healthcheck || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  opal-client:
+    image: ${OPAL_CLIENT_IMAGE:-permitio/opal-client:0.8.2}
+    restart: unless-stopped
+    environment:
+      OPAL_SERVER_URL: "http://opal-server:7002"
+      OPAL_INLINE_OPA_ENABLED: "false"
+      OPAL_POLICY_STORE_TYPE: "OPA"
+      OPAL_POLICY_STORE_URL: "http://opa:8181"
+      OPAL_DATA_TOPICS: "policy_data"
+      OPAL_CLIENT_TOKEN: "${OPAL_CLIENT_TOKEN:-local-dev-opal-token}"
+    ports:
+      - "${OPAL_CLIENT_PORT:-7000}:7000"
+    depends_on:
+      opal-server:
+        condition: service_healthy
+      opa:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7000/healthcheck || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  debezium-connect:
+    image: ${DEBEZIUM_CONNECT_IMAGE:-quay.io/debezium/connect:3.0.8.Final}
+    restart: unless-stopped
+    environment:
+      BOOTSTRAP_SERVERS: "redpanda:9092"
+      GROUP_ID: "bpmp-authz-cdc"
+      CONFIG_STORAGE_TOPIC: "bpmp.connect.configs"
+      OFFSET_STORAGE_TOPIC: "bpmp.connect.offsets"
+      STATUS_STORAGE_TOPIC: "bpmp.connect.status"
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    ports:
+      - "${DEBEZIUM_CONNECT_PORT:-8083}:8083"
+    volumes:
+      - ../authz/debezium:/opt/bpmp/debezium:ro
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # Phase 3 (WP3.4 / ADG-6): OpenFGA ReBAC Engine for deep sharing graphs (document-adapter, case-service)
+  openfga-migrate:
+    image: ${OPENFGA_IMAGE:-openfga/openfga:v1.8.8}
+    restart: "no"
+    profiles: ["setup"]
+    command: ["migrate"]
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://authz_svc:authz_svc_local_dev@authz-postgres:5432/authz_db?sslmode=disable"
+    depends_on:
+      authz-postgres:
+        condition: service_healthy
+
+  openfga:
+    image: ${OPENFGA_IMAGE:-openfga/openfga:v1.8.8}
+    restart: unless-stopped
+    command: ["run"]
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://authz_svc:authz_svc_local_dev@authz-postgres:5432/authz_db?sslmode=disable"
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+      OPENFGA_CHECK_QUERY_CACHE_TTL: "10s"
+    ports:
+      - "${OPENFGA_HTTP_PORT:-8088}:8080"
+      - "${OPENFGA_GRPC_PORT:-8089}:8081"
+    volumes:
+      - ../authz/openfga:/opt/bpmp/openfga:ro
+    depends_on:
+      authz-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=:8081"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
 volumes:
   human-postgres-data:
   configuration-postgres-data:

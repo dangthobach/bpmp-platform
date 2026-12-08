@@ -1,0 +1,22 @@
+schema_version: "1.0.0"
+service: projection-service
+domain: bpmp
+permissions:
+  - id: bpmp:process_instance:list
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: bpmp:process_instance:export
+    scopes: [ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_instance:reveal_pii
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:bpmp.process_viewer
+    effect: ALLOW
+    permissions:
+      - bpmp:process_instance:list
+api_route_action_map:
+  - method: POST
+    path: /v1/process-instances/query
+    permission: bpmp:process_instance:list
+  - method: POST
+    path: /v1/query-exports
+    permission: bpmp:process_instance:export

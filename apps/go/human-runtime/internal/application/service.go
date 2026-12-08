@@ -319,6 +319,9 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) error {
 	if !item.CanAct(request.Actor.ActorID, request.ActorGroups) {
 		return ErrForbidden
 	}
+	if err := domain.CheckDSoDAndDBoD(item, request.Actor.ActorID, request.ActorGroups, domain.TaskActionComplete, domain.Assignment{}); err != nil {
+		return fmt.Errorf("%w: %v", ErrForbidden, err)
+	}
 	if request.CommandID == "" {
 		return errors.New("command id must not be empty")
 	}
@@ -416,6 +419,9 @@ func (s *Service) Delegate(ctx context.Context, request DelegateRequest) error {
 	}
 	if item.DelegationDepth >= policy.MaxDelegationDepth {
 		return ErrPolicyLimit
+	}
+	if err := domain.CheckDSoDAndDBoD(item, request.Actor.ActorID, request.ActorGroups, domain.TaskActionDelegate, request.Assignment); err != nil {
+		return fmt.Errorf("%w: %v", ErrForbidden, err)
 	}
 	delegated, err := domain.Delegate(item, request.Actor.ActorID, request.Assignment, request.OccurredAt)
 	if err != nil {

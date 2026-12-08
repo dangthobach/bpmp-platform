@@ -27,8 +27,9 @@ type config struct {
 }
 
 type tlsConfig struct {
-	Certificate string `json:"certificate"`
-	PrivateKey  string `json:"private_key"`
+	Certificate  string `json:"certificate"`
+	PrivateKey   string `json:"private_key"`
+	ClientCAFile string `json:"client_ca_file,omitempty"`
 }
 
 type identityConfig struct {

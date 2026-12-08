@@ -1,0 +1,15 @@
+schema_version: "1.0.0"
+service: cockpit-gateway
+domain: platform
+permissions:
+  - id: platform:realtime_stream:read
+    scopes: [SELF, TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:platform.realtime_subscriber
+    effect: ALLOW
+    permissions:
+      - platform:realtime_stream:read
+api_route_action_map:
+  - method: GET
+    path: /realtime/v1/events
+    permission: platform:realtime_stream:read

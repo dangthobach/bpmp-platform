@@ -1,5 +1,9 @@
 //! Service-to-service JWT authentication for the PDP HTTP API.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
 use authz_http_middleware::{metadata_from_extensions, problem_response};
 use axum::{
     extract::{Request, State},
@@ -7,14 +11,41 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use jsonwebtoken::{decode_header, jwk::JwkSet, DecodingKey, Validation};
+use jsonwebtoken::{decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
+use tokio::sync::RwLock;
 
 use crate::state::AppState;
+
+const JWKS_CACHE_TTL: Duration = Duration::from_secs(300);
+const JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
+const JWKS_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct CachedJwks {
+    jwks: JwkSet,
+    fetched_at: Instant,
+}
+
+fn jwks_cache() -> &'static RwLock<HashMap<String, CachedJwks>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, CachedJwks>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn jwks_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(JWKS_HTTP_TIMEOUT)
+            .build()
+            .expect("build JWKS HTTP client")
+    })
+}
 
 #[derive(Debug, Deserialize)]
 struct ServiceClaims {
     sub: String,
+    #[allow(dead_code)]
+    iss: Option<String>,
     actor_id: Option<String>,
     #[allow(dead_code)]
     exp: usize,
@@ -59,6 +90,46 @@ pub async fn require_service_jwt(
     next.run(req).await
 }
 
+fn is_allowed_algorithm(alg: Algorithm) -> bool {
+    matches!(alg, Algorithm::EdDSA | Algorithm::RS256 | Algorithm::ES256)
+}
+
+async fn get_cached_jwks(jwks_url: &str, force_refresh: bool) -> Result<JwkSet, String> {
+    let now = Instant::now();
+    {
+        let guard = jwks_cache().read().await;
+        if let Some(entry) = guard.get(jwks_url) {
+            let age = now.saturating_duration_since(entry.fetched_at);
+            if (!force_refresh && age < JWKS_CACHE_TTL)
+                || (force_refresh && age < JWKS_REFRESH_COOLDOWN)
+            {
+                return Ok(entry.jwks.clone());
+            }
+        }
+    }
+
+    let jwks = jwks_http_client()
+        .get(jwks_url)
+        .send()
+        .await
+        .map_err(|e| format!("failed to fetch JWKS: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("JWKS endpoint rejected request: {e}"))?
+        .json::<JwkSet>()
+        .await
+        .map_err(|e| format!("invalid JWKS response: {e}"))?;
+
+    let mut guard = jwks_cache().write().await;
+    guard.insert(
+        jwks_url.to_owned(),
+        CachedJwks {
+            jwks: jwks.clone(),
+            fetched_at: Instant::now(),
+        },
+    );
+    Ok(jwks)
+}
+
 pub async fn verify_jwt(
     token: &str,
     jwks_url: &str,
@@ -72,27 +143,36 @@ pub async fn verify_jwt(
     }
 
     let header = decode_header(token).map_err(|e| format!("invalid token header: {e}"))?;
+    if !is_allowed_algorithm(header.alg) {
+        return Err(format!("disallowed JWT algorithm: {:?}", header.alg));
+    }
     let kid = header
         .kid
         .as_deref()
+        .filter(|k| !k.trim().is_empty())
         .ok_or_else(|| "missing JWT kid header".to_owned())?;
 
-    let jwks = reqwest::get(jwks_url)
-        .await
-        .map_err(|e| format!("failed to fetch JWKS: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("JWKS endpoint rejected request: {e}"))?
-        .json::<JwkSet>()
-        .await
-        .map_err(|e| format!("invalid JWKS response: {e}"))?;
-
-    let jwk = jwks
-        .find(kid)
-        .ok_or_else(|| "JWT kid not found in JWKS".to_owned())?;
-    let key = DecodingKey::from_jwk(jwk).map_err(|e| format!("invalid JWK: {e}"))?;
+    let mut jwks = get_cached_jwks(jwks_url, false).await?;
+    let jwk = match jwks.find(kid) {
+        Some(found) => found.clone(),
+        None => {
+            jwks = get_cached_jwks(jwks_url, true).await?;
+            jwks.find(kid)
+                .ok_or_else(|| "JWT kid not found in JWKS".to_owned())?
+                .clone()
+        }
+    };
+    let key = DecodingKey::from_jwk(&jwk).map_err(|e| format!("invalid JWK: {e}"))?;
 
     let mut validation = Validation::new(header.alg);
+    validation.algorithms = vec![header.alg];
     validation.set_audience(&[audience]);
+    if let Ok(expected_issuer) = std::env::var("JWT_ISSUER") {
+        let trimmed = expected_issuer.trim();
+        if !trimmed.is_empty() {
+            validation.set_issuer(&[trimmed]);
+        }
+    }
     let token = jsonwebtoken::decode::<ServiceClaims>(token, &key, &validation)
         .map_err(|e| format!("invalid token: {e}"))?;
     if token.claims.sub.trim().is_empty() {

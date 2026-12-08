@@ -72,14 +72,16 @@ describe("Shell route resolution", () => {
     });
   });
 
-  it("gates catalog remotes by granted capabilities when session capability set is provided", () => {
+  it("gates catalog remotes fail-closed by granted capabilities with no hardcoded role bypass", () => {
     expect(KNOWN_WORKSPACE_ROUTES.find((entry) => entry.remoteName === "notification-mfe")).toEqual({
       remoteName: "notification-mfe",
       routeBasePath: "/notifications",
       title: "Notifications",
       requiredCapabilities: ["notification.read"],
     });
-    expect(filterRemotesByCapabilities(remotes).map((item) => item.name)).toContain("notification-mfe");
+    // Undefined capability set MUST fail closed (empty remote list)
+    expect(filterRemotesByCapabilities(remotes)).toEqual([]);
+
     const withoutNotification = filterRemotesByCapabilities(remotes, new Set(["case.read", "task.read"]));
     expect(withoutNotification.map((item) => item.name)).toEqual([
       "case-mfe",
@@ -93,14 +95,14 @@ describe("Shell route resolution", () => {
     );
     expect(withNotification.map((item) => item.name)).toContain("notification-mfe");
 
-    // Empty capability set fails closed for non-admin sessions
+    // Empty capability set fails closed for all sessions regardless of role strings
     const noneGranted = filterRemotesByCapabilities(remotes, new Set(), ["BUSINESS_USER"]);
     expect(noneGranted.map((item) => item.name)).not.toContain("notification-mfe");
 
-    // ADMIN / SUPER_ADMIN roles always see all catalog remotes
-    const adminGranted = filterRemotesByCapabilities(remotes, new Set(), ["ADMIN"]);
-    expect(adminGranted.map((item) => item.name)).toContain("notification-mfe");
-    expect(adminGranted.length).toBe(remotes.length);
+    // ADMIN / SUPER_ADMIN role names MUST NOT bypass capability evaluation
+    const adminWithoutCaps = filterRemotesByCapabilities(remotes, new Set(), ["ADMIN", "SUPER_ADMIN"]);
+    expect(adminWithoutCaps.map((item) => item.name)).not.toContain("notification-mfe");
+    expect(adminWithoutCaps.map((item) => item.name)).toEqual(["admin-mfe", "admin-users-mfe"]);
   });
 });
 

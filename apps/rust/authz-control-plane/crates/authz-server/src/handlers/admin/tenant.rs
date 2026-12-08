@@ -85,6 +85,7 @@ pub async fn create_tenant(
     Extension(request_id): Extension<RequestId>,
     Json(payload): Json<CreateTenantRequest>,
 ) -> Result<(StatusCode, Json<TenantResponse>), ApiError> {
+    require_tenant_manage(&principal, None)?;
     validate_code(&payload.code)?;
     validate_name(&payload.name)?;
     validate_config(&payload.config)?;
@@ -104,8 +105,10 @@ pub async fn create_tenant(
 
 pub async fn get_tenant(
     State(state): State<AppState>,
+    Extension(principal): Extension<ServicePrincipal>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<TenantResponse>, ApiError> {
+    require_tenant_read(&principal, Some(id))?;
     Ok(Json(
         get_tenant_for_admin(&state.pool, TenantId(id))
             .await?
@@ -115,8 +118,10 @@ pub async fn get_tenant(
 
 pub async fn list_tenants(
     State(state): State<AppState>,
+    Extension(principal): Extension<ServicePrincipal>,
     Query(query): Query<ListTenantsQuery>,
 ) -> Result<Json<Vec<TenantResponse>>, ApiError> {
+    require_tenant_read(&principal, None)?;
     if let Some(after_code) = query.after_code.as_deref() {
         validate_code(after_code)?;
     }
@@ -133,6 +138,7 @@ pub async fn update_tenant(
     Extension(request_id): Extension<RequestId>,
     Json(payload): Json<UpdateTenantRequest>,
 ) -> Result<Json<TenantResponse>, ApiError> {
+    require_tenant_manage(&principal, Some(id))?;
     if let Some(code) = payload.code.as_deref() {
         validate_code(code)?;
     }
@@ -180,6 +186,7 @@ pub async fn update_tenant_status(
     Extension(request_id): Extension<RequestId>,
     Json(payload): Json<UpdateTenantStatusRequest>,
 ) -> Result<Json<VersionResponse>, ApiError> {
+    require_tenant_manage(&principal, Some(id))?;
     let status = match payload.status.as_str() {
         "ACTIVE" => TenantStatus::Active,
         "SUSPENDED" => TenantStatus::Suspended,
@@ -207,6 +214,7 @@ pub async fn delete_tenant(
     Extension(principal): Extension<ServicePrincipal>,
     Extension(request_id): Extension<RequestId>,
 ) -> Result<Json<VersionResponse>, ApiError> {
+    require_tenant_manage(&principal, Some(id))?;
     let version = db_delete_tenant(
         &state.pool,
         TenantId(id),
@@ -225,6 +233,74 @@ fn mutation_audit<'a>(
         actor_ref: &principal.subject,
         request_id: &request_id.0,
     }
+}
+
+fn require_tenant_read(
+    principal: &ServicePrincipal,
+    target_tenant_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let is_platform = principal
+        .capabilities
+        .iter()
+        .any(|c| matches!(c.as_str(), "platform.tenant.read" | "platform.tenant.manage"));
+    if is_platform {
+        return Ok(());
+    }
+    let has_tenant_read = principal
+        .capabilities
+        .iter()
+        .any(|c| matches!(c.as_str(), "tenant.read" | "tenant.manage"));
+    if !has_tenant_read {
+        return Err(AuthzError::PolicyDenied {
+            policy_name: "tenant_admin_read".into(),
+            reason: "principal lacks tenant read capability".into(),
+        }
+        .into());
+    }
+    if let Some(target_id) = target_tenant_id {
+        if principal.tenant_id.as_deref() != Some(target_id.to_string().as_str()) {
+            return Err(AuthzError::PolicyDenied {
+                policy_name: "tenant_admin_read".into(),
+                reason: "principal cannot read another tenant without platform capability".into(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn require_tenant_manage(
+    principal: &ServicePrincipal,
+    target_tenant_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let is_platform = principal
+        .capabilities
+        .iter()
+        .any(|c| c == "platform.tenant.manage");
+    if is_platform {
+        return Ok(());
+    }
+    let has_tenant_manage = principal
+        .capabilities
+        .iter()
+        .any(|c| c == "tenant.manage");
+    if !has_tenant_manage {
+        return Err(AuthzError::PolicyDenied {
+            policy_name: "tenant_admin_mutation".into(),
+            reason: "principal lacks tenant management capability".into(),
+        }
+        .into());
+    }
+    if let Some(target_id) = target_tenant_id {
+        if principal.tenant_id.as_deref() != Some(target_id.to_string().as_str()) {
+            return Err(AuthzError::PolicyDenied {
+                policy_name: "tenant_admin_mutation".into(),
+                reason: "principal cannot mutate another tenant without platform capability".into(),
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_code(code: &str) -> Result<(), ApiError> {

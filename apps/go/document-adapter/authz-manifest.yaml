@@ -1,0 +1,40 @@
+schema_version: "1.0.0"
+service: document-adapter
+domain: ods
+permissions:
+  - id: ods:document:list
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: ods:document:read
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: ods:document:create
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: ods:document:update
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: ods:document:delete
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: ods:document:export
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, CUSTOM_SET, TENANT_ALL]
+  - id: ods:document:archive
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:ods.document_operator
+    effect: ALLOW
+    permissions:
+      - ods:document:list
+      - ods:document:read
+      - ods:document:create
+      - ods:document:update
+      - ods:document:export
+api_route_action_map:
+  - method: GET
+    path: /v1/documents
+    permission: ods:document:list
+  - method: POST
+    path: /v1/documents/uploads
+    permission: ods:document:create
+  - method: GET
+    path: /v1/document-templates
+    permission: ods:document:read
+  - method: POST
+    path: /v1/document-templates
+    permission: ods:document:update

@@ -181,6 +181,64 @@ jobs:
           go test -race ./apps/go/master-data-service/...
           go test -race ./apps/go/notification-service/...
 
+  db-schema-contract-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: bpmp_ci
+          POSTGRES_PASSWORD: bpmp_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U bpmp_ci -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Migrate and verify schema security contracts for all 11 db/ services
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: bpmp_ci
+          PGPASSWORD: bpmp_ci_password
+        run: |
+          set -Eeuo pipefail
+          for svc in \
+            audit-projection \
+            authoring-service \
+            case-service \
+            configuration-service \
+            document-adapter \
+            governance-service \
+            human-runtime \
+            integration-hub \
+            master-data-service \
+            notification-service \
+            projection-service; do
+            db_name="ci_${svc//-/_}"
+            psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE ${db_name};"
+            PGDATABASE="${db_name}" bash db/scripts/migrate.sh "${svc}"
+            PGDATABASE="${db_name}" bash db/scripts/verify-schema.sh "${svc}"
+          done
+      - name: Run Multi-Tenant Isolation & Audit Hash Chain SQL Security Matrix (Phase 4)
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: bpmp_ci
+          PGPASSWORD: bpmp_ci_password
+        run: |
+          set -Eeuo pipefail
+          psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE ci_authz_matrix;"
+          for f in apps/rust/authz-control-plane/crates/authz-db/migrations/*.sql; do
+            psql -X -v ON_ERROR_STOP=1 -d ci_authz_matrix -f "$f"
+          done
+          psql -X -v ON_ERROR_STOP=1 -d ci_authz_matrix -f db/scripts/verify-rls-and-audit-matrix.sql
+
   platform-e2e:
     needs: [container-images]
     runs-on: ubuntu-24.04

@@ -6,6 +6,8 @@ enum ActorProofType {
   ACTOR_PROOF_TYPE_UNSPECIFIED = 0;
   ACTOR_PROOF_TYPE_ORIGINAL_JWT = 1;
   ACTOR_PROOF_TYPE_SIGNED_INTERNAL_CONTEXT = 2;
+  // IETF OAuth Transaction Token (txntoken+jwt) carrying tctx/rctx/act (RFC 8693).
+  ACTOR_PROOF_TYPE_TXN_TOKEN = 3;
 }
 
 enum AuthorizationDecisionType {

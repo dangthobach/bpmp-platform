@@ -27,8 +27,10 @@ pub struct CreateRoleRequest {
 
 pub async fn create_role(
     State(state): State<AppState>,
+    Extension(principal): Extension<ServicePrincipal>,
     Json(payload): Json<CreateRoleRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    require_rbac_manage(&principal, payload.tenant_id)?;
     let role_id = RoleId(Uuid::new_v4());
     let tenant_id = TenantId(payload.tenant_id);
 
@@ -62,8 +64,10 @@ pub struct CreatePermissionRequest {
 
 pub async fn create_permission(
     State(state): State<AppState>,
+    Extension(principal): Extension<ServicePrincipal>,
     Json(payload): Json<CreatePermissionRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    require_rbac_manage(&principal, payload.tenant_id)?;
     let permission_id = PermissionId(Uuid::new_v4());
     let tenant_id = TenantId(payload.tenant_id);
     let scope = payload.scope.as_deref().unwrap_or("all");
@@ -88,6 +92,24 @@ pub async fn create_permission(
         StatusCode::CREATED,
         Json(serde_json::json!({ "permission_id": permission_id.into_uuid() })),
     ))
+}
+
+fn require_rbac_manage(principal: &ServicePrincipal, tenant_id: Uuid) -> Result<(), ApiError> {
+    let tenant_matches = principal.tenant_id.as_deref() == Some(tenant_id.to_string().as_str());
+    let has_cap = principal.capabilities.iter().any(|c| {
+        matches!(
+            c.as_str(),
+            "authz.rbac.manage" | "authz.catalog.write" | "identity.role.assign"
+        )
+    });
+    if !tenant_matches || !has_cap {
+        return Err(authz_core::AuthzError::PolicyDenied {
+            policy_name: "rbac_admin_mutation".into(),
+            reason: "principal lacks RBAC management capability for this tenant".into(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]

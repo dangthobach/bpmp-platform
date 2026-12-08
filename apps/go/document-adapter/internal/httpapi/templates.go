@@ -20,6 +20,18 @@ func (h *Handler) handleTemplates(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnauthorized, "unauthorized", "missing trusted tenant or actor context")
 		return
 	}
+	requiredCap := "document.write"
+	if r.Method == http.MethodGet {
+		requiredCap = "document.read"
+	}
+	if !hasTemplateCapability(actor.Capabilities, requiredCap, "document.write") && !(r.Method != http.MethodGet && hasTemplateCapability(actor.Capabilities, "document.write")) {
+		writeProblem(w, http.StatusForbidden, "forbidden", "missing required capability: "+requiredCap)
+		return
+	}
+	if r.Method != http.MethodGet && !hasTemplateCapability(actor.Capabilities, "document.write") {
+		writeProblem(w, http.StatusForbidden, "forbidden", "missing required capability: document.write")
+		return
+	}
 	path := r.URL.Path
 
 	switch {
@@ -156,6 +168,17 @@ func (h *Handler) handleTemplates(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeProblem(w, http.StatusNotFound, "not_found", "template route not found")
+}
+
+func hasTemplateCapability(caps []string, allowed ...string) bool {
+	for _, want := range allowed {
+		for _, got := range caps {
+			if got == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func writeTemplateError(w http.ResponseWriter, err error) {

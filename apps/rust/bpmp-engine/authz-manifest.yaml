@@ -1,0 +1,62 @@
+schema_version: "1.0.0"
+service: bpmp-engine
+domain: bpmp
+permissions:
+  - id: bpmp:process_def:start_instance
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_instance:read_instance
+    scopes: [SELF, ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_instance:suspend_instance
+    scopes: [ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_instance:cancel_instance
+    scopes: [ORG_UNIT, ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:process_instance:modify_instance
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:batch_operation:create
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:batch_operation:read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:batch_operation:cancel
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: bpmp:service_task:complete
+    scopes: [TENANT_ALL]
+  - id: bpmp:script_task:complete
+    scopes: [TENANT_ALL]
+  - id: bpmp:multi_instance_task:complete
+    scopes: [TENANT_ALL]
+  - id: bpmp:call_activity:complete
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:bpmp.process_supervisor
+    effect: ALLOW
+    permissions:
+      - bpmp:process_def:start_instance
+      - bpmp:process_instance:read_instance
+      - bpmp:process_instance:suspend_instance
+      - bpmp:process_instance:cancel_instance
+      - bpmp:process_instance:modify_instance
+      - bpmp:batch_operation:create
+      - bpmp:batch_operation:read
+      - bpmp:batch_operation:cancel
+api_route_action_map:
+  - method: POST
+    path: /v1/workflows/start
+    permission: bpmp:process_def:start_instance
+  - method: POST
+    path: /v1/runtime/messages/correlate
+    permission: bpmp:process_instance:modify_instance
+  - method: GET
+    path: /v1/management/incidents
+    permission: bpmp:process_instance:read_instance
+  - method: POST
+    path: /v1/management/incidents/{incidentId}/resolve
+    permission: bpmp:process_instance:modify_instance
+  - method: POST
+    path: /v1/engine/batch-operations
+    permission: bpmp:batch_operation:create
+  - method: GET
+    path: /v1/engine/batch-operations
+    permission: bpmp:batch_operation:read
+  - method: POST
+    path: /v1/engine/batch-operations/{batchID}/cancel
+    permission: bpmp:batch_operation:cancel

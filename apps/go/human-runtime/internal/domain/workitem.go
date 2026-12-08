@@ -57,9 +57,19 @@ type WorkItem struct {
 	CustomerName            string
 	BranchCode              string
 	BranchName              string
-	CreatedBy               string
-	CustomAttributesJSON    string
-	ProjectID               string
+	CreatedBy                string
+	CustomAttributesJSON     string
+	ProjectID                string
+	// Phase 3 (WP3.1-3.3): TBAC, DSoD/DBoD, Claim-SLA & Just-in-Time Task Elevation
+	ClaimedAt                *time.Time
+	ClaimSLADuration         time.Duration
+	DelegatedBy              string
+	BoundResourceURN         string
+	ElevatedPermissions      []string
+	DisallowedTaskCompleters []string
+	DisallowedUsers          []string
+	DisallowedGroups         []string
+	RequiredSameActorID      string
 }
 
 type Activation struct {

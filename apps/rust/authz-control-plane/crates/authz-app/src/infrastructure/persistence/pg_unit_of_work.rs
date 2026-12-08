@@ -47,6 +47,17 @@ impl PgUnitOfWork {
             .as_mut()
             .ok_or_else(|| AppError::Internal("uow already committed".into()))
     }
+
+    async fn bind_tenant_context(&mut self, tenant: Uuid) -> Result<(), AppError> {
+        let tenant_str = tenant.to_string();
+        sqlx::query(
+            "SELECT set_config('app.tenant_id', $1, true), set_config('app.current_tenant', $1, true)",
+        )
+        .bind(&tenant_str)
+        .execute(&mut **self.tx()?)
+        .await?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -69,9 +80,11 @@ impl UnitOfWork for PgUnitOfWork {
 #[async_trait]
 impl OrganizationRepository for PgUnitOfWork {
     async fn load(&mut self, tenant: Uuid, id: OrgId) -> Result<Organization, AppError> {
+        self.bind_tenant_context(tenant).await?;
         pg_organization_repo::load_aggregate(self.tx()?, tenant, id).await
     }
     async fn save(&mut self, org: &Organization, expected: i64) -> Result<(), AppError> {
+        self.bind_tenant_context(org.tenant_id()).await?;
         pg_organization_repo::save_aggregate(self.tx()?, org, expected).await
     }
     async fn list(
@@ -80,6 +93,7 @@ impl OrganizationRepository for PgUnitOfWork {
         offset: i64,
         limit: i64,
     ) -> Result<Vec<OrganizationListItem>, AppError> {
+        self.bind_tenant_context(tenant).await?;
         pg_organization_repo::list_organizations(self.tx()?, tenant, offset, limit).await
     }
     async fn resolve_branch_scope(
@@ -87,6 +101,7 @@ impl OrganizationRepository for PgUnitOfWork {
         tenant: Uuid,
         branch_id: Uuid,
     ) -> Result<BranchScope, AppError> {
+        self.bind_tenant_context(tenant).await?;
         pg_organization_repo::resolve_branch_scope(self.tx()?, tenant, branch_id).await
     }
     async fn resolve_branch_descendants(
@@ -95,6 +110,7 @@ impl OrganizationRepository for PgUnitOfWork {
         branch_ids: &[Uuid],
         max_branches: usize,
     ) -> Result<Vec<BranchDescendants>, AppError> {
+        self.bind_tenant_context(tenant).await?;
         pg_organization_repo::resolve_branch_descendants(
             self.tx()?,
             tenant,

@@ -16,6 +16,10 @@ func (h *Handler) handleGovernance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
+	if !hasMDMGovernanceCapability(r.Method, path, actor.Capabilities) {
+		writeProblem(w, http.StatusForbidden, "forbidden", "missing required mdm governance capability")
+		return
+	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/v1/mdm/datasets/") && strings.HasSuffix(path, "/change-requests"):
 		code := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/mdm/datasets/"), "/change-requests")
@@ -98,6 +102,30 @@ func (h *Handler) handleGovernance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeProblem(w, http.StatusNotFound, "not_found", "mdm route not found")
+}
+
+func hasMDMGovernanceCapability(method, path string, caps []string) bool {
+	has := func(allowed ...string) bool {
+		for _, want := range allowed {
+			for _, got := range caps {
+				if got == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch {
+	case method == http.MethodPost && strings.HasPrefix(path, "/v1/mdm/change-requests/") &&
+		(strings.HasSuffix(path, "/approve") || strings.HasSuffix(path, "/reject")):
+		return has("mdm.approve", "mdm.publish")
+	case method == http.MethodPost && strings.HasPrefix(path, "/v1/mdm/datasets/") && strings.HasSuffix(path, "/search"):
+		return has("mdm.read", "mdm.write", "mdm.publish")
+	case method == http.MethodGet:
+		return has("mdm.read", "mdm.write", "mdm.publish")
+	default:
+		return has("mdm.write", "mdm.publish")
+	}
 }
 
 func writeGovError(w http.ResponseWriter, err error) {

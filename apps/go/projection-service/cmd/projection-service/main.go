@@ -294,7 +294,10 @@ func run(configPath string) error {
 	}
 	queryAuthorizer.WithBranchScopeResolver(branchScopeResolver)
 	service, err := application.NewService(
-		store, policies, application.WithQueryAuthorizer(queryAuthorizer),
+		store,
+		policies,
+		application.WithQueryAuthorizer(queryAuthorizer),
+		application.WithExportRevocationChecker(revokeStore),
 	)
 	if err != nil {
 		return err

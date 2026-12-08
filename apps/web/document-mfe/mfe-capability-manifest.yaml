@@ -1,0 +1,21 @@
+schema_version: "1.0.0"
+remote_name: document-mfe
+route_prefix: /documents
+capabilities:
+  - id: cap:document-mfe:documents:view
+    match: ANY
+    required_permissions:
+      - ods:document:list
+      - ods:document:read
+  - id: cap:document-mfe:documents:upload
+    match: ALL
+    required_permissions:
+      - ods:document:create
+  - id: cap:document-mfe:documents:download
+    match: ALL
+    required_permissions:
+      - ods:document:export
+  - id: cap:document-mfe:templates:manage
+    match: ALL
+    required_permissions:
+      - ods:document:update

@@ -1,0 +1,36 @@
+schema_version: "1.0.0"
+remote_name: notification-mfe
+route_prefix: /notifications
+capabilities:
+  - id: cap:notification-mfe:templates:view
+    match: ALL
+    required_permissions:
+      - ods:notification_template:read
+  - id: cap:notification-mfe:templates:manage
+    match: ALL
+    required_permissions:
+      - ods:notification_template:update
+  - id: cap:notification-mfe:providers:view
+    match: ALL
+    required_permissions:
+      - ods:notification_provider:read
+  - id: cap:notification-mfe:providers:manage
+    match: ALL
+    required_permissions:
+      - ods:notification_provider:update
+  - id: cap:notification-mfe:operations:send
+    match: ALL
+    required_permissions:
+      - ods:notification_message:submit
+  - id: cap:notification-mfe:deliveries:view
+    match: ALL
+    required_permissions:
+      - ods:notification_delivery:read
+  - id: cap:notification-mfe:audit:view
+    match: ALL
+    required_permissions:
+      - ods:notification_audit:audit_read
+  - id: cap:notification-mfe:inbox:view
+    match: ALL
+    required_permissions:
+      - ods:notification_inbox:read

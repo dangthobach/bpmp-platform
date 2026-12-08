@@ -29,6 +29,7 @@ const (
 	oidcMaxCodeBytes    = 4096
 	oidcLoginLimit      = 10
 	oidcLoginWindow     = time.Minute
+	oidcJWKSRefreshWait = 30 * time.Second
 )
 
 func WithOIDCLogin(
@@ -203,14 +204,19 @@ func (h *Handler) completeOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized)
 		return
 	}
-	idTokenVerifier := h.oidcVerifier
-	if idTokenVerifier == nil {
-		idTokenVerifier = h.verifier
-	}
+	idTokenVerifier := h.currentOIDCVerifier()
 	subject, err := idTokenVerifier.verifyOIDCIDToken(
 		token.IDToken, h.oidcConfig.Issuer, h.oidcConfig.ClientID,
 		transaction.Nonce, now,
 	)
+	if err != nil && h.oidcConfig.JWKSURL != "" {
+		if refreshed, refreshErr := h.refreshOIDCJWKS(r.Context(), now); refreshErr == nil && refreshed != nil {
+			subject, err = refreshed.verifyOIDCIDToken(
+				token.IDToken, h.oidcConfig.Issuer, h.oidcConfig.ClientID,
+				transaction.Nonce, now,
+			)
+		}
+	}
 	if err != nil {
 		writeError(w, errUnauthorized)
 		return
@@ -457,19 +463,85 @@ func (h *Handler) getBrowserSession(w http.ResponseWriter, r *http.Request) {
 		payload["actor_username"] = session.ActorUsername
 	}
 	if h.authorizationProxy != nil && h.workload != nil && h.workload.id != "" {
-		if policy, policyErr := h.policyProvider.Policy(session.TenantID); policyErr == nil {
-			if signedCtx, ctxErr := h.authorizationProxy.issueActorContext(
-				r.Context(), h.workload, session.TenantID, session.ActorID,
-				h.workload.id, "session-lookup", policy, h.now().UTC(),
-			); ctxErr == nil {
-				payload["capabilities"] = signedCtx.capabilities
-				if len(signedCtx.roles) > 0 {
-					payload["roles"] = signedCtx.roles
-				}
-			}
+		policy, policyErr := h.policyProvider.Policy(session.TenantID)
+		if policyErr != nil {
+			writeError(w, errUpstream)
+			return
+		}
+		signedCtx, ctxErr := h.authorizationProxy.issueActorContext(
+			r.Context(), h.workload, session.TenantID, session.ActorID,
+			h.workload.id, "session-lookup", policy, h.now().UTC(),
+		)
+		if ctxErr != nil {
+			writeError(w, errUpstream)
+			return
+		}
+		if signedCtx.capabilities == nil {
+			payload["capabilities"] = []string{}
+		} else {
+			payload["capabilities"] = signedCtx.capabilities
+		}
+		if len(signedCtx.roles) > 0 {
+			payload["roles"] = signedCtx.roles
 		}
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (h *Handler) currentOIDCVerifier() *verifier {
+	h.oidcJWKSMu.RLock()
+	v := h.oidcVerifier
+	h.oidcJWKSMu.RUnlock()
+	if v == nil {
+		return h.verifier
+	}
+	return v
+}
+
+func (h *Handler) refreshOIDCJWKS(ctx context.Context, now time.Time) (*verifier, error) {
+	if h.oidcClient == nil || h.oidcConfig.JWKSURL == "" {
+		return nil, errors.New("OIDC JWKS refresh not configured")
+	}
+	h.oidcJWKSMu.Lock()
+	if !h.oidcJWKSRefreshedAt.IsZero() && now.Sub(h.oidcJWKSRefreshedAt) < oidcJWKSRefreshWait {
+		v := h.oidcVerifier
+		h.oidcJWKSMu.Unlock()
+		return v, nil
+	}
+	h.oidcJWKSRefreshedAt = now
+	h.oidcJWKSMu.Unlock()
+
+	timeout := time.Duration(h.oidcConfig.OperationTimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, h.oidcConfig.JWKSURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if issuerURL, parseErr := url.Parse(h.oidcConfig.Issuer); parseErr == nil && issuerURL.Host != "" {
+		req.Host = issuerURL.Host
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := h.oidcClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, oidcMaxResponseSize+1))
+	if err != nil || resp.StatusCode != http.StatusOK || len(body) > oidcMaxResponseSize {
+		return nil, errors.New("OIDC JWKS endpoint returned invalid response")
+	}
+	refreshed, err := newOIDCVerifier(h.oidcConfig, body)
+	if err != nil {
+		return nil, err
+	}
+	h.oidcJWKSMu.Lock()
+	h.oidcVerifier = refreshed
+	h.oidcJWKSMu.Unlock()
+	return refreshed, nil
 }
 
 func randomOIDCToken(size int) (string, error) {

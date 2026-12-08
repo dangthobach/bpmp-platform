@@ -311,11 +311,13 @@ func actorContextAudience(path, gatewayWorkloadID string) (string, bool) {
 		return "notification-service", true
 	case strings.HasPrefix(path, "/v1/work-items"),
 		strings.HasPrefix(path, "/v1/cases/"),
+		path == "/v1/allocations" || strings.HasPrefix(path, "/v1/allocations/"),
 		path == "/v1/audit-records",
 		path == "/v1/assignment-policies",
 		path == "/v1/access/queues":
 		return "human-runtime", true
-	case strings.HasPrefix(path, "/v1/authoring/"):
+	case strings.HasPrefix(path, "/v1/authoring/"),
+		strings.HasPrefix(path, "/v1/decisions/"):
 		return "authoring-service", true
 	case strings.HasPrefix(path, "/v1/process-instances/"),
 		strings.HasPrefix(path, "/v1/process-events/"),
@@ -324,15 +326,22 @@ func actorContextAudience(path, gatewayWorkloadID string) (string, bool) {
 		strings.HasPrefix(path, "/v1/query-exports"),
 		strings.HasPrefix(path, "/v1/ops/"):
 		return "projection-service", true
-	case path == "/v1/documents" || strings.HasPrefix(path, "/v1/documents/"):
+	case path == "/v1/documents" || strings.HasPrefix(path, "/v1/documents/") ||
+		path == "/v1/document-templates" || strings.HasPrefix(path, "/v1/document-templates/"):
 		return "document-adapter", true
-	case path == "/v1/admin/endpoints" || strings.HasPrefix(path, "/v1/admin/endpoints/") || strings.HasPrefix(path, "/v1/admin/integration/"):
+	case path == "/v1/admin/endpoints" || strings.HasPrefix(path, "/v1/admin/endpoints/") ||
+		strings.HasPrefix(path, "/v1/admin/integration/") ||
+		strings.HasPrefix(path, "/v1/data-transform/") ||
+		strings.HasPrefix(path, "/v1/admin/data-transform/"):
 		return "integration-hub", true
 	case path == "/v1/mdm" || strings.HasPrefix(path, "/v1/mdm/"):
 		return "master-data-service", true
 	case path == "/v1/audit" || strings.HasPrefix(path, "/v1/audit/"):
 		return "audit-projection", true
 	case strings.HasPrefix(path, "/v1/workflows/"),
+		strings.HasPrefix(path, "/v1/engine/"),
+		strings.HasPrefix(path, "/v1/runtime/messages/"),
+		strings.HasPrefix(path, "/v1/management/incidents"),
 		strings.HasPrefix(path, "/v1/access/"),
 		strings.HasPrefix(path, "/v1/me/"),
 		strings.HasPrefix(path, "/v1/admin/tenants"),

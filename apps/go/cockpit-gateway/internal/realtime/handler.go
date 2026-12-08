@@ -200,13 +200,17 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 
 func authorizedSignals(names, capabilities []string) bool {
 	required := map[string][]string{
-		"work-item.changed":  {"task.read"},
-		"case.changed":       {"case.read"},
-		"audit.changed":      {"audit.read"},
-		"workflow.changed":   {"workflow.query.own", "workflow.query.all", "task.read"},
-		"notification.inapp": {"notification.inbox.read", "notification.read"},
+		"work-item.changed":  {"task.read", "bpmp:user_task:read"},
+		"case.changed":       {"case.read", "ods:customer_case:read"},
+		"audit.changed":      {"audit.read", "platform:audit_log:audit_read"},
+		"workflow.changed":   {"workflow.query.own", "workflow.query.all", "task.read", "bpmp:process_instance:list"},
+		"notification.inapp": {"notification.inbox.read", "notification.read", "ods:notification_inbox:read"},
 	}
 	for _, name := range names {
+		// Any authenticated actor may subscribe to tenant-scoped authz.epoch.changed staleness invalidation signals.
+		if name == "authz.epoch.changed" {
+			continue
+		}
 		allowed := false
 		for _, capability := range required[name] {
 			for _, granted := range capabilities {

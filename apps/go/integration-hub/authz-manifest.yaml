@@ -1,0 +1,45 @@
+schema_version: "1.0.0"
+service: integration-hub
+domain: ods
+permissions:
+  - id: ods:integration_endpoint:read
+    scopes: [TENANT_ALL]
+  - id: ods:integration_endpoint:update
+    scopes: [TENANT_ALL]
+  - id: ods:integration_delivery:read
+    scopes: [TENANT_ALL]
+  - id: ods:integration_delivery:create
+    scopes: [TENANT_ALL]
+  - id: ods:integration_delivery:submit
+    scopes: [TENANT_ALL]
+  - id: ods:data_transform:read
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: ods:data_transform:submit
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: ods:data_transform:manage
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:ods.integration_admin
+    effect: ALLOW
+    permissions:
+      - ods:integration_endpoint:read
+      - ods:integration_endpoint:update
+      - ods:integration_delivery:read
+      - ods:integration_delivery:create
+      - ods:integration_delivery:submit
+      - ods:data_transform:read
+      - ods:data_transform:submit
+      - ods:data_transform:manage
+api_route_action_map:
+  - method: GET
+    path: /v1/admin/endpoints
+    permission: ods:integration_endpoint:read
+  - method: POST
+    path: /v1/admin/endpoints
+    permission: ods:integration_endpoint:update
+  - method: POST
+    path: /v1/data-transform/query
+    permission: ods:data_transform:read
+  - method: POST
+    path: /v1/admin/data-transform/datasources
+    permission: ods:data_transform:manage

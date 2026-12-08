@@ -1,0 +1,77 @@
+schema_version: "1.0.0"
+service: notification-service
+domain: ods
+permissions:
+  - id: ods:notification_category:read
+    scopes: [TENANT_ALL]
+  - id: ods:notification_category:update
+    scopes: [TENANT_ALL]
+  - id: ods:notification_template:read
+    scopes: [TENANT_ALL]
+  - id: ods:notification_template:update
+    scopes: [TENANT_ALL]
+  - id: ods:notification_template:submit
+    scopes: [TENANT_ALL]
+  - id: ods:notification_template:manage
+    scopes: [TENANT_ALL]
+  - id: ods:notification_message:submit
+    scopes: [ORG_SUBTREE, TENANT_ALL]
+  - id: ods:notification_inbox:read
+    scopes: [SELF]
+  - id: ods:notification_inbox:update
+    scopes: [SELF]
+  - id: ods:notification_preference:read
+    scopes: [SELF]
+  - id: ods:notification_preference:update
+    scopes: [SELF]
+  - id: ods:notification_provider:read
+    scopes: [TENANT_ALL]
+  - id: ods:notification_provider:update
+    scopes: [TENANT_ALL]
+  - id: ods:notification_delivery:list
+    scopes: [TENANT_ALL]
+  - id: ods:notification_delivery:read
+    scopes: [TENANT_ALL]
+  - id: ods:notification_delivery:submit
+    scopes: [TENANT_ALL]
+  - id: ods:notification_audit:audit_read
+    scopes: [TENANT_ALL]
+default_system_role_bindings:
+  - role: sys:role:ods.notification_admin
+    effect: ALLOW
+    permissions:
+      - ods:notification_category:read
+      - ods:notification_category:update
+      - ods:notification_template:read
+      - ods:notification_template:update
+      - ods:notification_template:submit
+      - ods:notification_template:manage
+      - ods:notification_message:submit
+      - ods:notification_provider:read
+      - ods:notification_provider:update
+      - ods:notification_delivery:list
+      - ods:notification_delivery:read
+      - ods:notification_delivery:submit
+      - ods:notification_audit:audit_read
+api_route_action_map:
+  - method: GET
+    path: /v1/notifications/templates
+    permission: ods:notification_template:read
+  - method: POST
+    path: /v1/notifications/templates
+    permission: ods:notification_template:update
+  - method: POST
+    path: /v1/notifications/send
+    permission: ods:notification_message:submit
+  - method: GET
+    path: /v1/notifications/inbox
+    permission: ods:notification_inbox:read
+  - method: GET
+    path: /v1/notifications/providers
+    permission: ods:notification_provider:read
+  - method: GET
+    path: /v1/notifications/deliveries
+    permission: ods:notification_delivery:read
+  - method: GET
+    path: /v1/notifications/audit
+    permission: ods:notification_audit:audit_read

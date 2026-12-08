@@ -19,6 +19,10 @@ func (h *Handler) handleDataTransform(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnauthorized, "unauthorized", "missing trusted tenant or actor context")
 		return
 	}
+	if !hasDataTransformCapability(r.URL.Path, actor.Capabilities) {
+		writeProblem(w, http.StatusForbidden, "forbidden", "missing required data-transform capability")
+		return
+	}
 	clientID := strings.TrimSpace(r.Header.Get("Client-Id"))
 	if clientID == "" {
 		clientID = strings.TrimSpace(r.Header.Get("X-Request-Client-ID"))
@@ -151,6 +155,27 @@ func (h *Handler) handleDataTransform(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeProblem(w, http.StatusNotFound, "not_found", "data transform route not found")
+}
+
+func hasDataTransformCapability(path string, caps []string) bool {
+	has := func(allowed ...string) bool {
+		for _, want := range allowed {
+			for _, got := range caps {
+				if got == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch {
+	case strings.HasPrefix(path, "/v1/admin/data-transform/"):
+		return has("integration.datatransform.admin", "integration.endpoint.write")
+	case strings.HasPrefix(path, "/v1/data-transform/procedures/"):
+		return has("integration.datatransform.procedure", "integration.datatransform.admin")
+	default:
+		return has("integration.datatransform.query", "integration.datatransform.admin", "integration.endpoint.read")
+	}
 }
 
 func writeDTError(w http.ResponseWriter, err error, requestID string) {

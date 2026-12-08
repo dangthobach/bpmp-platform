@@ -1,0 +1,28 @@
+schema_version: "1.0.0"
+remote_name: integration-mfe
+route_prefix: /integrations
+capabilities:
+  - id: cap:integration-mfe:endpoints:view
+    match: ALL
+    required_permissions:
+      - ods:integration_endpoint:read
+  - id: cap:integration-mfe:endpoints:manage
+    match: ALL
+    required_permissions:
+      - ods:integration_endpoint:update
+  - id: cap:integration-mfe:deliveries:view
+    match: ALL
+    required_permissions:
+      - ods:integration_delivery:read
+  - id: cap:integration-mfe:deliveries:retry
+    match: ALL
+    required_permissions:
+      - ods:integration_delivery:submit
+  - id: cap:integration-mfe:datatransform:query
+    match: ALL
+    required_permissions:
+      - ods:data_transform:read
+  - id: cap:integration-mfe:datatransform:manage
+    match: ALL
+    required_permissions:
+      - ods:data_transform:manage
