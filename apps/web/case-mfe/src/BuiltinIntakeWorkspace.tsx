@@ -317,13 +317,30 @@ export function BuiltinIntakeWorkspace({
       }
       const session = createRes.data.upload_session;
       if (session.signed_upload_url && /^https?:\/\//i.test(session.signed_upload_url)) {
+        const isLocalDev =
+          typeof window !== "undefined" &&
+          (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
         try {
-          await fetch(session.signed_upload_url, {
+          const putRes = await fetch(session.signed_upload_url, {
             method: "PUT",
             headers: { "Content-Type": mimeType },
             body: file,
           });
-        } catch {
+          if (!putRes.ok && !isLocalDev) {
+            setDocUploadErrors((prev) => ({
+              ...prev,
+              [doc.id]: `Tải tệp lên kho lưu trữ thất bại (HTTP ${putRes.status}).`,
+            }));
+            return;
+          }
+        } catch (err) {
+          if (!isLocalDev) {
+            setDocUploadErrors((prev) => ({
+              ...prev,
+              [doc.id]: `Không thể tải tệp lên kho lưu trữ: ${err instanceof Error ? err.message : "Lỗi kết nối"}`,
+            }));
+            return;
+          }
           // Local/dev signed URLs may point to an internal object-store stub; continue to finalize metadata.
         }
       }

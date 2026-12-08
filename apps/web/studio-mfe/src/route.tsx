@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
 import { Box, Button, Chip, Page, Paper, Stack, Typography } from "@ods/shared-ui";
 import { AccessWorkspace } from "./AccessWorkspace";
@@ -9,6 +9,17 @@ import { ServiceOfferingsWorkspace } from "./ServiceOfferingsWorkspace";
 
 type Area = "authoring" | "decisions" | "offerings" | "access" | "configuration";
 
+function readStudioAreaFromSearch(): Area {
+  if (typeof window === "undefined") return "authoring";
+  const tab = new URLSearchParams(window.location.search).get("tab")?.trim().toLowerCase();
+  if (tab === "rules" || tab === "decisions") return "decisions";
+  if (tab === "modeler" || tab === "authoring") return "authoring";
+  if (tab === "offerings") return "offerings";
+  if (tab === "access") return "access";
+  if (tab === "configuration" || tab === "config") return "configuration";
+  return "authoring";
+}
+
 const AREAS: ReadonlyArray<{ id: Area; label: string; subtitle: string }> = [
   { id: "authoring", label: "Authoring & deployment", subtitle: "BPMN processes, DMN decisions, intake forms & immutable deployments" },
   { id: "decisions", label: "Decision Runtime", subtitle: "Hot-deploy DMN tables, evaluate rules & inspect deterministic ADR-001 evidence" },
@@ -18,7 +29,12 @@ const AREAS: ReadonlyArray<{ id: Area; label: string; subtitle: string }> = [
 ];
 
 function StudioRoute({ platform }: RemoteRouteProps): ReactNode {
-  const [area, setArea] = useState<Area>("authoring");
+  const [area, setArea] = useState<Area>(readStudioAreaFromSearch);
+  useEffect(() => {
+    const syncArea = () => setArea(readStudioAreaFromSearch());
+    window.addEventListener("popstate", syncArea);
+    return () => window.removeEventListener("popstate", syncArea);
+  }, []);
   const activeMeta = AREAS.find((item) => item.id === area) ?? AREAS[0];
   const tenantLabel = platform.session?.tenantName ?? platform.session?.tenantCode ?? platform.session?.tenantId;
 

@@ -32,7 +32,7 @@ mod graph_validation;
 mod implicit_graph;
 mod normalization;
 
-use feel_parser::parse_feel_expression;
+use feel_parser::{parse_feel_expression, parse_feel_expression_for_profile};
 use graph_validation::validate_gateway_structure;
 use implicit_graph::{normalize_implicit_forks, normalize_implicit_merges};
 use normalization::{
@@ -217,7 +217,7 @@ impl BpmnCompiler {
                 },
             )]);
         }
-        let mut parsed = parse(source, self.limits, &locations);
+        let mut parsed = parse(source, self.limits, self.profile, &locations);
         resolve_link_events(&mut parsed, &locations);
         normalize_event_based_gateways(&mut parsed, &locations);
         normalize_sub_processes(&mut parsed, &locations);
@@ -589,15 +589,20 @@ struct ParsedProcess {
     gateway_pairs: BTreeMap<String, String>,
     unstructured_inclusive_gateways: BTreeSet<String>,
     gateway_coverage: BTreeMap<String, CoverageProof>,
+    profile: CompilationProfile,
     diagnostics: Vec<CompileDiagnostic>,
 }
 
 fn parse(
     source: SourceDocument<'_>,
     limits: CompilerLimits,
+    profile: CompilationProfile,
     locations: &SourceLocations,
 ) -> ParsedProcess {
-    let mut parsed = ParsedProcess::default();
+    let mut parsed = ParsedProcess {
+        profile,
+        ..ParsedProcess::default()
+    };
     if let Err(conflict) = crate::dialect::detect_dialect(source.bytes) {
         parsed.diagnostics.push(locations.diagnostic(
             0,
@@ -1358,7 +1363,7 @@ fn collect_extension_property(
         && let Some(source) = optional_non_empty_attribute(element, decoder, b"source")
             .or_else(|| optional_non_empty_attribute(element, decoder, b"sourceExpression"))
     {
-        match parse_feel_expression(&source) {
+        match parse_feel_expression_for_profile(&source, parsed.profile) {
             Ok(source_expr) => {
                 let mapping = VariableMapping {
                     target_variable: target,
@@ -1583,7 +1588,7 @@ fn map_canonical_or_zeebe_extension(
                 optional_non_empty_attribute(element, decoder, b"target"),
             ) {
                 let expr_source = source.strip_prefix('=').unwrap_or(&source).trim();
-                match parse_feel_expression(expr_source) {
+                match parse_feel_expression_for_profile(expr_source, parsed.profile) {
                     Ok(source_expr) => {
                         let mapping = VariableMapping {
                             target_variable: target,
@@ -1675,22 +1680,71 @@ fn insert_node(
     let called_version = optional_non_empty_attribute(element, decoder, b"calledVersion");
     let assignment_policy_ref =
         optional_non_empty_attribute(element, decoder, b"assignmentPolicyRef");
-    let form_key = optional_non_empty_attribute(element, decoder, b"formKey");
+    let mut form_key = optional_non_empty_attribute(element, decoder, b"formKey");
     let result_variable = optional_non_empty_attribute(element, decoder, b"resultVariable");
-    let implementation_ref = optional_non_empty_attribute(element, decoder, b"implementationRef")
+    let mut implementation_ref = optional_non_empty_attribute(element, decoder, b"implementationRef")
         .or_else(|| optional_non_empty_attribute(element, decoder, b"topic"));
-    let task_type = task_type.or_else(|| optional_non_empty_attribute(element, decoder, b"topic"));
-    if optional_non_empty_attribute(element, decoder, b"class").is_some()
-        || optional_non_empty_attribute(element, decoder, b"delegateExpression").is_some()
-    {
-        parsed.diagnostics.push(locations.diagnostic(
-            offset,
-            DiagnosticKind::UnsupportedDialectFeature {
-                owner: id.clone(),
-                code: "BPMP-C201",
-                detail: "Java delegate class/delegateExpression is not supported in BPMP runtime; migrate to external worker bpmp:taskDefinition@type".into(),
-            },
-        ));
+    let mut task_type = task_type.or_else(|| optional_non_empty_attribute(element, decoder, b"topic"));
+    let mut mapped_properties = Vec::new();
+    for attribute in element.attributes().flatten() {
+        let is_c7_family_prefix = attribute
+            .key
+            .prefix()
+            .is_some_and(|prefix| matches!(prefix.as_ref(), b"flowable" | b"camunda" | b"activiti"));
+        let local_name = String::from_utf8_lossy(attribute.key.local_name().as_ref()).into_owned();
+        if !is_c7_family_prefix && !matches!(local_name.as_str(), "class" | "delegateExpression") {
+            continue;
+        }
+        let value = attribute
+            .decoded_and_normalized_value(XmlVersion::Implicit1_0, decoder)
+            .map_or_else(|_| String::new(), std::borrow::Cow::into_owned);
+        if value.trim().is_empty() {
+            continue;
+        }
+        match crate::flowable_c7_adapter::map_c7_flowable_attribute(&local_name, &value) {
+            crate::flowable_c7_adapter::FlowableAttributeMapping::Canonical {
+                element_name: canonical_element,
+                property_name,
+                value: canonical_value,
+            } => {
+                if canonical_element == "taskDefinition" && property_name == "type" {
+                    if task_type.is_none() {
+                        task_type = Some(canonical_value.clone());
+                    }
+                    if implementation_ref.is_none() {
+                        implementation_ref = Some(canonical_value.clone());
+                    }
+                } else if canonical_element == "formDefinition"
+                    && property_name == "formKey"
+                    && form_key.is_none()
+                {
+                    form_key = Some(canonical_value.clone());
+                }
+                mapped_properties.push(ExtensionProperty {
+                    namespace_uri: crate::dialect::BPMP_CANONICAL_NAMESPACE.to_owned(),
+                    element_name: canonical_element.to_owned(),
+                    name: property_name.to_owned(),
+                    value: Some(PropertyValue {
+                        value: Some(property_value::Value::StringValue(canonical_value)),
+                    }),
+                });
+            }
+            crate::flowable_c7_adapter::FlowableAttributeMapping::UnsupportedJavaDelegate {
+                code,
+                detail,
+                ..
+            } => {
+                parsed.diagnostics.push(locations.diagnostic(
+                    offset,
+                    DiagnosticKind::UnsupportedDialectFeature {
+                        owner: id.clone(),
+                        code,
+                        detail,
+                    },
+                ));
+            }
+            crate::flowable_c7_adapter::FlowableAttributeMapping::Unknown { .. } => {}
+        }
     }
     let implementation_version =
         optional_non_empty_attribute(element, decoder, b"implementationVersion");
@@ -1742,7 +1796,7 @@ fn insert_node(
                 ad_hoc_completion_condition: None,
                 input_mappings: Vec::new(),
                 output_mappings: Vec::new(),
-                properties: Vec::new(),
+                properties: mapped_properties,
                 listeners: Vec::new(),
                 ebg_branches: Vec::new(),
                 offset,
@@ -2588,7 +2642,7 @@ fn validate_graph(
             ));
         }
         validate_multi_instance(id, node, locations, &mut parsed.diagnostics);
-        validate_standard_loop(id, node, locations, &mut parsed.diagnostics);
+        validate_standard_loop(id, node, profile, locations, &mut parsed.diagnostics);
         if node.kind == RawNodeKind::End
             && matches!(node.event_trigger, Some(RawBoundaryTrigger::Cancel))
         {
@@ -2709,10 +2763,22 @@ fn validate_graph(
             continue;
         }
         if let Some(condition) = &flow.condition {
+            if profile == CompilationProfile::Strict
+                && crate::juel_to_feel::is_juel_expression(condition)
+            {
+                parsed.diagnostics.push(locations.diagnostic(
+                    flow.offset,
+                    DiagnosticKind::InvalidGuardExpression {
+                        flow_id: flow.id.clone(),
+                        detail: "JUEL expressions (${...} / #{...}) are rejected under Strict compilation profile; use FEEL or Standard profile".into(),
+                    },
+                ));
+                continue;
+            }
             let legacy_result = parse_boolean_expression(condition);
             if let Err(detail) = legacy_result {
                 if profile == CompilationProfile::Standard {
-                    if let Err(feel_err) = parse_feel_expression(condition) {
+                    if let Err(feel_err) = parse_feel_expression_for_profile(condition, profile) {
                         parsed.diagnostics.push(locations.diagnostic(
                             flow.offset,
                             DiagnosticKind::InvalidGuardExpression {
@@ -2879,6 +2945,7 @@ fn validate_graph(
 fn validate_standard_loop(
     node_id: &str,
     node: &RawNode,
+    profile: CompilationProfile,
     locations: &SourceLocations,
     diagnostics: &mut Vec<CompileDiagnostic>,
 ) {
@@ -2906,7 +2973,7 @@ fn validate_standard_loop(
         ));
     }
     if let Some(cond) = spec.loop_condition.as_deref()
-        && let Err(detail) = parse_feel_expression(cond)
+        && let Err(detail) = parse_feel_expression_for_profile(cond, profile)
     {
         diagnostics.push(locations.diagnostic(
             node.offset,

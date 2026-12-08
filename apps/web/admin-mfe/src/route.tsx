@@ -31,8 +31,25 @@ interface AuditSearchResponse {
   as_of: string;
 }
 
+type AdminTab = "common" | "mdm-gov" | "allocation" | "tenants" | "governance";
+
+function readAdminTabFromSearch(): AdminTab {
+  if (typeof window === "undefined") return "common";
+  const tab = new URLSearchParams(window.location.search).get("tab")?.trim().toLowerCase();
+  if (tab === "mdm" || tab === "mdm-gov") return "mdm-gov";
+  if (tab === "identity" || tab === "tenants") return "tenants";
+  if (tab === "allocation") return "allocation";
+  if (tab === "governance") return "governance";
+  return "common";
+}
+
 function AdminCommonWorkspace({ platform }: RemoteRouteProps): ReactNode {
-  const [tab, setTab] = useState<"common" | "mdm-gov" | "allocation" | "tenants" | "governance">("common");
+  const [tab, setTab] = useState<AdminTab>(readAdminTabFromSearch);
+  useEffect(() => {
+    const syncTab = () => setTab(readAdminTabFromSearch());
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
   const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
   const [audit, setAudit] = useState<AuditSearchResponse | null>(null);
   const [error, setError] = useState("");

@@ -202,7 +202,21 @@ message EventEnvelope {
     AdHocActivityActivated ad_hoc_activity_activated = 54;
     AdHocSubProcessCompleted ad_hoc_sub_process_completed = 55;
     WorkflowInstanceModified workflow_instance_modified = 56;
+    IncidentRaised incident_raised = 57;
+    IncidentResolved incident_resolved = 58;
   }
+}
+
+message IncidentRaised {
+  string incident_id = 1;
+  string node_id = 2;
+  string kind = 3;
+  string message = 4;
+}
+
+message IncidentResolved {
+  string incident_id = 1;
+  string resolved_by = 2;
 }
 
 message WorkflowInstanceModified {

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bpmp_domain_core::{
     CommandId, ConfigVersion, CorrelationId, DomainEvent, IdempotencyKey, InstanceId, NodeId,
@@ -7,6 +7,9 @@ use bpmp_domain_core::{
 };
 use thiserror::Error;
 
+use crate::call_activity_propagation::{
+    CallActivityLink, CallActivityRegistry, CallActivityState, ChildSignalOutcome,
+};
 use crate::{EventCodec, OutboxError, OutboxStorePort, StoreError, WorkflowStorePort};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -140,6 +143,7 @@ pub struct CallActivityCoordinator<O, S, W, D> {
     state: S,
     workflow_store: W,
     dispatcher: D,
+    hierarchy: Mutex<CallActivityRegistry>,
     batch_size: usize,
 }
 
@@ -170,8 +174,37 @@ where
             state,
             workflow_store,
             dispatcher,
+            hierarchy: Mutex::new(CallActivityRegistry::default()),
             batch_size,
         })
+    }
+
+    /// Cascades a parent lifecycle state (`Cancelled`, `Suspended`, `Active`) to all tracked
+    /// non-terminal descendants in the call-activity hierarchy.
+    pub fn cascade_parent_state(
+        &self,
+        parent_instance_id: &str,
+        target_state: CallActivityState,
+    ) -> Vec<String> {
+        self.hierarchy
+            .lock()
+            .map(|mut reg| reg.cascade_parent_state(parent_instance_id, target_state))
+            .unwrap_or_default()
+    }
+
+    /// Bubbles a child BPMN error upward through the tracked call-activity hierarchy.
+    pub fn propagate_child_error(
+        &self,
+        child_instance_id: &str,
+        error_code: &str,
+    ) -> ChildSignalOutcome {
+        self.hierarchy.lock().map_or_else(
+            |_| ChildSignalOutcome::EscalatedToRoot {
+                root_instance_id: child_instance_id.to_owned(),
+                code: error_code.to_owned(),
+            },
+            |mut reg| reg.propagate_child_error(child_instance_id, error_code),
+        )
     }
 
     /// Processes and checkpoints one ordered outbox batch.
@@ -248,6 +281,16 @@ where
                         policy_version: envelope.metadata.policy_version.clone(),
                     };
                     self.dispatcher.start_child_workflow(&request)?;
+                    if let Ok(mut reg) = self.hierarchy.lock() {
+                        reg.register_child(CallActivityLink {
+                            child_instance_id: child_instance_id.to_string(),
+                            parent_instance_id: envelope.metadata.instance_id.to_string(),
+                            parent_node_id: node_id.to_string(),
+                            state: CallActivityState::Active,
+                            handled_error_codes: Vec::new(),
+                            handled_escalation_codes: Vec::new(),
+                        });
+                    }
                     dispatched += 1;
                 }
                 DomainEvent::WorkflowCompleted { .. } => {
@@ -309,7 +352,35 @@ where
                         policy_version: envelope.metadata.policy_version.clone(),
                     };
                     self.dispatcher.cancel_child_workflow(&request)?;
+                    let _ = self.cascade_parent_state(
+                        child_instance_id.as_str(),
+                        CallActivityState::Cancelled,
+                    );
                     dispatched += 1;
+                }
+                DomainEvent::WorkflowCancelled { .. } => {
+                    let _ = self.cascade_parent_state(
+                        envelope.metadata.instance_id.as_str(),
+                        CallActivityState::Cancelled,
+                    );
+                }
+                DomainEvent::WorkflowSuspended { .. } => {
+                    let _ = self.cascade_parent_state(
+                        envelope.metadata.instance_id.as_str(),
+                        CallActivityState::Suspended,
+                    );
+                }
+                DomainEvent::WorkflowResumed { .. } => {
+                    let _ = self.cascade_parent_state(
+                        envelope.metadata.instance_id.as_str(),
+                        CallActivityState::Active,
+                    );
+                }
+                DomainEvent::ErrorPropagated { error_code, .. } => {
+                    let _ = self.propagate_child_error(
+                        envelope.metadata.instance_id.as_str(),
+                        error_code,
+                    );
                 }
                 _ => {}
             }

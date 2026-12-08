@@ -99,11 +99,9 @@ impl GrpcRuntimeOperationsService {
 fn to_wire_kind(kind: IncidentKind) -> i32 {
     match kind {
         IncidentKind::NoGatewayBranch => WireIncidentKind::NoGatewayBranch.into(),
-        IncidentKind::ExpressionEvaluationError => WireIncidentKind::ExpressionError.into(),
+        IncidentKind::ExpressionError => WireIncidentKind::ExpressionError.into(),
         IncidentKind::RetriesExhausted => WireIncidentKind::RetriesExhausted.into(),
-        IncidentKind::WorkerFailure | IncidentKind::ScriptFailure => {
-            WireIncidentKind::WorkerError.into()
-        }
+        IncidentKind::WorkerError => WireIncidentKind::WorkerError.into(),
     }
 }
 

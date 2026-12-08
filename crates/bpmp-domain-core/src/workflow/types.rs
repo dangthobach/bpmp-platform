@@ -8,6 +8,7 @@ use crate::{
 };
 
 use super::errors::DomainError;
+use super::incident::IncidentKind;
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub enum CompilationProfile {
@@ -997,6 +998,18 @@ pub enum DomainEvent {
         activated_node_ids: Vec<NodeId>,
         variables: BTreeMap<String, WorkflowValue>,
         reason: String,
+        occurred_at_epoch_ms: u64,
+    },
+    IncidentRaised {
+        incident_id: String,
+        node_id: NodeId,
+        kind: IncidentKind,
+        message: String,
+        occurred_at_epoch_ms: u64,
+    },
+    IncidentResolved {
+        incident_id: String,
+        resolved_by: String,
         occurred_at_epoch_ms: u64,
     },
 }

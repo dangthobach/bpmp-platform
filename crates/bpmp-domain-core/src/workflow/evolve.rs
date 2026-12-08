@@ -702,6 +702,9 @@ pub fn evolve(mut state: InstanceState, event: &DomainEvent) -> InstanceState {
                 state.lifecycle.clone()
             }
         }
+        DomainEvent::IncidentRaised { .. } | DomainEvent::IncidentResolved { .. } => {
+            state.lifecycle.clone()
+        }
         DomainEvent::WorkflowBranchCompleted { end_node_id, .. } => Lifecycle::Active {
             active_node: end_node_id.clone(),
         },

@@ -6,6 +6,7 @@ import {
   Box,
   Button,
   Chip,
+  ConfirmDialog,
   FormControl,
   InputLabel,
   MenuItem,
@@ -44,6 +45,22 @@ interface TimerItem {
   boundary_event_id: string;
   fire_at_epoch_ms: number;
   status?: string;
+}
+
+interface IncidentRecord {
+  incident_id: string;
+  instance_id: string;
+  node_id: string;
+  kind: string;
+  status: string;
+  message: string;
+}
+
+interface CorrelateMessageResponse {
+  correlated: boolean;
+  buffered: boolean;
+  matched_instance_id?: string;
+  matched_node_id?: string;
 }
 
 function splitCsv(raw: string): string[] {
@@ -90,6 +107,17 @@ export function EngineOperationsWorkspace({ platform, prefill }: { platform: Pla
   const [signalRef, setSignalRef] = useState("");
   const [timerInstanceFilter, setTimerInstanceFilter] = useState("");
 
+  // Runtime Incidents & Message Correlation state
+  const [incidentInstanceFilter, setIncidentInstanceFilter] = useState("");
+  const [incidentStatusFilter, setIncidentStatusFilter] = useState("OPEN");
+  const [incidentToResolve, setIncidentToResolve] = useState<IncidentRecord | null>(null);
+  const [resolvingIncident, setResolvingIncident] = useState(false);
+  const [correlateMessageName, setCorrelateMessageName] = useState("");
+  const [correlateKey, setCorrelateKey] = useState("");
+  const [correlateTtlMs, setCorrelateTtlMs] = useState("60000");
+  const [correlateVariablesJson, setCorrelateVariablesJson] = useState("{}");
+  const [correlating, setCorrelating] = useState(false);
+
   useEffect(() => {
     if (!prefill) return;
     if (prefill.projectId) setProjectId(prefill.projectId);
@@ -127,6 +155,19 @@ export function EngineOperationsWorkspace({ platform, prefill }: { platform: Pla
     });
     if (!res.ok) return [];
     return res.data.timers ?? [];
+  });
+
+  const incidents = useSWR(["monitoring-ops-incidents", incidentInstanceFilter, incidentStatusFilter], async () => {
+    const params = new URLSearchParams();
+    if (incidentInstanceFilter.trim()) params.set("instance_id", incidentInstanceFilter.trim());
+    if (incidentStatusFilter.trim()) params.set("status", incidentStatusFilter.trim());
+    const qs = params.toString();
+    const res = await platform.callApi<{ incidents?: IncidentRecord[] }>({
+      method: "GET",
+      path: `/v1/management/incidents${qs ? `?${qs}` : ""}`,
+    });
+    if (!res.ok) return [];
+    return res.data.incidents ?? [];
   });
 
   async function submitBatch(): Promise<void> {
@@ -274,9 +315,88 @@ export function EngineOperationsWorkspace({ platform, prefill }: { platform: Pla
     await timers.mutate();
   }
 
+  async function confirmResolveIncident(): Promise<void> {
+    if (!incidentToResolve) return;
+    setResolvingIncident(true);
+    setError("");
+    setNotice("");
+    try {
+      const target = incidentToResolve;
+      const res = await platform.callApi<{ incident?: IncidentRecord; retried?: boolean }>({
+        method: "POST",
+        path: `/v1/management/incidents/${encodeURIComponent(target.incident_id)}/resolve`,
+        idempotencyKey: crypto.randomUUID(),
+        body: { grant_retries: 1 },
+      });
+      if (!res.ok) {
+        setError(`Resolve incident failed: ${res.problem.title} (${res.problem.code})`);
+        return;
+      }
+      setNotice(`Incident ${target.incident_id} resolved (status: ${res.data.incident?.status ?? "RESOLVED"}).`);
+      setIncidentToResolve(null);
+      await incidents.mutate();
+    } finally {
+      setResolvingIncident(false);
+    }
+  }
+
+  async function submitCorrelateMessage(): Promise<void> {
+    setError("");
+    setNotice("");
+    const msgName = correlateMessageName.trim();
+    const key = correlateKey.trim();
+    if (!msgName || !key) {
+      setError("Message Name and Correlation Key are required.");
+      return;
+    }
+    let variables: Record<string, unknown> = {};
+    if (correlateVariablesJson.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(correlateVariablesJson);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setError("Variables must be a valid JSON object.");
+          return;
+        }
+        variables = parsed as Record<string, unknown>;
+      } catch (err) {
+        setError(`Invalid variables JSON: ${err instanceof Error ? err.message : "parse error"}`);
+        return;
+      }
+    }
+    const ttlNumber = Number(correlateTtlMs);
+    const timeToLiveMs = Number.isFinite(ttlNumber) && ttlNumber >= 0 ? Math.floor(ttlNumber) : 0;
+    setCorrelating(true);
+    try {
+      const res = await platform.callApi<CorrelateMessageResponse>({
+        method: "POST",
+        path: "/v1/runtime/messages/correlate",
+        idempotencyKey: crypto.randomUUID(),
+        body: {
+          message_name: msgName,
+          correlation_key: key,
+          time_to_live_ms: timeToLiveMs,
+          variables,
+        },
+      });
+      if (!res.ok) {
+        setError(`Correlate message failed: ${res.problem.title} (${res.problem.code})`);
+        return;
+      }
+      const outcome = res.data.correlated
+        ? `Correlated to instance ${res.data.matched_instance_id ?? "unknown"}${res.data.matched_node_id ? ` (node ${res.data.matched_node_id})` : ""}.`
+        : res.data.buffered
+          ? `Message "${msgName}" buffered with TTL ${timeToLiveMs}ms (no active subscription matched yet).`
+          : `Message "${msgName}" was not correlated and not buffered.`;
+      setNotice(outcome);
+    } finally {
+      setCorrelating(false);
+    }
+  }
+
   const projectList = projects.data ?? [];
   const batchList = batches.data ?? [];
   const timerList = timers.data ?? [];
+  const incidentList = incidents.data ?? [];
 
   return (
     <Stack spacing={2.5}>
@@ -444,6 +564,150 @@ export function EngineOperationsWorkspace({ platform, prefill }: { platform: Pla
           ) : null}
         </Stack>
       </SectionCard>
+
+      <SectionCard
+        title="Runtime Incidents & Message Correlation"
+        subtitle="Inspect open runtime incidents, resolve with retry grants, and correlate inbound BPMN messages"
+      >
+        <Stack spacing={2.5}>
+          <Stack spacing={1.5}>
+            <Typography variant="subtitle2">Runtime Incidents ({incidentList.length})</Typography>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }}>
+              <TextField
+                size="small"
+                label="Filter by Instance ID"
+                value={incidentInstanceFilter}
+                onChange={(e) => setIncidentInstanceFilter(e.target.value)}
+              />
+              <FormControl size="small" sx={{ minWidth: 160 }}>
+                <InputLabel id="incident-status-filter">Status</InputLabel>
+                <Select
+                  labelId="incident-status-filter"
+                  label="Status"
+                  value={incidentStatusFilter}
+                  onChange={(e) => setIncidentStatusFilter(String(e.target.value))}
+                >
+                  <MenuItem value="">All</MenuItem>
+                  <MenuItem value="OPEN">OPEN</MenuItem>
+                  <MenuItem value="RESOLVED">RESOLVED</MenuItem>
+                </Select>
+              </FormControl>
+              <Button size="small" variant="outlined" onClick={() => void incidents.mutate()}>
+                Refresh Incidents
+              </Button>
+            </Stack>
+
+            {incidentList.length === 0 ? (
+              <Typography variant="body2" color="text.secondary">
+                No runtime incidents match the current filter.
+              </Typography>
+            ) : (
+              <TableContainer component={Paper} variant="outlined">
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Incident ID</TableCell>
+                      <TableCell>Instance ID</TableCell>
+                      <TableCell>Node</TableCell>
+                      <TableCell>Kind</TableCell>
+                      <TableCell>Status</TableCell>
+                      <TableCell>Message</TableCell>
+                      <TableCell align="right">Action</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {incidentList.map((inc) => (
+                      <TableRow key={inc.incident_id}>
+                        <TableCell sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{inc.incident_id}</TableCell>
+                        <TableCell sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{inc.instance_id}</TableCell>
+                        <TableCell>{inc.node_id}</TableCell>
+                        <TableCell>{inc.kind}</TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            color={inc.status === "RESOLVED" ? "success" : "error"}
+                            label={inc.status}
+                          />
+                        </TableCell>
+                        <TableCell>{inc.message}</TableCell>
+                        <TableCell align="right">
+                          <Button
+                            size="small"
+                            variant="contained"
+                            color="warning"
+                            disabled={inc.status === "RESOLVED" || resolvingIncident}
+                            onClick={() => setIncidentToResolve(inc)}
+                          >
+                            Resolve
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </Stack>
+
+          <Stack spacing={1.5}>
+            <Typography variant="subtitle2">Correlate Runtime Message</Typography>
+            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(3, 1fr)" }, gap: 1.5 }}>
+              <TextField
+                size="small"
+                label="Message Name"
+                placeholder="e.g. core_callback"
+                value={correlateMessageName}
+                onChange={(e) => setCorrelateMessageName(e.target.value)}
+              />
+              <TextField
+                size="small"
+                label="Correlation Key"
+                placeholder="e.g. CIF-2026-0001"
+                value={correlateKey}
+                onChange={(e) => setCorrelateKey(e.target.value)}
+              />
+              <TextField
+                size="small"
+                label="Time To Live (ms)"
+                type="number"
+                value={correlateTtlMs}
+                onChange={(e) => setCorrelateTtlMs(e.target.value)}
+              />
+            </Box>
+            <TextField
+              size="small"
+              label="Variables (JSON)"
+              multiline
+              minRows={2}
+              value={correlateVariablesJson}
+              onChange={(e) => setCorrelateVariablesJson(e.target.value)}
+              inputProps={{ style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } }}
+            />
+            <Box>
+              <Button
+                variant="contained"
+                size="small"
+                disabled={correlating || !correlateMessageName.trim() || !correlateKey.trim()}
+                onClick={() => void submitCorrelateMessage()}
+              >
+                {correlating ? "Correlating..." : "Correlate Message"}
+              </Button>
+            </Box>
+          </Stack>
+        </Stack>
+      </SectionCard>
+
+      <ConfirmDialog
+        open={incidentToResolve !== null}
+        title="Resolve Runtime Incident"
+        description={`Resolve incident ${incidentToResolve?.incident_id ?? ""} on instance ${incidentToResolve?.instance_id ?? ""} (${incidentToResolve?.node_id ?? ""}) and grant 1 retry?`}
+        confirmLabel="Resolve Incident"
+        cancelLabel="Cancel"
+        destructive
+        busy={resolvingIncident}
+        onCancel={() => setIncidentToResolve(null)}
+        onConfirm={() => void confirmResolveIncident()}
+      />
     </Stack>
   );
 }

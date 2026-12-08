@@ -5,7 +5,7 @@
 //! canonical `urn:bpmp:bpmn:v1` extension properties, and fails closed with `BPMP-C201` on
 //! unsupported Java delegate attributes (`class`, `delegateExpression`).
 
-use bpmp_domain_core::CompilationProfile;
+use crate::CompilationProfile;
 
 /// Policy governing unrecognized non-BPMN extension elements/attributes.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

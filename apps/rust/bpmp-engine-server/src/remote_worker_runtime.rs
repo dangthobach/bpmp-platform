@@ -6,11 +6,15 @@ use bpmp_authz_contracts::{
     WorkloadProofCodec,
 };
 use bpmp_contracts::engine::v1::{RemoteWorkerRegistration, SignedRemoteAssignmentToken};
-use bpmp_domain_core::TenantId;
+use bpmp_domain_core::{KeyScope, TenantId};
 use bpmp_engine::{
     RemoteAssignmentTokenPort, RemoteAssignmentTokenRequest, RemoteWorkerTransportError,
     RemoteWorkerVerifierPort, VerifiedRemoteWorker,
 };
+use bpmp_payload_crypto::worker_payload::{
+    EncryptedWorkerPayload, decrypt_worker_payload, encrypt_worker_payload,
+};
+use bpmp_payload_crypto::{CryptoError, DataKeyResolverPort};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -178,6 +182,55 @@ impl RemoteAssignmentTokenPort for SignedRemoteAssignmentTokenIssuer {
         token.content_hash = digest.to_vec();
         token.signature = self.signer.sign(&digest);
         Ok(token.encode_to_vec())
+    }
+}
+
+/// Tenant-DEK AES-256-GCM cipher adapter for remote worker input/output payloads.
+pub struct RemoteWorkerPayloadCipher<R> {
+    resolver: R,
+}
+
+impl<R: DataKeyResolverPort> RemoteWorkerPayloadCipher<R> {
+    pub const fn new(resolver: R) -> Self {
+        Self { resolver }
+    }
+
+    /// Encrypts a remote worker input payload bound to `(tenant_id, instance_id, task_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError`] if tenant DEK resolution or AEAD encryption fails.
+    pub fn encrypt_payload(
+        &self,
+        key_scope: &KeyScope,
+        tenant_id: &str,
+        instance_id: &str,
+        task_id: &str,
+        plaintext: &[u8],
+    ) -> Result<EncryptedWorkerPayload, CryptoError> {
+        encrypt_worker_payload(
+            &self.resolver,
+            key_scope,
+            tenant_id,
+            instance_id,
+            task_id,
+            plaintext,
+        )
+    }
+
+    /// Decrypts a remote worker output payload and verifies `(tenant_id, instance_id, task_id)` AAD.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError`] if key resolution fails, ciphertext is tampered, or AAD mismatches.
+    pub fn decrypt_payload(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        task_id: &str,
+        encrypted: &EncryptedWorkerPayload,
+    ) -> Result<Vec<u8>, CryptoError> {
+        decrypt_worker_payload(&self.resolver, tenant_id, instance_id, task_id, encrypted)
     }
 }
 

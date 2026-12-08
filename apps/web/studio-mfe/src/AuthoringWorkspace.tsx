@@ -61,9 +61,59 @@ function deploymentColor(status: string): "success" | "error" | "warning" | "def
   return "default";
 }
 
+function extractCmmnCaseMeta(xmlText: string): { key: string; name: string } {
+  const caseTag = xmlText.match(/<(?:[a-zA-Z0-9_-]+:)?case\b([^>]*)>/i);
+  const attrs = caseTag?.[1] ?? "";
+  const idMatch = attrs.match(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const nameMatch = attrs.match(/\bname\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const key = (idMatch?.[1] ?? idMatch?.[2] ?? "case-model-1").trim();
+  const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? key).trim();
+  return { key, name };
+}
+
 export function AuthoringWorkspace({ platform }: { platform: PlatformServices }): ReactNode {
   const [artifact, setArtifact] = useState<"process" | "case" | "decision" | "form">("process");
   const [caseXml, setCaseXml] = useState<string>(DEFAULT_CMMN_XML);
+  const [caseModelKey, setCaseModelKey] = useState<string>("");
+  const [caseModelName, setCaseModelName] = useState<string>("");
+  const [caseSaving, setCaseSaving] = useState<boolean>(false);
+  const [caseFeedback, setCaseFeedback] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
+
+  async function saveStandaloneCaseModel(nextXml: string): Promise<void> {
+    setCaseSaving(true);
+    setCaseFeedback(null);
+    try {
+      const meta = extractCmmnCaseMeta(nextXml);
+      const modelKey = caseModelKey.trim() || meta.key;
+      const name = caseModelName.trim() || meta.name;
+      const res = await platform.callApi<{ case_model?: { id?: string; model_key?: string }; id?: string }>({
+        method: "POST",
+        path: "/v1/authoring/case-models",
+        idempotencyKey: crypto.randomUUID(),
+        body: {
+          model_key: modelKey,
+          name,
+          cmmn_xml: nextXml,
+          ...(platform.activeProjectId ? { project_id: platform.activeProjectId } : {}),
+        },
+      });
+      if (!res.ok) {
+        setCaseFeedback({
+          kind: "alert",
+          text: `Lưu mô hình CMMN thất bại: ${res.problem.title} (${res.problem.code}, HTTP ${res.problem.status}).`,
+        });
+        return;
+      }
+      setCaseXml(nextXml);
+      const savedId = res.data.case_model?.id ?? res.data.id ?? modelKey;
+      setCaseFeedback({
+        kind: "status",
+        text: `Đã lưu mô hình CMMN "${name}" (${savedId}) lên Authoring Service (${res.requestId}).`,
+      });
+    } finally {
+      setCaseSaving(false);
+    }
+  }
 
   return (
     <Stack spacing={2}>
@@ -84,11 +134,39 @@ export function AuthoringWorkspace({ platform }: { platform: PlatformServices })
 
       {artifact === "process" ? <ProcessWorkspace platform={platform} /> : null}
       {artifact === "case" ? (
-        <OdsErrorBoundary fallbackTitle="Lỗi hiển thị trình vẽ CMMN">
-          <Suspense fallback={<LoadingPanel label="Đang tải CMMN-js Modeler..." />}>
-            <LazyCmmnJsModeler xml={caseXml} onChange={setCaseXml} />
-          </Suspense>
-        </OdsErrorBoundary>
+        <Stack spacing={1.5}>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
+            <TextField
+              size="small"
+              label="Case Model Key"
+              placeholder="e.g. Case_1"
+              value={caseModelKey}
+              onChange={(e) => setCaseModelKey(e.target.value)}
+            />
+            <TextField
+              size="small"
+              label="Case Model Name"
+              placeholder="e.g. Corporate Credit Case"
+              value={caseModelName}
+              onChange={(e) => setCaseModelName(e.target.value)}
+            />
+          </Stack>
+          {caseFeedback ? (
+            <Alert severity={caseFeedback.kind === "alert" ? "error" : "success"} onClose={() => setCaseFeedback(null)}>
+              {caseFeedback.text}
+            </Alert>
+          ) : null}
+          <OdsErrorBoundary fallbackTitle="Lỗi hiển thị trình vẽ CMMN">
+            <Suspense fallback={<LoadingPanel label="Đang tải CMMN-js Modeler..." />}>
+              <LazyCmmnJsModeler
+                xml={caseXml}
+                onChange={setCaseXml}
+                onSaveCaseModel={saveStandaloneCaseModel}
+                saving={caseSaving}
+              />
+            </Suspense>
+          </OdsErrorBoundary>
+        </Stack>
       ) : null}
       {artifact === "decision" ? <ArtifactWorkspace platform={platform} kind="decision" /> : null}
       {artifact === "form" ? <ArtifactWorkspace platform={platform} kind="form" /> : null}
@@ -121,6 +199,7 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
   const [modelId, setModelId] = useState("");
   const [xml, setXml] = useState(starterBpmn);
   const [cmmnXml, setCmmnXml] = useState<string>(DEFAULT_CMMN_XML);
+  const [cmmnSaving, setCmmnSaving] = useState<boolean>(false);
   const [editorMode, setEditorMode] = useState<"bpmnjs" | "cmmnjs" | "source">("bpmnjs");
   const [conversionReport, setConversionReport] = useState<ConversionReportItem[]>([]);
   const [showCreateModel, setShowCreateModel] = useState(false);
@@ -915,7 +994,30 @@ function ProcessWorkspace({ platform }: { platform: PlatformServices }): ReactNo
           {editorMode === "cmmnjs" ? (
             <OdsErrorBoundary fallbackTitle="Lỗi hiển thị trình vẽ CMMN">
               <Suspense fallback={<LoadingPanel label="Đang tải CMMN-js Modeler..." />}>
-                <LazyCmmnJsModeler xml={cmmnXml} onChange={setCmmnXml} />
+                <LazyCmmnJsModeler
+                  xml={cmmnXml}
+                  onChange={setCmmnXml}
+                  saving={cmmnSaving}
+                  onSaveCaseModel={async (nextXml) => {
+                    setCmmnSaving(true);
+                    try {
+                      const meta = extractCmmnCaseMeta(nextXml);
+                      const body = {
+                        model_key: meta.key,
+                        name: meta.name,
+                        cmmn_xml: nextXml,
+                        ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
+                        ...(modelId ? { process_model_id: modelId } : {}),
+                      };
+                      const ok = await run("CMMN case save", "POST", "/v1/authoring/case-models", body, commandKey());
+                      if (ok) {
+                        setCmmnXml(nextXml);
+                      }
+                    } finally {
+                      setCmmnSaving(false);
+                    }
+                  }}
+                />
               </Suspense>
             </OdsErrorBoundary>
           ) : null}

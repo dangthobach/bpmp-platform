@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { readCaseIntakeLaunchContext, type RemoteRouteModule, type RemoteRouteProps } from "@ods/mfe-contract";
-import { Box, Button, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, TextField, Typography } from "@ods/shared-ui";
+import { Box, Button, Chip, ErrorPanel, FormControl, InputLabel, MenuItem, Page, Paper, Select, Stack, TextField, Typography } from "@ods/shared-ui";
 import { BuiltinIntakeWorkspace } from "./BuiltinIntakeWorkspace";
 import { ServiceIntakeCatalog, type IntakeOffering } from "./ServiceIntakeCatalog";
 
@@ -43,7 +43,26 @@ interface OfferingSummary {
 interface CreateResponse { case: CaseRecord; duplicate: boolean }
 interface CreateIntent { body: { customer_ref: string; workflow_type: string; workflow_version: string; offering_version_id?: string }; key: string; commandId: string }
 
+function isSanctionsQuery(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("view")?.trim().toLowerCase() === "sanctions";
+}
+
+function isSanctionsCase(item: CaseRecord): boolean {
+  const haystack = [
+    item.workflow_type,
+    item.business_status,
+    item.customer_ref,
+    item.intake_payload ? JSON.stringify(item.intake_payload) : "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return /sanction|che_tai|che-tai|chế tài|aml|kyc|compliance|watchlist|pep|embargo/.test(haystack);
+}
+
 function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
+  const [sanctionsMode, setSanctionsMode] = useState<boolean>(isSanctionsQuery);
+  const [sanctionsOnly, setSanctionsOnly] = useState<boolean>(true);
   const [activeView, setActiveView] = useState<"intake" | "builtin" | "cases">(() =>
     typeof window !== "undefined" && (window.location.pathname === "/" || window.location.pathname.startsWith("/intake"))
       ? "intake"
@@ -148,6 +167,8 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
 
   useEffect(() => {
     const syncView = () => {
+      const nextSanctions = isSanctionsQuery();
+      setSanctionsMode(nextSanctions);
       if (window.location.pathname === "/" || window.location.pathname.startsWith("/intake")) {
         setActiveView("intake");
         return;
@@ -175,7 +196,7 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
           return;
         }
       }
-      if (window.location.pathname.startsWith("/cases")) setActiveView("cases");
+      if (window.location.pathname.startsWith("/cases") || nextSanctions) setActiveView("cases");
     };
     syncView();
     window.addEventListener("popstate", syncView);
@@ -254,7 +275,10 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
     } finally { setBusy(false); }
   }
 
-  return <Page title={activeView === "intake" ? "Tạo hồ sơ · Danh mục dịch vụ" : activeView === "builtin" && selectedBuiltinOffering ? `Tạo hồ sơ · ${selectedBuiltinOffering.name}` : "Customer Cases"}>
+  const visibleCases = sanctionsMode && sanctionsOnly ? list.filter(isSanctionsCase) : list;
+  const sanctionsMatchedCount = list.filter(isSanctionsCase).length;
+
+  return <Page title={activeView === "intake" ? "Tạo hồ sơ · Danh mục dịch vụ" : activeView === "builtin" && selectedBuiltinOffering ? `Tạo hồ sơ · ${selectedBuiltinOffering.name}` : sanctionsMode ? "Kiểm soát chế tài" : "Customer Cases"}>
     <Stack spacing={2}>
       <Stack direction="row" spacing={1}>
         <Button variant={activeView === "intake" || activeView === "builtin" ? "contained" : "outlined"} color="success" onClick={() => setActiveView("intake")}>
@@ -372,17 +396,63 @@ function CaseWorkspace({ platform }: RemoteRouteProps): ReactNode {
         {intent ? <Typography>Request outcome is unknown. Retry uses the same idempotency key and payload.</Typography> : null}
       </Stack></Paper>
       <Paper sx={{ p: 2 }}><Stack spacing={2}>
-        <Typography variant="h6">Search Cases</Typography>
+        {sanctionsMode ? (
+          <Paper
+            variant="outlined"
+            sx={{
+              p: 1.75,
+              borderRadius: 2,
+              borderColor: "warning.main",
+              bgcolor: "#fff8eb",
+            }}
+          >
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} justifyContent="space-between" alignItems={{ sm: "center" }}>
+              <Box>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <Typography variant="subtitle1" fontWeight={750}>Kiểm soát chế tài (Sanctions &amp; Compliance)</Typography>
+                  <Chip size="small" color="warning" label={`${sanctionsMatchedCount} hồ sơ chế tài`} />
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
+                  Chế độ lọc chuyên biệt cho hồ sơ kiểm soát chế tài, AML/KYC và tuân thủ.
+                </Typography>
+              </Box>
+              <Stack direction="row" spacing={1}>
+                <Button size="small" variant={sanctionsOnly ? "contained" : "outlined"} color="warning" onClick={() => setSanctionsOnly(true)}>
+                  Chỉ hồ sơ chế tài
+                </Button>
+                <Button size="small" variant={!sanctionsOnly ? "contained" : "outlined"} onClick={() => setSanctionsOnly(false)}>
+                  Tất cả hồ sơ ({list.length})
+                </Button>
+              </Stack>
+            </Stack>
+          </Paper>
+        ) : null}
+        <Typography variant="h6">{sanctionsMode ? "Danh sách hồ sơ Kiểm soát chế tài" : "Search Cases"}</Typography>
         <Stack direction="row" spacing={1}>
           <TextField label="Exact customer reference" value={filter} onChange={(event) => { listRequestID.current += 1; setNext(null); setFilter(event.target.value); setCursor(null); setPreviousCursors([]); }} />
           <Button onClick={() => void refreshList()}>Refresh</Button>
         </Stack>
-        {list.length === 0 ? <Typography color="text.secondary">No Cases found.</Typography> : list.map((item) =>
+        {visibleCases.length === 0 ? (
+          <Typography color="text.secondary">
+            {sanctionsMode && sanctionsOnly
+              ? "Không có hồ sơ kiểm soát chế tài nào trong trang hiện tại."
+              : "No Cases found."}
+          </Typography>
+        ) : visibleCases.map((item) => {
+          const taggedSanctions = isSanctionsCase(item);
+          return (
           <Button key={item.id} onClick={() => selectCase(item.id)} variant="outlined" aria-pressed={selectedID === item.id}
-            sx={{ justifyContent: "space-between", textAlign: "left", py: 1.5, px: 2, borderColor: selectedID === item.id ? "primary.main" : "divider", bgcolor: selectedID === item.id ? "primary.light" : "background.paper", gap: 2 }}>
-            <Box sx={{ minWidth: 0 }}><Typography fontWeight={700} noWrap>{item.customer_ref}</Typography><Typography variant="caption" color="text.secondary">{new Date(item.created_at).toLocaleString()} · Version {item.version}</Typography></Box>
+            sx={{ justifyContent: "space-between", textAlign: "left", py: 1.5, px: 2, borderColor: selectedID === item.id ? "primary.main" : taggedSanctions && sanctionsMode ? "warning.main" : "divider", bgcolor: selectedID === item.id ? "primary.light" : "background.paper", gap: 2 }}>
+            <Box sx={{ minWidth: 0 }}>
+              <Stack direction="row" spacing={1} alignItems="center">
+                <Typography fontWeight={700} noWrap>{item.customer_ref}</Typography>
+                {taggedSanctions ? <Chip size="small" color="warning" label="Chế tài" /> : null}
+              </Stack>
+              <Typography variant="caption" color="text.secondary">{new Date(item.created_at).toLocaleString()} · Version {item.version}</Typography>
+            </Box>
             <Box sx={{ flexShrink: 0, textAlign: "right" }}><Typography variant="caption" fontWeight={700}>{item.business_status}</Typography><Typography variant="caption" display="block" color="text.secondary">{item.orchestration_status}</Typography></Box>
-          </Button>)}
+          </Button>);
+        })}
         {previousCursors.length > 0 ? <Button onClick={goToPreviousPage} disabled={listLoading}>Previous page</Button> : null}
         {next ? <Button onClick={goToNextPage} disabled={listLoading}>Next page</Button> : null}
       </Stack></Paper>

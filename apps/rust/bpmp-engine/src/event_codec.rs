@@ -4,9 +4,9 @@ use bpmp_contracts::engine::v1 as wire;
 use bpmp_domain_core::{
     ActorId, BoundaryTimerKind, BoundaryTrigger, CaseId, CaseModelId, CasePlanItemKind,
     CasePlanItemStatus, CommandId, ConfigVersion, CorrelationId, DomainEvent, IdentifierError,
-    InstanceId, KeyScope, MigratedBoundarySubscription, MultiInstanceMode, NodeId, PlanItemId,
-    PolicyVersion, ProjectId, ScopeInstanceId, SentryId, TaskType, TenantId, WorkflowType,
-    WorkflowValue, WorkflowVersion,
+    IncidentKind, InstanceId, KeyScope, MigratedBoundarySubscription, MultiInstanceMode, NodeId,
+    PlanItemId, PolicyVersion, ProjectId, ScopeInstanceId, SentryId, TaskType, TenantId,
+    WorkflowType, WorkflowValue, WorkflowVersion,
 };
 use prost::Message;
 use thiserror::Error;
@@ -609,6 +609,26 @@ fn to_wire(envelope: &EventEnvelope) -> wire::EventEnvelope {
             activated_node_ids: activated_node_ids.iter().map(ToString::to_string).collect(),
             variables: workflow_variables_to_wire(variables),
             reason: reason.clone(),
+        }),
+        DomainEvent::IncidentRaised {
+            incident_id,
+            node_id,
+            kind,
+            message,
+            ..
+        } => wire::event_envelope::Event::IncidentRaised(wire::IncidentRaised {
+            incident_id: incident_id.clone(),
+            node_id: node_id.to_string(),
+            kind: incident_kind_to_wire(*kind).to_owned(),
+            message: message.clone(),
+        }),
+        DomainEvent::IncidentResolved {
+            incident_id,
+            resolved_by,
+            ..
+        } => wire::event_envelope::Event::IncidentResolved(wire::IncidentResolved {
+            incident_id: incident_id.clone(),
+            resolved_by: resolved_by.clone(),
         }),
     };
     wire::EventEnvelope {
@@ -1250,6 +1270,18 @@ fn from_wire(envelope: wire::EventEnvelope) -> Result<EventEnvelope, EventCodecE
                 occurred_at_epoch_ms,
             }
         }
+        wire::event_envelope::Event::IncidentRaised(raised) => DomainEvent::IncidentRaised {
+            incident_id: non_empty(raised.incident_id, "incident_id")?,
+            node_id: identifier(NodeId::new, raised.node_id, "node_id")?,
+            kind: incident_kind_from_wire(&raised.kind)?,
+            message: raised.message,
+            occurred_at_epoch_ms,
+        },
+        wire::event_envelope::Event::IncidentResolved(resolved) => DomainEvent::IncidentResolved {
+            incident_id: non_empty(resolved.incident_id, "incident_id")?,
+            resolved_by: non_empty(resolved.resolved_by, "resolved_by")?,
+            occurred_at_epoch_ms,
+        },
     };
     if let DomainEvent::WorkflowStarted { tenant_id, .. } = &event
         && tenant_id != &metadata_tenant_id
@@ -1620,6 +1652,25 @@ fn positive_u64(value: u64, field: &'static str) -> Result<u64, EventCodecError>
     }
 }
 
+const fn incident_kind_to_wire(kind: IncidentKind) -> &'static str {
+    match kind {
+        IncidentKind::NoGatewayBranch => "NO_GATEWAY_BRANCH",
+        IncidentKind::ExpressionError => "EXPRESSION_ERROR",
+        IncidentKind::RetriesExhausted => "RETRIES_EXHAUSTED",
+        IncidentKind::WorkerError => "WORKER_ERROR",
+    }
+}
+
+fn incident_kind_from_wire(value: &str) -> Result<IncidentKind, EventCodecError> {
+    match value {
+        "NO_GATEWAY_BRANCH" => Ok(IncidentKind::NoGatewayBranch),
+        "EXPRESSION_ERROR" => Ok(IncidentKind::ExpressionError),
+        "RETRIES_EXHAUSTED" => Ok(IncidentKind::RetriesExhausted),
+        "WORKER_ERROR" => Ok(IncidentKind::WorkerError),
+        other => Err(EventCodecError::InvalidIncidentKind(other.to_owned())),
+    }
+}
+
 fn non_empty(value: String, field: &'static str) -> Result<String, EventCodecError> {
     if value.trim().is_empty() {
         Err(EventCodecError::EmptyField(field))
@@ -1679,6 +1730,8 @@ pub enum EventCodecError {
     UnsupportedSchema(u32),
     #[error("event field {field} has invalid CMMN enum value {value}")]
     InvalidCaseEnum { field: &'static str, value: String },
+    #[error("event contains unknown incident kind {0}")]
+    InvalidIncidentKind(String),
     #[error("invalid event identifier in field {field}: {source}")]
     Identifier {
         field: &'static str,

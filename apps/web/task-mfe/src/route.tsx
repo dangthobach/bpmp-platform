@@ -278,7 +278,38 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
   const { mutate: mutateCache } = useSWRConfig();
   const [realtimeStatus, setRealtimeStatus] = useState<"connecting" | "connected" | "reconnecting" | "forbidden">("connecting");
   const lastRealtimeEventID = useRef("");
-  const [activeTab, setActiveTab] = useState<"personal" | "group">("personal");
+  const [activeTab, setActiveTab] = useState<"personal" | "group">(() => {
+    if (typeof window === "undefined") return "personal";
+    const tab = new URLSearchParams(window.location.search).get("tab")?.trim().toLowerCase();
+    return tab === "management" || tab === "group" ? "group" : "personal";
+  });
+  const [isManagementMode, setIsManagementMode] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("tab")?.trim().toLowerCase() === "management";
+  });
+  useEffect(() => {
+    const syncTab = () => {
+      const tab = new URLSearchParams(window.location.search).get("tab")?.trim().toLowerCase();
+      if (tab === "management") {
+        setActiveTab("group");
+        setIsManagementMode(true);
+        setPageToken("");
+        setPreviousPageTokens([]);
+      } else if (tab === "group") {
+        setActiveTab("group");
+        setIsManagementMode(false);
+        setPageToken("");
+        setPreviousPageTokens([]);
+      } else {
+        setActiveTab("personal");
+        setIsManagementMode(false);
+        setPageToken("");
+        setPreviousPageTokens([]);
+      }
+    };
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
   const [selectedProjectId, setSelectedProjectId] = useState(platform.activeProjectId ?? "");
   useEffect(() => {
     if (platform.activeProjectId !== undefined) setSelectedProjectId(platform.activeProjectId);
@@ -831,10 +862,15 @@ export function TaskWorklist({ platform }: RemoteRouteProps) {
   });
 
   return (
-    <Page title="Task Worklist">
+    <Page title={isManagementMode ? "Task Management · Queue & SLA" : "Task Worklist"}>
       <Stack spacing={2}>
-        <Chip size="small" color={realtimeStatus === "connected" ? "success" : realtimeStatus === "forbidden" ? "error" : "default"}
-          label={realtimeStatus === "connected" ? "Realtime connected" : realtimeStatus === "forbidden" ? "Realtime unavailable: task.read required" : "Realtime reconnecting"} />
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+          <Chip size="small" color={realtimeStatus === "connected" ? "success" : realtimeStatus === "forbidden" ? "error" : "default"}
+            label={realtimeStatus === "connected" ? "Realtime connected" : realtimeStatus === "forbidden" ? "Realtime unavailable: task.read required" : "Realtime reconnecting"} />
+          {isManagementMode ? (
+            <Chip size="small" color="primary" label="Task Management · Queue View" />
+          ) : null}
+        </Stack>
         <StalenessIndicator
           {...(lastReconciledAt ? { lastSyncedAt: lastReconciledAt } : {})}
           onRefresh={() => { void query.mutate(); }}

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { RemoteRouteModule, RemoteRouteProps } from "@ods/mfe-contract";
 import { Button, Page, Stack } from "@ods/shared-ui";
 import { ProcessQueryWorkspace } from "./ProcessQueryWorkspace";
@@ -8,9 +8,24 @@ import { EngineOperationsWorkspace, type OperationPrefill } from "./EngineOperat
 
 type MonitoringTab = "query" | "operations" | "saved" | "exports";
 
+function readMonitoringTabFromSearch(): MonitoringTab {
+  if (typeof window === "undefined") return "query";
+  const tab = new URLSearchParams(window.location.search).get("tab")?.trim().toLowerCase();
+  if (tab === "optimization" || tab === "saved" || tab === "analytics") return "saved";
+  if (tab === "operations" || tab === "incidents") return "operations";
+  if (tab === "exports") return "exports";
+  return "query";
+}
+
 function MonitoringWorkspace({ platform }: RemoteRouteProps): ReactNode {
-  const [tab, setTab] = useState<MonitoringTab>("query");
+  const [tab, setTab] = useState<MonitoringTab>(readMonitoringTabFromSearch);
   const [prefill, setPrefill] = useState<OperationPrefill | undefined>(undefined);
+
+  useEffect(() => {
+    const syncTab = () => setTab(readMonitoringTabFromSearch());
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
 
   function handleOpenOperations(next: OperationPrefill): void {
     setPrefill(next);

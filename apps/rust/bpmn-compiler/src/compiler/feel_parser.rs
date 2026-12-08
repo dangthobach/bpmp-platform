@@ -79,13 +79,33 @@ enum Token {
 
 /// Parses a FEEL subset expression into a canonical WIR [`FeelExpr`].
 ///
+/// Under [`crate::CompilationProfile::Strict`], legacy JUEL expressions
+/// (`${...}` / `#{...}`) are rejected rather than translated. Under
+/// [`crate::CompilationProfile::Standard`], safe JUEL expressions are
+/// translated into canonical FEEL before parsing.
+///
 /// # Errors
 ///
 /// Returns a descriptive error string when the expression violates syntax,
-/// references an unknown function, or exceeds safety bounds.
-pub(super) fn parse_feel_expression(input: &str) -> Result<FeelExpr, String> {
-    let translated = crate::juel_to_feel::translate_juel_to_feel(input)
-        .map_err(|error| error.to_string())?;
+/// uses JUEL under the Strict profile, references an unknown function, or
+/// exceeds safety bounds.
+pub(super) fn parse_feel_expression_for_profile(
+    input: &str,
+    profile: crate::CompilationProfile,
+) -> Result<FeelExpr, String> {
+    if profile == crate::CompilationProfile::Strict
+        && crate::juel_to_feel::is_juel_expression(input)
+    {
+        return Err(
+            "JUEL expressions (${...} / #{...}) are rejected under Strict compilation profile; use FEEL or Standard profile"
+                .into(),
+        );
+    }
+    let translated = if profile == crate::CompilationProfile::Standard {
+        crate::juel_to_feel::translate_juel_to_feel(input).map_err(|error| error.to_string())?
+    } else {
+        input.to_owned()
+    };
     let trimmed = translated.trim();
     if trimmed.is_empty() {
         return Err("FEEL expression must not be empty".into());
@@ -104,6 +124,16 @@ pub(super) fn parse_feel_expression(input: &str) -> Result<FeelExpr, String> {
         ));
     }
     Ok(expr)
+}
+
+/// Parses a FEEL subset expression using the Standard profile (translating safe JUEL).
+///
+/// # Errors
+///
+/// Returns a descriptive error string when the expression violates syntax,
+/// references an unknown function, or exceeds safety bounds.
+pub(super) fn parse_feel_expression(input: &str) -> Result<FeelExpr, String> {
+    parse_feel_expression_for_profile(input, crate::CompilationProfile::Standard)
 }
 
 #[allow(clippy::too_many_lines)]

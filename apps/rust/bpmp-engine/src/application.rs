@@ -1147,6 +1147,14 @@ const fn event_time(event: &DomainEvent) -> u64 {
         | DomainEvent::WorkflowInstanceModified {
             occurred_at_epoch_ms,
             ..
+        }
+        | DomainEvent::IncidentRaised {
+            occurred_at_epoch_ms,
+            ..
+        }
+        | DomainEvent::IncidentResolved {
+            occurred_at_epoch_ms,
+            ..
         } => *occurred_at_epoch_ms,
     }
 }
