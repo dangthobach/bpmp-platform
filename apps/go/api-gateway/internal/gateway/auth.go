@@ -24,6 +24,7 @@ type actorIdentity struct {
 type authenticatedActor struct {
 	tenantID           string
 	actorID            string
+	roles              []string
 	capabilities       []string
 	proofType          authv1.ActorProofType
 	signedProof        []byte
@@ -157,6 +158,7 @@ func (h *Handler) authenticateActor(
 		return authenticatedActor{}, errForbidden
 	}
 	var sessionCaps []string
+	var sessionRoles []string
 	if len(session.SignedActorContext) > 0 {
 		var parsed authv1.SignedActorContext
 		if err := proto.Unmarshal(session.SignedActorContext, &parsed); err == nil {
@@ -165,10 +167,12 @@ func (h *Handler) authenticateActor(
 				return authenticatedActor{}, errUnauthorized
 			}
 			sessionCaps = append([]string(nil), parsed.GetCapabilities()...)
+			sessionRoles = append([]string(nil), parsed.GetRoles()...)
 		}
 	}
 	return authenticatedActor{
 		tenantID: session.TenantID, actorID: session.ActorID,
+		roles:              sessionRoles,
 		capabilities:       sessionCaps,
 		proofType:          authv1.ActorProofType_ACTOR_PROOF_TYPE_SIGNED_INTERNAL_CONTEXT,
 		signedProof:        append([]byte(nil), session.SignedActorContext...),

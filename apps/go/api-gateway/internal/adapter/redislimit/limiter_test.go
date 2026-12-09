@@ -2,12 +2,14 @@ package redislimit
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"testing/quick"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/dangthobach/bpmp-platform/go/platform/authz"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -52,9 +54,61 @@ func TestLimitIsSharedAcrossGatewayReplicasAndHashesSubject(t *testing.T) {
 		t.Fatal("shared distributed limit was exceeded")
 	}
 	for _, key := range server.Keys() {
-		if strings.Contains(key, "tenant-a") || strings.Contains(key, "actor-sensitive") {
+		if !strings.HasPrefix(key, "bpmp:tnt:tenant-a:") {
+			t.Fatalf("rate-limit key missing mandatory tenant prefix: %s", key)
+		}
+		if strings.Contains(key, "actor-sensitive") {
 			t.Fatalf("rate-limit key leaked subject identity: %s", key)
 		}
+	}
+}
+
+func TestTenantRateKeyFailClosedAndBusinessKeyIsolation(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	limiter, err := New(client, Config{
+		Prefix:           "bpmp:rl",
+		Requests:         2,
+		Window:           time.Minute,
+		OperationTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// (a) Missing tenantID MUST fail closed with an error.
+	if _, err = limiter.AllowTenant(context.Background(), "", "HS-2026-000001"); !errors.Is(err, authz.ErrInvalidCacheKey) {
+		t.Fatalf("expected ErrInvalidCacheKey for empty tenantID, got %v", err)
+	}
+	if _, err = limiter.Allow(context.Background(), "\x00HS-2026-000001"); !errors.Is(err, authz.ErrInvalidCacheKey) {
+		t.Fatalf("expected ErrInvalidCacheKey for missing tenant prefix, got %v", err)
+	}
+	if _, err = limiter.Allow(context.Background(), "HS-2026-000001"); !errors.Is(err, authz.ErrInvalidCacheKey) {
+		t.Fatalf("expected ErrInvalidCacheKey for untenant-scoped subject, got %v", err)
+	}
+
+	// (b) Two tenants using the exact same business key HS-2026-000001 produce strictly distinct Redis keys.
+	keyA, err := limiter.TenantRateKey("tenant-alpha", "HS-2026-000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyB, err := limiter.TenantRateKey("tenant-beta", "HS-2026-000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keyA == keyB {
+		t.Fatalf("tenants sharing HS-2026-000001 produced colliding Redis keys: %q", keyA)
+	}
+	if allowed, err := limiter.AllowTenant(context.Background(), "tenant-alpha", "HS-2026-000001"); err != nil || !allowed {
+		t.Fatalf("tenant-alpha should be allowed: %v", err)
+	}
+	if allowed, err := limiter.AllowTenant(context.Background(), "tenant-beta", "HS-2026-000001"); err != nil || !allowed {
+		t.Fatalf("tenant-beta should be allowed: %v", err)
+	}
+	if len(server.Keys()) != 2 {
+		t.Fatalf("expected 2 distinct Redis keys, got %v", server.Keys())
 	}
 }
 

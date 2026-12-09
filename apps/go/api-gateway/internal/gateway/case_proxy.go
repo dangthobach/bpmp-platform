@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	authv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1"
+	platformauthz "github.com/dangthobach/bpmp-platform/go/platform/authz"
 	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
 )
 
@@ -110,6 +111,29 @@ func (h *Handler) proxyCase(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), scope.runtimePolicy.UpstreamTimeout)
 	defer cancel()
+	if h.authzenClient != nil {
+		resourceType := "ods:customer_case"
+		action := "ods:customer_case:read"
+		if r.Method == http.MethodPost {
+			action = "ods:customer_case:create"
+		}
+		if isOffering {
+			resourceType = "ods:service_offering"
+			action = "ods:service_offering:read"
+			if r.Method == http.MethodPost {
+				action = "ods:service_offering:create"
+			}
+		}
+		resourceID := "urn:bpmp:" + scope.tenantID + ":" + resourceType + ":" + strings.TrimPrefix(r.URL.Path, "/")
+		outcome, authzErr := h.authorizeViaAuthZEN(withAuthZENResponseWriter(ctx, w), scope, resourceType, resourceID, action)
+		if authzErr != nil || !outcome.Allowed {
+			writeError(w, authzErr)
+			return
+		}
+		if outcome.Zookie != "" {
+			scope.zookie = outcome.Zookie
+		}
+	}
 	target := *h.caseProxy.baseURL
 	target.Path, target.RawPath, target.RawQuery = r.URL.Path, "", r.URL.RawQuery
 	request, err := http.NewRequestWithContext(ctx, r.Method, target.String(), body)
@@ -121,6 +145,10 @@ func (h *Handler) proxyCase(w http.ResponseWriter, r *http.Request) {
 	request.Header.Set("X-BPMP-Tenant-ID", scope.tenantID)
 	request.Header.Set("X-BPMP-Signed-Actor-Context", base64.StdEncoding.EncodeToString(scope.signedActorProof))
 	request.Header.Set("X-Correlation-ID", scope.correlationID)
+	if err := h.attachTxnTokenHeaders(r, request.Header, scope); err != nil {
+		writeError(w, errUpstream)
+		return
+	}
 	if r.Method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Idempotency-Key", scope.idempotencyKey)
@@ -149,7 +177,7 @@ func (h *Handler) proxyCase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUpstream)
 		return
 	}
-	for _, key := range []string{"Content-Type", "ETag", "Cache-Control"} {
+	for _, key := range []string{"Content-Type", "ETag", "Cache-Control", platformauthz.HeaderZookie} {
 		if value := response.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}

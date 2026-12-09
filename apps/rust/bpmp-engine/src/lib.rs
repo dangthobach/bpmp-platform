@@ -42,7 +42,11 @@ pub use application::{
     EngineError, EventEnvelope, EventMetadata, HandleOutcome, ResolvedBranchScope,
     SnapshotEnvelope, configured_branch_id,
 };
-pub use authorization::EmbeddedAuthorizationProvider;
+pub use authorization::{
+    EmbeddedAuthorizationProvider, TXN_TOKEN_ALGORITHM, TXN_TOKEN_MAX_TTL_SECONDS,
+    TXN_TOKEN_MEDIA_TYPE, TxnTokenKeyring, TxnTokenVerificationConfig, TxnTokenVerificationError,
+    TxnTokenVerifier, VerifiedTxnTokenClaims,
+};
 pub use batch_runtime::{
     BatchItemExecutorPort, BatchOperationCoordinator, BatchOperationError,
     BatchOperationItemReceipt, BatchOperationKind, BatchOperationRecord, BatchOperationStatus,

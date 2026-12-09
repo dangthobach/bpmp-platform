@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	authv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1"
+	platformauthz "github.com/dangthobach/bpmp-platform/go/platform/authz"
 	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
 )
 
@@ -97,6 +98,21 @@ func (h *Handler) proxyNotification(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(upstreamContext(r, scope), scope.runtimePolicy.UpstreamTimeout)
 	defer cancel()
+	if h.authzenClient != nil {
+		action := "ods:notification:read"
+		if len(requiredCaps) > 0 {
+			action = requiredCaps[0]
+		}
+		resourceID := "urn:bpmp:" + scope.tenantID + ":ods:notification:" + strings.TrimPrefix(r.URL.Path, "/")
+		outcome, authzErr := h.authorizeViaAuthZEN(withAuthZENResponseWriter(ctx, w), scope, "ods:notification", resourceID, action)
+		if authzErr != nil || !outcome.Allowed {
+			writeError(w, authzErr)
+			return
+		}
+		if outcome.Zookie != "" {
+			scope.zookie = outcome.Zookie
+		}
+	}
 	target := *h.notificationProxy.baseURL
 	target.Path, target.RawPath, target.RawQuery = r.URL.Path, "", r.URL.RawQuery
 	request, err := http.NewRequestWithContext(ctx, r.Method, target.String(), body)
@@ -108,6 +124,10 @@ func (h *Handler) proxyNotification(w http.ResponseWriter, r *http.Request) {
 	request.Header.Set("X-BPMP-Tenant-ID", scope.tenantID)
 	request.Header.Set("X-BPMP-Signed-Actor-Context", base64.StdEncoding.EncodeToString(scope.signedActorProof))
 	request.Header.Set("X-Correlation-ID", scope.correlationID)
+	if err := h.attachTxnTokenHeaders(r, request.Header, scope); err != nil {
+		writeError(w, errUpstream)
+		return
+	}
 	if isMutation {
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Idempotency-Key", scope.idempotencyKey)
@@ -136,7 +156,7 @@ func (h *Handler) proxyNotification(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUpstream)
 		return
 	}
-	for _, key := range []string{"Content-Type", "ETag"} {
+	for _, key := range []string{"Content-Type", "ETag", platformauthz.HeaderZookie} {
 		if value := response.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}

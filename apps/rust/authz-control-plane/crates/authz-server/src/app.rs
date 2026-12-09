@@ -98,9 +98,20 @@ pub fn build_router(state: AppState, transport: TransportConfig) -> Result<Route
         require_service_jwt,
     ));
 
+    let opal_routes = Router::new()
+        .route(
+            "/internal/v1/opal/data",
+            get(crate::handlers::opal::get_opal_data),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::handlers::opal::require_opal_or_service_auth,
+        ));
+
     let router = Router::new()
         // Health check
         .route("/health", get(health_handler))
+        .merge(opal_routes)
         .merge(protected_routes)
         .with_state(state);
     apply_transport(router, transport).map_err(anyhow::Error::msg)

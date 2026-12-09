@@ -11,6 +11,7 @@
 pub mod errors;
 pub mod ids;
 pub mod models;
+pub mod policy_ast;
 
 pub use errors::AuthzError;
 pub use ids::*;

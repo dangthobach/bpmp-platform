@@ -12,10 +12,13 @@ import (
 
 // IETF OAuth Transaction Tokens (draft-ietf-oauth-transaction-tokens-11) & RFC 8693 constants.
 const (
-	HeaderName     = "Txn-Token"
-	TokenMediaType = "txntoken+jwt"
-	DefaultTTL     = 180 * time.Second
-	MaxAllowedTTL  = 5 * time.Minute
+	HeaderName             = "Txn-Token"
+	TokenMediaType         = "txntoken+jwt"
+	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	TokenTypeTxnToken      = "urn:ietf:params:oauth:token-type:txn_token"
+	TokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
+	DefaultTTL             = 180 * time.Second
+	MaxAllowedTTL          = 5 * time.Minute
 )
 
 var (
@@ -35,6 +38,8 @@ type ActorClaim struct {
 type TransactionContext struct {
 	TenantID              string   `json:"tenant_id"`
 	AuthzEpoch            uint64   `json:"authz_epoch"`
+	Roles                 []string `json:"roles,omitempty"`
+	Capabilities          []string `json:"capabilities,omitempty"`
 	OrgUnitIDs            []string `json:"org_unit_ids,omitempty"`
 	ActiveTaskID          string   `json:"active_task_id,omitempty"`
 	ProcessInstanceID     string   `json:"process_instance_id,omitempty"`
@@ -103,6 +108,30 @@ func NewEdDSASigner(issuer, trustDomain, keyID string, privateKey ed25519.Privat
 		privateKey:  privateKey,
 		ttl:         ttl,
 	}, nil
+}
+
+// TTL returns the configured transaction token lifetime.
+func (s *Signer) TTL() time.Duration { return s.ttl }
+
+// Issuer returns the configured token issuer URI.
+func (s *Signer) Issuer() string { return s.issuer }
+
+// TrustDomain returns the configured trust domain audience.
+func (s *Signer) TrustDomain() string { return s.trustDomain }
+
+// KeyID returns the configured EdDSA signing key identifier.
+func (s *Signer) KeyID() string { return s.keyID }
+
+// Verifier derives a matching EdDSA Verifier using the signer's public key.
+func (s *Signer) Verifier(clockSkew time.Duration) (*Verifier, error) {
+	if s == nil || len(s.privateKey) != ed25519.PrivateKeySize {
+		return nil, errors.New("txntoken: signer is not initialized")
+	}
+	pub, ok := s.privateKey.Public().(ed25519.PublicKey)
+	if !ok || len(pub) != ed25519.PublicKeySize {
+		return nil, errors.New("txntoken: failed to derive Ed25519 public key")
+	}
+	return NewEdDSAVerifier(s.issuer, s.trustDomain, map[string]ed25519.PublicKey{s.keyID: pub}, clockSkew)
 }
 
 type IssueRequest struct {
@@ -176,7 +205,8 @@ func (s *Signer) ReplaceAndDownscope(
 	for _, sc := range parent.Scopes() {
 		parentScopeSet[sc] = struct{}{}
 	}
-	for _, want := range requestedScopes {
+	normalizedRequested := uniqueSortedScopes(requestedScopes)
+	for _, want := range normalizedRequested {
 		if _, ok := parentScopeSet[want]; !ok {
 			return "", fmt.Errorf("%w: %q not present in parent scope", ErrScopeEscalation, want)
 		}
@@ -185,13 +215,17 @@ func (s *Signer) ReplaceAndDownscope(
 		Sub: actingWorkloadSPIFFE,
 		Act: parent.Act,
 	}
+	nextTctx := parent.Tctx
+	if len(parent.Tctx.Capabilities) > 0 {
+		nextTctx.Capabilities = normalizedRequested
+	}
 	return s.Issue(IssueRequest{
 		TxnID:  parent.Txn,
 		Sub:    parent.Subject,
 		ReqWL:  parent.ReqWL,
-		Scopes: requestedScopes,
+		Scopes: normalizedRequested,
 		Act:    nextAct,
-		Tctx:   parent.Tctx,
+		Tctx:   nextTctx,
 		Rctx:   parent.Rctx,
 		Now:    now,
 	})

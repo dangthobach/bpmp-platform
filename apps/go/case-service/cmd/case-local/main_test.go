@@ -21,6 +21,8 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/postgres"
 	authv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authorization/v1"
 	"github.com/dangthobach/bpmp-platform/go/platform/actorcontext"
+	"github.com/dangthobach/bpmp-platform/go/platform/authz"
+	"github.com/dangthobach/bpmp-platform/go/platform/txntoken"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
@@ -206,5 +208,155 @@ func TestAuthenticatedCaseCreateReplayNoDuplicateWorkflow(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("cross-tenant GET %s expected 404, got %d: %s", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestCaseLocalDualActorProofMiddlewareAndZookieForwarding(t *testing.T) {
+	actorPub, actorPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txnPub, txnPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorVerifier, err := actorcontext.New(actorcontext.Config{
+		WorkloadID: "case-service", MaxBytes: 1 << 20, MaxRoles: 32, MaxCaps: 64,
+		ClockSkew: 30 * time.Second, Keys: map[string]ed25519.PublicKey{"case-test-key": actorPub},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	txnSigner, err := txntoken.NewEdDSASigner(
+		"https://tts.internal.platform.io",
+		"urn:platform:trust-domain:bpmp",
+		"tts-primary",
+		txnPriv,
+		3*time.Minute,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txnVerifier, err := txntoken.NewEdDSAVerifier(
+		"https://tts.internal.platform.io",
+		"urn:platform:trust-domain:bpmp",
+		map[string]ed25519.PublicKey{"tts-primary": txnPub},
+		30*time.Second,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tenantID := uuid.New()
+	zookie := authz.MintZookie(48219)
+	validTxn, err := txnSigner.Issue(txntoken.IssueRequest{
+		TxnID:  "txn-case-1",
+		Sub:    "actor-txn-1",
+		ReqWL:  "spiffe://bpmp.internal/ns/edge/sa/api-gateway",
+		Scopes: []string{"case.read"},
+		Tctx: txntoken.TransactionContext{
+			TenantID:     tenantID.String(),
+			Capabilities: []string{"case.read"},
+			Zookie:       zookie,
+		},
+		Now: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Handler with nil offerings returns 503 after authentication succeeds — proving auth + middleware passed.
+	h := &handler{proof: actorVerifier, txnVerifier: txnVerifier}
+	httpHandler := newHTTPHandler(h)
+
+	// 1. Valid Txn-Token without legacy X-BPMP-Signed-Actor-Context passes DualActorProofMiddleware & forwards Zookie.
+	req := httptest.NewRequest(http.MethodGet, "/v1/service-offerings", nil)
+	req.Header.Set(txntoken.HeaderName, validTxn)
+	req.Header.Set(authz.HeaderZookie, zookie)
+	rec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 (past auth into offerings nil check) for valid Txn-Token, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(authz.HeaderZookie) != zookie {
+		t.Fatalf("expected echoed %s=%q, got %q", authz.HeaderZookie, zookie, rec.Header().Get(authz.HeaderZookie))
+	}
+
+	// 2. Fallback to legacy X-BPMP-Signed-Actor-Context works when Txn-Token is absent.
+	legacyReq := httptest.NewRequest(http.MethodGet, "/v1/service-offerings", nil)
+	legacyReq.Header.Set("X-BPMP-Tenant-ID", tenantID.String())
+	legacyReq.Header.Set("X-BPMP-Signed-Actor-Context", signCaseActorProof(t, actorPriv, tenantID.String(), "actor-legacy-1", "", []string{"case.read"}))
+	legacyReq.Header.Set(authz.HeaderZookie, zookie)
+	legacyRec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(legacyRec, legacyReq)
+	if legacyRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 (past auth) for legacy actor proof, got %d: %s", legacyRec.Code, legacyRec.Body.String())
+	}
+	if legacyRec.Header().Get(authz.HeaderZookie) != zookie {
+		t.Fatalf("expected echoed %s on legacy fallback, got %q", authz.HeaderZookie, legacyRec.Header().Get(authz.HeaderZookie))
+	}
+
+	// 3. Invalid X-Authz-Zookie is rejected fail-closed (400 Bad Request).
+	badZookieReq := httptest.NewRequest(http.MethodGet, "/v1/service-offerings", nil)
+	badZookieReq.Header.Set(txntoken.HeaderName, validTxn)
+	badZookieReq.Header.Set(authz.HeaderZookie, "not-a-zookie")
+	badZookieRec := httptest.NewRecorder()
+	httpHandler.ServeHTTP(badZookieRec, badZookieReq)
+	if badZookieRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed Zookie, got %d: %s", badZookieRec.Code, badZookieRec.Body.String())
+	}
+
+	// 4. Backward-compatible mode (txnVerifier == nil): Txn-Token fails closed (401), legacy still works.
+	compatHandler := newHTTPHandler(&handler{proof: actorVerifier, txnVerifier: nil})
+	txnDeniedReq := httptest.NewRequest(http.MethodGet, "/v1/service-offerings", nil)
+	txnDeniedReq.Header.Set(txntoken.HeaderName, validTxn)
+	txnDeniedRec := httptest.NewRecorder()
+	compatHandler.ServeHTTP(txnDeniedRec, txnDeniedReq)
+	if txnDeniedRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected fail-closed 401 when txnVerifier is nil, got %d", txnDeniedRec.Code)
+	}
+
+	// 5. zookieContextMiddleware propagates zookie into request context.
+	var seenCtxZookie string
+	wrapped := zookieContextMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCtxZookie = zookieFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	ctxReq := httptest.NewRequest(http.MethodGet, "/test", nil)
+	ctxReq.Header.Set(authz.HeaderZookie, zookie)
+	ctxRec := httptest.NewRecorder()
+	wrapped.ServeHTTP(ctxRec, ctxReq)
+	if seenCtxZookie != zookie {
+		t.Fatalf("expected zookie %q in context, got %q", zookie, seenCtxZookie)
+	}
+}
+
+func TestLoadTxnTokenVerifierFromEnvBackwardCompatibleAndFailClosed(t *testing.T) {
+	// Unset env -> backward compatible (nil, nil).
+	t.Setenv("CASE_TXN_TOKEN_PUBLIC_KEY", "")
+	v, err := loadTxnTokenVerifierFromEnv()
+	if err != nil || v != nil {
+		t.Fatalf("expected (nil, nil) when CASE_TXN_TOKEN_PUBLIC_KEY unset, got v=%v err=%v", v, err)
+	}
+
+	// Set to missing file -> fail closed with error.
+	t.Setenv("CASE_TXN_TOKEN_PUBLIC_KEY", filepath.Join(t.TempDir(), "missing.pub"))
+	if _, err := loadTxnTokenVerifierFromEnv(); err == nil {
+		t.Fatal("expected fail-closed error when CASE_TXN_TOKEN_PUBLIC_KEY points to missing file")
+	}
+
+	// Set to valid Ed25519 public key file -> succeeds.
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "tts.pub")
+	if err = os.WriteFile(keyPath, pub, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASE_TXN_TOKEN_PUBLIC_KEY", keyPath)
+	v, err = loadTxnTokenVerifierFromEnv()
+	if err != nil || v == nil {
+		t.Fatalf("expected valid verifier from CASE_TXN_TOKEN_PUBLIC_KEY, got v=%v err=%v", v, err)
 	}
 }

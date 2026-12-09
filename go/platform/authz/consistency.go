@@ -10,7 +10,9 @@ import (
 const (
 	// HeaderEpochStale signals Portal BFF / MFE Shell to reload Dynamic Capability Manifest immediately.
 	HeaderEpochStale = "X-Authz-Epoch-Stale"
-	zookiePrefix     = "zk_"
+	// HeaderZookie propagates the causal consistency Zookie token across gateway and domain services.
+	HeaderZookie = "X-Authz-Zookie"
+	zookiePrefix = "zk_"
 )
 
 var (
@@ -63,20 +65,39 @@ func IsTokenEpochStale(tokenEpoch, currentTenantEpoch uint64) bool {
 
 // TenantEpochRedisKey returns the strictly tenant-prefixed Redis key storing tenants.authz_epoch.
 func TenantEpochRedisKey(tenantID string) (string, error) {
-	return TenantCacheKey(tenantID, "authz_epoch", "current")
+	return TenantKey(tenantID, "authz_epoch", "current")
 }
 
-// TenantCacheKey builds a strictly tenant-isolated non-SQL cache key (Redis/Search/S3)
-// preventing cross-tenant collisions when two tenants share identical business IDs (e.g. invoice:1001).
-func TenantCacheKey(tenantID, namespace, objectID string) (string, error) {
-	t := strings.TrimSpace(tenantID)
-	ns := strings.TrimSpace(namespace)
-	id := strings.TrimSpace(objectID)
-	if t == "" || ns == "" || id == "" ||
-		strings.ContainsAny(t, ":\x00 \t\n\r") ||
-		strings.ContainsAny(ns, ":\x00 \t\n\r") ||
-		strings.ContainsAny(id, "\x00\n\r") {
+// TenantKey builds a strictly tenant-isolated Redis/cache key (`bpmp:tnt:<tenantID>:<namespace>:<key>`).
+// It fails closed whenever tenantID, namespace, or key is empty/whitespace, contains control or
+// newline characters, or attempts separator injection via ':' in tenantID or namespace.
+// The tenantID is normalized to lowercase for consistent cross-service isolation.
+func TenantKey(tenantID, namespace, key string) (string, error) {
+	if hasControlOrNewline(tenantID) || hasControlOrNewline(namespace) || hasControlOrNewline(key) {
 		return "", ErrInvalidCacheKey
 	}
-	return fmt.Sprintf("bpmp:tnt:%s:%s:%s", t, ns, id), nil
+	t := strings.ToLower(strings.TrimSpace(tenantID))
+	ns := strings.TrimSpace(namespace)
+	k := strings.TrimSpace(key)
+	if t == "" || ns == "" || k == "" {
+		return "", ErrInvalidCacheKey
+	}
+	if strings.ContainsAny(t, ": \t") || strings.ContainsAny(ns, ": \t") {
+		return "", ErrInvalidCacheKey
+	}
+	return fmt.Sprintf("bpmp:tnt:%s:%s:%s", t, ns, k), nil
+}
+
+// TenantCacheKey is an alias for TenantKey maintained for backward compatibility across callers.
+func TenantCacheKey(tenantID, namespace, objectID string) (string, error) {
+	return TenantKey(tenantID, namespace, objectID)
+}
+
+func hasControlOrNewline(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }

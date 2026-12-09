@@ -6,6 +6,7 @@ pub mod check;
 pub mod explain;
 pub mod filter;
 pub mod health;
+pub mod opal;
 pub mod query;
 pub mod query_revoke;
 pub mod relations;

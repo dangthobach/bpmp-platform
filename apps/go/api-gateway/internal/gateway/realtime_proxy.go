@@ -98,6 +98,10 @@ func (h *Handler) proxyRealtime(w http.ResponseWriter, r *http.Request) {
 	request.Header.Set("X-BPMP-Tenant-ID", scope.tenantID)
 	request.Header.Set("X-BPMP-Signed-Actor-Context", base64.StdEncoding.EncodeToString(scope.signedActorProof))
 	request.Header.Set("X-Correlation-ID", scope.correlationID)
+	if err := h.attachTxnTokenHeaders(r, request.Header, scope); err != nil {
+		writeError(w, errUpstream)
+		return
+	}
 	if origin := r.Header.Get("Origin"); origin != "" {
 		request.Header.Set("Origin", origin)
 	}

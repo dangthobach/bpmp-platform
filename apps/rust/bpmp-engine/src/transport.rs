@@ -429,6 +429,7 @@ fn map_authorized_command(
     let actor_proof_kind = match ActorProofType::try_from(actor.r#type) {
         Ok(ActorProofType::OriginalJwt) => ActorProofKind::OriginalJwt,
         Ok(ActorProofType::SignedInternalContext) => ActorProofKind::SignedInternalContext,
+        Ok(ActorProofType::TxnToken) => ActorProofKind::TxnToken,
         _ => return Err(TransportError::UnsupportedActorProofType),
     };
     let workload_proof = authorization

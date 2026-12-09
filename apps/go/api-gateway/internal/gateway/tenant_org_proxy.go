@@ -199,6 +199,10 @@ func (h *Handler) proxyOrganization(w http.ResponseWriter, r *http.Request) {
 	if len(scope.signedActorProof) > 0 {
 		request.Header.Set("X-BPMP-Signed-Actor-Context", base64.StdEncoding.EncodeToString(scope.signedActorProof))
 	}
+	if err := h.attachTxnTokenHeaders(r, request.Header, scope); err != nil {
+		writeError(w, errUpstream)
+		return
+	}
 	if accept := r.Header.Get("Accept"); accept != "" {
 		request.Header.Set("Accept", accept)
 	}

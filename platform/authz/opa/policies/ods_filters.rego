@@ -10,17 +10,25 @@ import rego.v1
 
 default include := false
 
+# Semantic predicate kept unknown during Partial Evaluation so Query Compiler translates
+# it into EXISTS(SELECT 1 FROM org_unit_closure ...) on PostgreSQL or terms(org_unit_path) on OpenSearch,
+# avoiding large IN(...) descendant ID list expansion.
+org_subtree_match(descendant_id, ancestor_ids) if {
+	descendant_id == ancestor_ids[_]
+}
+
 # Branch 1: Full tenant scope (still enforced by PostgreSQL FORCE RLS)
 include if {
 	input.action.name in input.user.effective_permissions
 	input.user.data_scopes[input.resource.type] == "TENANT_ALL"
 }
 
-# Branch 2: Org Subtree scope (compiled into residual SQL WHERE IN (...))
+# Branch 2: Org Subtree scope (semantic ancestor predicate -> Closure Table EXISTS / OpenSearch path_hierarchy)
 include if {
 	input.action.name in input.user.effective_permissions
 	input.user.data_scopes[input.resource.type] == "ORG_SUBTREE"
-	input.records.owner_org_unit_id in input.user.subtree_org_unit_ids
+	count(input.user.managed_org_unit_ids) > 0
+	org_subtree_match(input.records.owner_org_unit_id, input.user.managed_org_unit_ids)
 }
 
 # Branch 3: Exact Org Unit scope

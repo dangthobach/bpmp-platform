@@ -22,8 +22,11 @@ import (
 	governancev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/governance/v1"
 	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	projectionv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/projection/v1"
-	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
+	platformauthz "github.com/dangthobach/bpmp-platform/go/platform/authz"
+	"github.com/dangthobach/bpmp-platform/go/platform/authzen"
 	"github.com/dangthobach/bpmp-platform/go/platform/metrics"
+	"github.com/dangthobach/bpmp-platform/go/platform/requestmeta"
+	"github.com/dangthobach/bpmp-platform/go/platform/txntoken"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -69,6 +72,9 @@ type Handler struct {
 	metricsRegistry     *metrics.Registry
 	entitlementProvider TenantEntitlementProvider
 	membershipProvider  TenantMembershipProvider
+	txnSigner           *txntoken.Signer
+	ttsService          *TTSService
+	authzenClient       *authzen.Client
 }
 
 type RuntimePolicy struct {
@@ -192,6 +198,9 @@ func (h *Handler) Routes() http.Handler {
 	}
 	if h.metricsRegistry != nil {
 		mux.Handle("GET /metrics", h.metricsRegistry.Handler())
+	}
+	if h.txnSigner != nil && h.ttsService != nil {
+		mux.HandleFunc("POST "+ttsExchangePath, h.handleTTSExchange)
 	}
 	if h.runtimeV1Backend != nil {
 		mux.HandleFunc("POST /v1/runtime/messages/correlate", h.correlateRuntimeMessage)
@@ -805,8 +814,11 @@ func PublicOperations() []PublicOperation {
 type requestScope struct {
 	tenantID, commandID, idempotencyKey, correlationID, actorID string
 	traceParent, traceState                                     string
+	zookie                                                      string
+	authzEpoch                                                  uint64
 	actorProofType                                              authv1.ActorProofType
 	signedActorProof                                            []byte
+	roles                                                       []string
 	capabilities                                                []string
 	occurredAt                                                  time.Time
 	sessionBound                                                bool
@@ -829,6 +841,20 @@ func (h *Handler) authenticateRequest(r *http.Request, commandRequired bool) (re
 	correlation := r.Header.Get("X-Correlation-ID")
 	traceParent := r.Header.Get("traceparent")
 	traceState := r.Header.Get("tracestate")
+	zookie := strings.TrimSpace(r.Header.Get(platformauthz.HeaderZookie))
+	var authzEpoch uint64
+	if zookie != "" {
+		if _, zErr := platformauthz.ParseZookie(zookie); zErr != nil {
+			return requestScope{}, errInvalid
+		}
+	}
+	if rawEpoch := strings.TrimSpace(r.Header.Get("X-Authz-Epoch")); rawEpoch != "" {
+		parsedEpoch, epochErr := strconv.ParseUint(rawEpoch, 10, 64)
+		if epochErr != nil {
+			return requestScope{}, errInvalid
+		}
+		authzEpoch = parsedEpoch
+	}
 	if (tenant != "" && !validID(tenant)) || !validID(correlation) ||
 		(commandRequired && (!validID(command) || !validID(idempotency))) {
 		return requestScope{}, errors.New("request scope headers are invalid")
@@ -899,6 +925,7 @@ func (h *Handler) authenticateRequest(r *http.Request, commandRequired bool) (re
 		}
 		identity.signedProof = signedContext.proof
 		identity.capabilities = signedContext.capabilities
+		identity.roles = signedContext.roles
 		identity.proofType = authv1.ActorProofType_ACTOR_PROOF_TYPE_SIGNED_INTERNAL_CONTEXT
 	}
 	requestmeta.Enrich(r.Context(), requestmeta.Values{PolicyVersion: policy.PolicyVersion})
@@ -907,8 +934,10 @@ func (h *Handler) authenticateRequest(r *http.Request, commandRequired bool) (re
 		correlationID: correlation, actorID: identity.actorID,
 		actorProofType:   identity.proofType,
 		signedActorProof: append([]byte(nil), identity.signedProof...),
+		roles:            append([]string(nil), identity.roles...),
 		capabilities:     append([]string(nil), identity.capabilities...),
 		traceParent:      traceParent, traceState: traceState,
+		zookie:           zookie, authzEpoch: authzEpoch,
 		occurredAt: now, runtimePolicy: policy,
 		sessionBound: identity.fromBrowserSession, sessionExpiresAt: identity.sessionExpiresAt,
 	}, nil

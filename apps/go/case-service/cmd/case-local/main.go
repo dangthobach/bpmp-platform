@@ -24,14 +24,35 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/postgres"
 	"github.com/dangthobach/bpmp-platform/go/platform/actorcontext"
+	"github.com/dangthobach/bpmp-platform/go/platform/authz"
+	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
+	"github.com/dangthobach/bpmp-platform/go/platform/txntoken"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type zookieContextKey struct{}
+
+func withZookie(ctx context.Context, zookie string) context.Context {
+	if zookie == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, zookieContextKey{}, zookie)
+}
+
+func zookieFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(zookieContextKey{}).(string)
+	return v
+}
+
 type handler struct {
-	service   *application.Service
-	offerings *application.OfferingService
-	proof     *actorcontext.Verifier
+	service     *application.Service
+	offerings   *application.OfferingService
+	proof       *actorcontext.Verifier
+	txnVerifier *txntoken.Verifier
 }
 
 func main() {
@@ -85,22 +106,12 @@ func run(address string) error {
 	if err != nil {
 		return err
 	}
-	h := &handler{service: service, offerings: offeringService, proof: proofVerifier}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("GET /v1/customer-cases", h.search)
-	mux.HandleFunc("POST /v1/customer-cases", h.create)
-	mux.HandleFunc("GET /v1/customer-cases/{caseID}", h.get)
-	mux.HandleFunc("GET /v1/customer-cases/{caseID}/timeline", h.timeline)
-	mux.HandleFunc("GET /v1/customer-cases/{caseID}/process-events", h.processEvents)
-	mux.HandleFunc("GET /v1/service-offerings", h.listOfferings)
-	mux.HandleFunc("POST /v1/service-offerings", h.createOffering)
-	mux.HandleFunc("GET /v1/service-offerings/{offeringID}", h.getOffering)
-	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions", h.createOfferingVersion)
-	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions/{versionID}/publish", h.publishOfferingVersion)
-	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions/{versionID}/retire", h.retireOfferingVersion)
+	txnVerifier, err := loadTxnTokenVerifierFromEnv()
+	if err != nil {
+		return err
+	}
+	h := &handler{service: service, offerings: offeringService, proof: proofVerifier, txnVerifier: txnVerifier}
+	httpHandler := newHTTPHandler(h)
 	certificate, err := tls.LoadX509KeyPair(os.Getenv("CASE_SERVER_CERTIFICATE"), os.Getenv("CASE_SERVER_PRIVATE_KEY"))
 	if err != nil {
 		return errors.New("Case API TLS identity is invalid")
@@ -113,7 +124,7 @@ func run(address string) error {
 	if !clientRoots.AppendCertsFromPEM(caBytes) {
 		return errors.New("Case API client CA is invalid")
 	}
-	server := &http.Server{Addr: address, Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+	server := &http.Server{Addr: address, Handler: httpHandler, ReadHeaderTimeout: 5 * time.Second,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientRoots}}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -132,6 +143,63 @@ func run(address string) error {
 		return nil
 	}
 	return err
+}
+
+// loadTxnTokenVerifierFromEnv loads the optional EdDSA Transaction Token public key from
+// CASE_TXN_TOKEN_PUBLIC_KEY. It is backward-compatible when unset (returning nil, nil) and
+// strictly fail-closed when set to a missing, unreadable, or malformed public key.
+func loadTxnTokenVerifierFromEnv() (*txntoken.Verifier, error) {
+	keyPath := strings.TrimSpace(os.Getenv("CASE_TXN_TOKEN_PUBLIC_KEY"))
+	if keyPath == "" {
+		return nil, nil
+	}
+	pubBytes, err := os.ReadFile(keyPath)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return nil, errors.New("Case Txn-Token public key configuration is invalid")
+	}
+	keyID := defaultValue(strings.TrimSpace(os.Getenv("CASE_TXN_TOKEN_KEY_ID")), "tts-primary")
+	issuer := defaultValue(strings.TrimSpace(os.Getenv("CASE_TXN_TOKEN_ISSUER")), "https://tts.internal.platform.io")
+	trustDomain := defaultValue(strings.TrimSpace(os.Getenv("CASE_TXN_TOKEN_TRUST_DOMAIN")), "urn:platform:trust-domain:bpmp")
+	return txntoken.NewEdDSAVerifier(
+		issuer,
+		trustDomain,
+		map[string]ed25519.PublicKey{keyID: ed25519.PublicKey(pubBytes)},
+		30*time.Second,
+	)
+}
+
+func newHTTPHandler(h *handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /v1/customer-cases", h.search)
+	mux.HandleFunc("POST /v1/customer-cases", h.create)
+	mux.HandleFunc("GET /v1/customer-cases/{caseID}", h.get)
+	mux.HandleFunc("GET /v1/customer-cases/{caseID}/timeline", h.timeline)
+	mux.HandleFunc("GET /v1/customer-cases/{caseID}/process-events", h.processEvents)
+	mux.HandleFunc("GET /v1/service-offerings", h.listOfferings)
+	mux.HandleFunc("POST /v1/service-offerings", h.createOffering)
+	mux.HandleFunc("GET /v1/service-offerings/{offeringID}", h.getOffering)
+	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions", h.createOfferingVersion)
+	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions/{versionID}/publish", h.publishOfferingVersion)
+	mux.HandleFunc("POST /v1/service-offerings/{offeringID}/versions/{versionID}/retire", h.retireOfferingVersion)
+	return odsruntime.DualActorProofMiddleware(h.txnVerifier, h.proof, zookieContextMiddleware(mux))
+}
+
+func zookieContextMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawZookie := strings.TrimSpace(r.Header.Get(authz.HeaderZookie))
+		if rawZookie != "" {
+			if _, err := authz.ParseZookie(rawZookie); err != nil {
+				writeProblem(w, http.StatusBadRequest, "invalid_zookie")
+				return
+			}
+			w.Header().Set(authz.HeaderZookie, rawZookie)
+			r = r.WithContext(withZookie(r.Context(), rawZookie))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *handler) processEvents(w http.ResponseWriter, r *http.Request) {
@@ -288,11 +356,41 @@ func (h *handler) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) authenticateProof(w http.ResponseWriter, r *http.Request, commandID, capability string) (uuid.UUID, string, bool) {
+	if rawTxn := strings.TrimSpace(r.Header.Get(txntoken.HeaderName)); rawTxn != "" {
+		if h.txnVerifier == nil {
+			writeProblem(w, http.StatusUnauthorized, "txn_token_verifier_unavailable")
+			return uuid.Nil, "", false
+		}
+		claims, err := h.txnVerifier.Verify(rawTxn, time.Now().UTC())
+		if err != nil {
+			writeProblem(w, http.StatusUnauthorized, "txn_token_invalid")
+			return uuid.Nil, "", false
+		}
+		tenant, parseErr := uuid.Parse(claims.Tctx.TenantID)
+		if parseErr != nil || tenant == uuid.Nil {
+			writeProblem(w, http.StatusUnauthorized, "txn_token_invalid")
+			return uuid.Nil, "", false
+		}
+		if !contains(claims.Scopes(), capability) && !contains(claims.Tctx.Capabilities, capability) {
+			writeProblem(w, http.StatusForbidden, "capability_required")
+			return uuid.Nil, "", false
+		}
+		if zookie := strings.TrimSpace(claims.Tctx.Zookie); zookie != "" && w.Header().Get(authz.HeaderZookie) == "" {
+			if _, zErr := authz.ParseZookie(zookie); zErr == nil {
+				w.Header().Set(authz.HeaderZookie, zookie)
+			}
+		}
+		return tenant, claims.Subject, true
+	}
 	tenantText := r.Header.Get("X-BPMP-Tenant-ID")
 	tenant, err := uuid.Parse(tenantText)
 	proofBytes, decodeErr := base64.StdEncoding.Strict().DecodeString(r.Header.Get("X-BPMP-Signed-Actor-Context"))
 	if err != nil || tenant == uuid.Nil || decodeErr != nil {
 		writeProblem(w, http.StatusUnauthorized, "actor_context_required")
+		return uuid.Nil, "", false
+	}
+	if h.proof == nil {
+		writeProblem(w, http.StatusUnauthorized, "actor_context_invalid")
 		return uuid.Nil, "", false
 	}
 	identity, err := h.proof.Verify(proofBytes, tenantText, commandID, time.Now().UTC())

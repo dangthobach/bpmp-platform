@@ -13,6 +13,7 @@ use crate::{AuthorizationAudit, CommittedResult, EventEnvelope, SnapshotEnvelope
 pub enum ActorProofKind {
     OriginalJwt,
     SignedInternalContext,
+    TxnToken,
 }
 
 pub struct AuthorizationRequest<'a> {

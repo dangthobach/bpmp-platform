@@ -1062,6 +1062,114 @@ services:
       timeout: 2s
       retries: 30
 
+  # Phase 1 (P1.10): Full AuthZ v3 sidecar/control-plane topology (OPA + OPAL + OpenFGA + Debezium CDC)
+  opa:
+    image: ${OPA_IMAGE:-openpolicyagent/opa:1.4.2-static}
+    profiles: ["authz-v3"]
+    command:
+      - run
+      - --server
+      - --addr=0.0.0.0:8181
+      - --set=decision_logs.console=true
+      - /policies
+    volumes:
+      - ../authz/opa/policies:/policies:ro
+    networks: [default]
+    healthcheck:
+      test: ["CMD", "/opa", "exec", "--bundle", "/policies", "true"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  opal-server:
+    image: ${OPAL_SERVER_IMAGE:-permitio/opal-server:0.8.2}
+    profiles: ["authz-v3"]
+    environment:
+      UVICORN_NUM_WORKERS: "1"
+      OPAL_BROADCAST_URI: "redis://redis:6379/2"
+      OPAL_POLICY_REPO_URL: ""
+      OPAL_DATA_CONFIG_SOURCES: '{"config":{"entries":[{"url":"http://authz-server:8080/internal/v1/opal/data","topics":["policy_data"],"dst_path":"/authz"}]}}'
+      OPAL_AUTH_MASTER_TOKEN: "${OPAL_MASTER_TOKEN:-e2e-opal-master-token}"
+    networks: [default]
+    depends_on:
+      redis:
+        condition: service_healthy
+      authz-server:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7002/healthcheck || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  opal-client:
+    image: ${OPAL_CLIENT_IMAGE:-permitio/opal-client:0.8.2}
+    profiles: ["authz-v3"]
+    environment:
+      OPAL_SERVER_URL: "http://opal-server:7002"
+      OPAL_INLINE_OPA_ENABLED: "false"
+      OPAL_POLICY_STORE_TYPE: "OPA"
+      OPAL_POLICY_STORE_URL: "http://opa:8181"
+      OPAL_DATA_TOPICS: "policy_data"
+      OPAL_CLIENT_TOKEN: "${OPAL_CLIENT_TOKEN:-e2e-opal-client-token}"
+    networks: [default]
+    depends_on:
+      opal-server:
+        condition: service_healthy
+      opa:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7000/healthcheck || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  openfga:
+    image: ${OPENFGA_IMAGE:-openfga/openfga:v1.8.8}
+    profiles: ["authz-v3"]
+    command: ["run"]
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://${POSTGRES_USER:?set POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@authz-postgres:5432/authz?sslmode=disable"
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+      OPENFGA_CHECK_QUERY_CACHE_TTL: "10s"
+    volumes:
+      - ../authz/openfga:/opt/bpmp/openfga:ro
+    networks: [default]
+    depends_on:
+      authz-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=:8081"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  debezium-connect:
+    image: ${DEBEZIUM_CONNECT_IMAGE:-quay.io/debezium/connect:3.0.8.Final}
+    profiles: ["authz-v3"]
+    environment:
+      BOOTSTRAP_SERVERS: "redpanda:9092"
+      GROUP_ID: "bpmp-e2e-authz-cdc"
+      CONFIG_STORAGE_TOPIC: "bpmp.e2e.connect.configs"
+      OFFSET_STORAGE_TOPIC: "bpmp.e2e.connect.offsets"
+      STATUS_STORAGE_TOPIC: "bpmp.e2e.connect.status"
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    volumes:
+      - ../authz/debezium:/opt/bpmp/debezium:ro
+    networks: [default]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8083/connectors || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
 networks:
   default:
     driver: bridge

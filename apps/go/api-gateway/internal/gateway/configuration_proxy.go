@@ -87,6 +87,9 @@ func (h *Handler) configuration(w http.ResponseWriter, r *http.Request) {
 			if len(scope.signedActorProof) > 0 && upstreamRequest.Header.Get("Authorization") == "" {
 				upstreamRequest.Header.Set("X-BPMP-Signed-Actor-Context", base64.StdEncoding.EncodeToString(scope.signedActorProof))
 			}
+			if txnErr := h.attachTxnTokenHeaders(r, upstreamRequest.Header, scope); txnErr != nil {
+				return configurationResponse{}, txnErr
+			}
 			requestmeta.InjectHTTP(ctx, upstreamRequest.Header)
 			upstreamResponse, requestErr := h.configurationProxy.client.Do(upstreamRequest)
 			if requestErr != nil {

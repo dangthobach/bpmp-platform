@@ -1,5 +1,7 @@
 pub mod attributes;
+pub mod break_glass;
 pub mod catalog;
+pub mod data_access_policies;
 pub mod identity;
 pub mod identity_profile;
 pub mod identity_resolve;
@@ -32,6 +34,36 @@ pub fn admin_routes() -> Router<AppState> {
         // Policy endpoints
         .route("/policies", post(policy::upload_policy))
         .route("/policies/:id/promote", post(policy::promote_policy))
+        // Data Access Policy endpoints (P1.5: JSON Policy AST -> Rego v1)
+        .route(
+            "/data-access-policies",
+            get(data_access_policies::list_policies).post(data_access_policies::create_policy),
+        )
+        .route(
+            "/data-access-policies/:id",
+            put(data_access_policies::update_policy),
+        )
+        .route(
+            "/data-access-policies/:id/compile",
+            post(data_access_policies::compile_policy),
+        )
+        .route(
+            "/data-access-policies/:id/promote",
+            post(data_access_policies::promote_policy),
+        )
+        // Break-Glass Impersonation endpoints (P1.4)
+        .route(
+            "/break-glass/sessions",
+            get(break_glass::list_sessions).post(break_glass::create_session),
+        )
+        .route(
+            "/break-glass/sessions/:session_id/approve",
+            post(break_glass::approve_session),
+        )
+        .route(
+            "/break-glass/sessions/:session_id/revoke",
+            post(break_glass::revoke_session),
+        )
         // Emergency Revoke endpoints
         .route("/revoke", post(revoke::revoke_user))
         .route("/revoke/:user_id", delete(revoke::clear_revoke))

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/api-gateway/internal/core/ports"
+	"github.com/dangthobach/bpmp-platform/go/platform/authz"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -86,6 +87,10 @@ func (s *Store) Create(ctx context.Context, token string, session ports.BrowserS
 		!session.ExpiresAt.After(time.Now()) {
 		return errors.New("browser session is invalid")
 	}
+	tenantIndexKey, err := s.TenantSessionKey(session.TenantID, token)
+	if err != nil {
+		return fmt.Errorf("browser session tenant key: %w", err)
+	}
 	value := record{
 		SchemaVersion: 1, TenantID: session.TenantID, TenantCode: session.TenantCode, TenantName: session.TenantName,
 		ActorID: session.ActorID, ActorUsername: session.ActorUsername,
@@ -108,6 +113,10 @@ func (s *Store) Create(ctx context.Context, token string, session ports.BrowserS
 	if !created {
 		return errors.New("browser session token collision")
 	}
+	if err := s.client.Set(bounded, tenantIndexKey, key, ttl).Err(); err != nil {
+		_ = s.client.Del(bounded, key).Err()
+		return fmt.Errorf("index tenant browser session: %w", err)
+	}
 	return nil
 }
 
@@ -117,7 +126,17 @@ func (s *Store) Delete(ctx context.Context, token string) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.config.OperationTimeout)
 	defer cancel()
-	if err := s.client.Del(bounded, s.sessionKey(token)).Err(); err != nil {
+	sessionKey := s.sessionKey(token)
+	keysToDelete := []string{sessionKey}
+	if raw, err := s.client.Get(bounded, sessionKey).Result(); err == nil {
+		var value record
+		if json.Unmarshal([]byte(raw), &value) == nil && value.TenantID != "" {
+			if tenantIndexKey, keyErr := s.TenantSessionKey(value.TenantID, token); keyErr == nil {
+				keysToDelete = append(keysToDelete, tenantIndexKey)
+			}
+		}
+	}
+	if err := s.client.Del(bounded, keysToDelete...).Err(); err != nil {
 		return fmt.Errorf("delete browser session: %w", err)
 	}
 	return nil
@@ -224,6 +243,16 @@ func (s *Store) Consume(ctx context.Context, state string) (ports.OIDCLoginTrans
 		CodeVerifier: value.CodeVerifier, Nonce: value.Nonce,
 		TenantID: value.TenantID, ReturnTo: value.ReturnTo, ExpiresAt: time.UnixMilli(value.ExpiresAtMS).UTC(),
 	}, nil
+}
+
+// TenantSessionKey builds the mandatory tenant-scoped Redis index key for a session token
+// via authz.TenantKey, hashing the raw token so secret session values are never exposed.
+func (s *Store) TenantSessionKey(tenantID, token string) (string, error) {
+	if token == "" {
+		return "", authz.ErrInvalidCacheKey
+	}
+	digest := sha256.Sum256([]byte(token))
+	return authz.TenantKey(tenantID, "session", hex.EncodeToString(digest[:]))
 }
 
 func (s *Store) sessionKey(token string) string {
