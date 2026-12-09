@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -60,7 +61,7 @@ func (s *Store) Persist(
 		len(contentHash) != 32 || len(raw) == 0 {
 		return nil, errors.New("authorization bundle persistence metadata is invalid")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, tenantID, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("begin authorization bundle persistence: %w", err)
 	}

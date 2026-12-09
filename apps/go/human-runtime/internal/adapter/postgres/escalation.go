@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 )
 
 func (s *Store) ClaimDueEscalations(ctx context.Context, now, leaseUntil time.Time, workerID string, limit int) ([]application.Escalation, error) {
@@ -59,24 +60,28 @@ func (s *Store) ClaimDueEscalations(ctx context.Context, now, leaseUntil time.Ti
 }
 
 func (s *Store) AckEscalation(ctx context.Context, claim application.Escalation, workerID string, at time.Time) error {
-	result, err := s.pool.Exec(ctx, `UPDATE escalation_outbox SET published_at=$4,lease_owner=NULL,lease_expires_at=NULL,version=version+1 WHERE tenant_id=$1 AND escalation_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EscalationID, workerID, at)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() != 1 {
-		return application.ErrVersionConflict
-	}
-	return nil
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, claim.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `UPDATE escalation_outbox SET published_at=$4,lease_owner=NULL,lease_expires_at=NULL,version=version+1 WHERE tenant_id=$1 AND escalation_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EscalationID, workerID, at)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() != 1 {
+			return application.ErrVersionConflict
+		}
+		return nil
+	})
 }
 func (s *Store) RetryEscalation(ctx context.Context, claim application.Escalation, workerID string, next time.Time) error {
-	result, err := s.pool.Exec(ctx, `UPDATE escalation_outbox SET attempts=attempts+1,available_at=$4,lease_owner=NULL,lease_expires_at=NULL,version=version+1 WHERE tenant_id=$1 AND escalation_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EscalationID, workerID, next)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() != 1 {
-		return application.ErrVersionConflict
-	}
-	return nil
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, claim.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `UPDATE escalation_outbox SET attempts=attempts+1,available_at=$4,lease_owner=NULL,lease_expires_at=NULL,version=version+1 WHERE tenant_id=$1 AND escalation_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EscalationID, workerID, next)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() != 1 {
+			return application.ErrVersionConflict
+		}
+		return nil
+	})
 }
 
 var _ application.EscalationStore = (*Store)(nil)

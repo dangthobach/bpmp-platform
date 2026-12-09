@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -259,14 +260,31 @@ func NewPostgresQueue(pool *pgxpool.Pool) (*PostgresQueue, error) {
 }
 
 func (q *PostgresQueue) Enqueue(ctx context.Context, tenantID, deliveryID uuid.UUID, lane string, scheduledAt time.Time) error {
-	return enqueueExec(ctx, q.pool, tenantID, deliveryID, lane, 2, scheduledAt)
+	return q.EnqueueWithPriority(ctx, tenantID, deliveryID, lane, 2, scheduledAt)
 }
 
 func (q *PostgresQueue) EnqueueWithPriority(ctx context.Context, tenantID, deliveryID uuid.UUID, lane string, priority int, scheduledAt time.Time) error {
-	return enqueueExec(ctx, q.pool, tenantID, deliveryID, lane, priority, scheduledAt)
+	if !ValidLane(lane) {
+		return ErrInvalidLane
+	}
+	if tenantID == uuid.Nil || deliveryID == uuid.Nil {
+		return errors.New("tenant_id and delivery_id are required")
+	}
+	return pgtenant.WithPgxTenantTx(ctx, q.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		return enqueueExec(ctx, tx, tenantID, deliveryID, lane, priority, scheduledAt)
+	})
 }
 
 func EnqueueTx(ctx context.Context, tx pgx.Tx, tenantID, deliveryID uuid.UUID, lane string, scheduledAt time.Time) error {
+	if !ValidLane(lane) {
+		return ErrInvalidLane
+	}
+	if tenantID == uuid.Nil || deliveryID == uuid.Nil {
+		return errors.New("tenant_id and delivery_id are required")
+	}
+	if err := pgtenant.BindPgxTenant(ctx, tx, tenantID.String()); err != nil {
+		return err
+	}
 	return enqueueExec(ctx, tx, tenantID, deliveryID, lane, 2, scheduledAt)
 }
 

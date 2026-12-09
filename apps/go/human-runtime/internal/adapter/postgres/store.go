@@ -17,6 +17,7 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/domain"
 	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -24,13 +25,17 @@ type Store struct{ pool *pgxpool.Pool }
 
 func (s *Store) KeyScope(ctx context.Context, tenantID string) (string, error) {
 	var scope string
-	err := s.pool.QueryRow(ctx, `SELECT encryption_key_scope FROM human_tenant_security_profiles WHERE tenant_id=$1 AND NOT is_deleted`, tenantID).Scan(&scope)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT encryption_key_scope FROM human_tenant_security_profiles WHERE tenant_id=$1 AND NOT is_deleted`, tenantID).Scan(&scope)
+	})
 	return scope, err
 }
 
 func (s *Store) RequiredEpoch(ctx context.Context, tenantID, actorID string) (uint64, error) {
 	var epoch int64
-	err := s.pool.QueryRow(ctx, `SELECT revoke_epoch FROM human_actor_revoke_epochs WHERE tenant_id=$1 AND actor_id=$2 AND NOT is_deleted`, tenantID, actorID).Scan(&epoch)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT revoke_epoch FROM human_actor_revoke_epochs WHERE tenant_id=$1 AND actor_id=$2 AND NOT is_deleted`, tenantID, actorID).Scan(&epoch)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -48,11 +53,17 @@ func NewStore(pool *pgxpool.Pool) (*Store, error) {
 }
 
 func (s *Store) GetWorkItem(ctx context.Context, tenantID, workItemID string) (domain.WorkItem, error) {
-	return scanWorkItem(s.pool.QueryRow(ctx, workItemSelect+` WHERE tenant_id=$1 AND work_item_id=$2 AND NOT is_deleted`, tenantID, workItemID))
+	var item domain.WorkItem
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		item, scanErr = scanWorkItem(tx.QueryRow(ctx, workItemSelect+` WHERE tenant_id=$1 AND work_item_id=$2 AND NOT is_deleted`, tenantID, workItemID))
+		return scanErr
+	})
+	return item, err
 }
 
 func (s *Store) ProjectActivation(ctx context.Context, activation domain.Activation) (domain.WorkItem, bool, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, activation.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return domain.WorkItem{}, false, err
 	}
@@ -109,7 +120,7 @@ func (s *Store) UpsertAssignmentPolicy(ctx context.Context, policy domain.Assign
 	if len(payloadDigest) != sha256.Size {
 		return domain.AssignmentPolicy{}, false, errors.New("assignment policy payload digest is invalid")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, policy.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return domain.AssignmentPolicy{}, false, err
 	}
@@ -191,7 +202,7 @@ func (s *Store) updateWorkItem(ctx context.Context, item domain.WorkItem, comman
 }
 
 func (s *Store) updateWorkItemWithDetails(ctx context.Context, item domain.WorkItem, commandID, correlationID, actorID, action string, additionalDetails map[string]any, setSQL string, values ...any) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, item.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -222,7 +233,7 @@ func (s *Store) CommitCompletion(ctx context.Context, event application.Committe
 	if event.TenantID == "" || event.EventID == "" || event.InstanceID == "" || event.NodeID == "" || event.Sequence == 0 {
 		return errors.New("committed completion metadata is incomplete")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, event.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -270,7 +281,7 @@ func (s *Store) CommitCancellation(ctx context.Context, event application.Commit
 	if event.TenantID == "" || event.EventID == "" || event.InstanceID == "" || event.NodeID == "" || event.Sequence == 0 {
 		return errors.New("committed cancellation metadata is incomplete")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, event.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -304,7 +315,7 @@ func (s *Store) ProjectCase(ctx context.Context, event application.CommittedCase
 	if event.EventID == "" || event.Sequence == 0 || c.TenantID == "" || c.ID == "" {
 		return false, errors.New("committed case metadata is incomplete")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, c.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -342,7 +353,7 @@ func (s *Store) CommitCaseTransition(ctx context.Context, event application.Comm
 		(event.PlanItemKind != "STAGE" && event.PlanItemKind != "MILESTONE") {
 		return errors.New("committed case transition metadata is incomplete")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, event.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -381,7 +392,7 @@ func (s *Store) CommitCaseCompletion(ctx context.Context, event application.Comm
 	if event.TenantID == "" || event.EventID == "" || event.CaseID == "" || event.Sequence == 0 {
 		return errors.New("committed case completion metadata is incomplete")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, event.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -425,7 +436,7 @@ func (s *Store) AchieveCaseMilestone(ctx context.Context, tenantID, caseID, mile
 	return s.transitionPlanItem(ctx, tenantID, caseID, milestoneID, "MILESTONE", domain.PlanCompleted, actorID, at)
 }
 func (s *Store) transitionPlanItem(ctx context.Context, tenantID, caseID, itemID, kind string, target domain.PlanItemStatus, actorID string, at time.Time) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, tenantID, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}

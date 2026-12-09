@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/configuration-service/internal/domain"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 )
 
 type Store struct {
@@ -28,7 +29,7 @@ func New(pool *pgxpool.Pool) (*Store, error) {
 }
 
 func (s *Store) Create(ctx context.Context, actor domain.Actor, profile domain.Profile, version domain.Version) (domain.Profile, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, actor.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return domain.Profile{}, err
 	}
@@ -38,8 +39,7 @@ func (s *Store) Create(ctx context.Context, actor domain.Actor, profile domain.P
 		return domain.Profile{}, err
 	}
 	if duplicate {
-		_ = tx.Rollback(ctx)
-		return loadProfile(ctx, s.pool, actor.TenantID, duplicateID)
+		return loadProfile(ctx, tx, actor.TenantID, duplicateID)
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO configuration_profiles
 		(id,tenant_id,owner,name,scope_type,scope_reference,aggregate_version,is_deleted,created_at,created_by,updated_at,updated_by)
@@ -66,36 +66,44 @@ func (s *Store) Create(ctx context.Context, actor domain.Actor, profile domain.P
 }
 
 func (s *Store) List(ctx context.Context, tenantID, afterName, afterID string, limit int) ([]domain.Profile, error) {
-	rows, err := s.pool.Query(ctx, `SELECT p.id::text,p.tenant_id,p.owner,p.name,p.scope_type,p.scope_reference,
-		p.aggregate_version,COALESCE(p.current_published_version_id::text,''),p.is_deleted,p.created_at,p.updated_at,
-		COALESCE(v.id::text,''),COALESCE(v.ordinal,0),COALESCE(v.config_version,''),COALESCE(v.policy_version,''),
-		COALESCE(v.schema_version,0),COALESCE(v.status,''),COALESCE(v.reason,''),v.created_at,COALESCE(v.created_by,'')
-		FROM configuration_profiles p
-		LEFT JOIN LATERAL (
-			SELECT * FROM configuration_versions x WHERE x.profile_id=p.id ORDER BY x.ordinal DESC LIMIT 1
-		) v ON true
-		WHERE p.tenant_id=$1 AND NOT p.is_deleted
-		  AND ($2='' OR (p.name,p.id) > ($2,$3::uuid))
-		ORDER BY p.name,p.id LIMIT $4`, tenantID, afterName, nullableUUID(afterID), limit)
+	out := make([]domain.Profile, 0, limit)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT p.id::text,p.tenant_id,p.owner,p.name,p.scope_type,p.scope_reference,
+			p.aggregate_version,COALESCE(p.current_published_version_id::text,''),p.is_deleted,p.created_at,p.updated_at,
+			COALESCE(v.id::text,''),COALESCE(v.ordinal,0),COALESCE(v.config_version,''),COALESCE(v.policy_version,''),
+			COALESCE(v.schema_version,0),COALESCE(v.status,''),COALESCE(v.reason,''),v.created_at,COALESCE(v.created_by,'')
+			FROM configuration_profiles p
+			LEFT JOIN LATERAL (
+				SELECT * FROM configuration_versions x WHERE x.profile_id=p.id ORDER BY x.ordinal DESC LIMIT 1
+			) v ON true
+			WHERE p.tenant_id=$1 AND NOT p.is_deleted
+			  AND ($2='' OR (p.name,p.id) > ($2,$3::uuid))
+			ORDER BY p.name,p.id LIMIT $4`, tenantID, afterName, nullableUUID(afterID), limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			profile, err := scanProfileWithLatest(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, profile)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]domain.Profile, 0, limit)
-	for rows.Next() {
-		profile, err := scanProfileWithLatest(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, profile)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) ProfileOwner(ctx context.Context, tenantID, profileID string) (domain.Owner, error) {
 	var owner domain.Owner
-	err := s.pool.QueryRow(ctx, `SELECT owner FROM configuration_profiles
-		WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenantID, profileID).Scan(&owner)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT owner FROM configuration_profiles
+			WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenantID, profileID).Scan(&owner)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", domain.ErrNotFound
 	}
@@ -103,27 +111,35 @@ func (s *Store) ProfileOwner(ctx context.Context, tenantID, profileID string) (d
 }
 
 func (s *Store) Get(ctx context.Context, tenantID, profileID string) (domain.Profile, []domain.Version, error) {
-	profile, err := loadProfile(ctx, s.pool, tenantID, profileID)
-	if err != nil {
-		return domain.Profile{}, nil, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT id::text,profile_id::text,tenant_id,ordinal,config_version,policy_version,
-		schema_version,status,values_json::text,content_hash,reason,created_at,created_by,published_at,COALESCE(published_by,'')
-		FROM configuration_versions WHERE tenant_id=$1 AND profile_id=$2
-		ORDER BY ordinal DESC`, tenantID, profileID)
-	if err != nil {
-		return domain.Profile{}, nil, err
-	}
-	defer rows.Close()
+	var profile domain.Profile
 	versions := make([]domain.Version, 0, 8)
-	for rows.Next() {
-		version, err := scanVersion(rows)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		profile, err = loadProfile(ctx, tx, tenantID, profileID)
 		if err != nil {
-			return domain.Profile{}, nil, err
+			return err
 		}
-		versions = append(versions, version)
+		rows, err := tx.Query(ctx, `SELECT id::text,profile_id::text,tenant_id,ordinal,config_version,policy_version,
+			schema_version,status,values_json::text,content_hash,reason,created_at,created_by,published_at,COALESCE(published_by,'')
+			FROM configuration_versions WHERE tenant_id=$1 AND profile_id=$2
+			ORDER BY ordinal DESC`, tenantID, profileID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			version, err := scanVersion(rows)
+			if err != nil {
+				return err
+			}
+			versions = append(versions, version)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return domain.Profile{}, nil, err
 	}
-	return profile, versions, rows.Err()
+	return profile, versions, nil
 }
 
 func (s *Store) Resolve(
@@ -193,22 +209,23 @@ func (s *Store) Resolve(
 			LIMIT 1`
 		args = append(args, lookup.ConfigVersion, lookup.PolicyVersion)
 	}
-	row := s.pool.QueryRow(ctx, query, args...)
 	var resolved domain.ResolvedConfiguration
 	var scopeType, status, values string
 	var hash []byte
-	err := row.Scan(
-		&resolved.Profile.ID, &resolved.Profile.TenantID, &resolved.Profile.Owner, &resolved.Profile.Name,
-		&scopeType, &resolved.Profile.Scope.Reference, &resolved.Profile.AggregateVersion,
-		&resolved.Profile.CurrentPublishedVersionID, &resolved.Profile.IsDeleted,
-		&resolved.Profile.CreatedAt, &resolved.Profile.UpdatedAt,
-		&resolved.Version.ID, &resolved.Version.ProfileID, &resolved.Version.TenantID,
-		&resolved.Version.Ordinal, &resolved.Version.ConfigVersion,
-		&resolved.Version.PolicyVersion, &resolved.Version.SchemaVersion, &status,
-		&values, &hash, &resolved.Version.Reason, &resolved.Version.CreatedAt,
-		&resolved.Version.CreatedBy, &resolved.Version.PublishedAt,
-		&resolved.Version.PublishedBy,
-	)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, lookup.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, args...).Scan(
+			&resolved.Profile.ID, &resolved.Profile.TenantID, &resolved.Profile.Owner, &resolved.Profile.Name,
+			&scopeType, &resolved.Profile.Scope.Reference, &resolved.Profile.AggregateVersion,
+			&resolved.Profile.CurrentPublishedVersionID, &resolved.Profile.IsDeleted,
+			&resolved.Profile.CreatedAt, &resolved.Profile.UpdatedAt,
+			&resolved.Version.ID, &resolved.Version.ProfileID, &resolved.Version.TenantID,
+			&resolved.Version.Ordinal, &resolved.Version.ConfigVersion,
+			&resolved.Version.PolicyVersion, &resolved.Version.SchemaVersion, &status,
+			&values, &hash, &resolved.Version.Reason, &resolved.Version.CreatedAt,
+			&resolved.Version.CreatedBy, &resolved.Version.PublishedAt,
+			&resolved.Version.PublishedBy,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ResolvedConfiguration{}, domain.ErrNotFound
 	}
@@ -223,7 +240,7 @@ func (s *Store) Resolve(
 }
 
 func (s *Store) AddDraft(ctx context.Context, actor domain.Actor, profileID string, expected int64, version domain.Version) (domain.Profile, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, actor.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return domain.Profile{}, err
 	}
@@ -233,8 +250,7 @@ func (s *Store) AddDraft(ctx context.Context, actor domain.Actor, profileID stri
 		return domain.Profile{}, err
 	}
 	if duplicate {
-		_ = tx.Rollback(ctx)
-		return loadProfile(ctx, s.pool, actor.TenantID, duplicateID)
+		return loadProfile(ctx, tx, actor.TenantID, duplicateID)
 	}
 	current, ordinal, err := lockProfile(ctx, tx, actor.TenantID, profileID)
 	if err != nil {
@@ -267,7 +283,7 @@ func (s *Store) AddDraft(ctx context.Context, actor domain.Actor, profileID stri
 }
 
 func (s *Store) Publish(ctx context.Context, actor domain.Actor, profileID, versionID string, expected int64, reason string, now time.Time) (domain.Profile, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, actor.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return domain.Profile{}, err
 	}
@@ -277,8 +293,7 @@ func (s *Store) Publish(ctx context.Context, actor domain.Actor, profileID, vers
 		return domain.Profile{}, err
 	}
 	if duplicate {
-		_ = tx.Rollback(ctx)
-		return loadProfile(ctx, s.pool, actor.TenantID, duplicateID)
+		return loadProfile(ctx, tx, actor.TenantID, duplicateID)
 	}
 	current, _, err := lockProfile(ctx, tx, actor.TenantID, profileID)
 	if err != nil {
@@ -376,7 +391,7 @@ func (s *Store) restoreVersion(
 	auditAction string,
 	eventType string,
 ) (domain.Profile, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, actor.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return domain.Profile{}, err
 	}
@@ -386,8 +401,7 @@ func (s *Store) restoreVersion(
 		return domain.Profile{}, err
 	}
 	if duplicate {
-		_ = tx.Rollback(ctx)
-		return loadProfile(ctx, s.pool, actor.TenantID, duplicateID)
+		return loadProfile(ctx, tx, actor.TenantID, duplicateID)
 	}
 	current, ordinal, err := lockProfile(ctx, tx, actor.TenantID, profileID)
 	if err != nil {
@@ -455,7 +469,7 @@ func (s *Store) Retire(
 	reason string,
 	now time.Time,
 ) (domain.Profile, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, actor.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return domain.Profile{}, err
 	}
@@ -465,8 +479,7 @@ func (s *Store) Retire(
 		return domain.Profile{}, err
 	}
 	if duplicate {
-		_ = tx.Rollback(ctx)
-		return loadProfile(ctx, s.pool, actor.TenantID, duplicateID)
+		return loadProfile(ctx, tx, actor.TenantID, duplicateID)
 	}
 	current, _, err := lockProfile(ctx, tx, actor.TenantID, profileID)
 	if err != nil {
@@ -558,7 +571,12 @@ func claimActiveScope(
 }
 
 func (s *Store) profileAfterWrite(ctx context.Context, tenantID, profileID string) (domain.Profile, error) {
-	profile, err := loadProfile(ctx, s.pool, tenantID, profileID)
+	var profile domain.Profile
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		profile, err = loadProfile(ctx, tx, tenantID, profileID)
+		return err
+	})
 	return profile, err
 }
 

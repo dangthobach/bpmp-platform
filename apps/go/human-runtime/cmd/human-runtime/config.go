@@ -25,6 +25,7 @@ type runtimeConfig struct {
 	Workload                    workloadConfig             `json:"workload"`
 	GRPC                        grpcConfig                 `json:"grpc"`
 	Health                      healthConfig               `json:"health"`
+	AllocationHTTPAddress       string                     `json:"allocation_http_address,omitempty"`
 	Telemetry                   telemetryConfig            `json:"telemetry"`
 	Escalation                  escalationConfig           `json:"escalation"`
 	RuntimeConfig               dynamicConfigurationConfig `json:"runtime_configuration"`
@@ -162,6 +163,11 @@ func (c runtimeConfig) validate() error {
 	}
 	if _, _, err := net.SplitHostPort(c.Health.ListenAddress); err != nil {
 		return err
+	}
+	if c.AllocationHTTPAddress != "" {
+		if _, _, err := net.SplitHostPort(c.AllocationHTTPAddress); err != nil {
+			return err
+		}
 	}
 	if c.Health.ReadinessTimeoutMS <= 0 || c.Health.MaxHeaderBytes <= 0 ||
 		c.Telemetry.ServiceName == "" ||

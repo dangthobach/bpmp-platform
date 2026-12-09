@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type fakeTx struct {
@@ -68,5 +71,75 @@ func TestWithTenantTxCommitsAndRollsBackCleanly(t *testing.T) {
 	}
 	if failTx.committed || !failTx.rolledBack {
 		t.Fatalf("expected rollback on error, got %+v", failTx)
+	}
+}
+
+type fakePgxTx struct {
+	pgx.Tx
+	queries    []string
+	args       [][]any
+	committed  bool
+	rolledBack bool
+}
+
+func (f *fakePgxTx) Exec(_ context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	f.queries = append(f.queries, sql)
+	f.args = append(f.args, arguments)
+	return pgconn.CommandTag{}, nil
+}
+func (f *fakePgxTx) Commit(context.Context) error   { f.committed = true; return nil }
+func (f *fakePgxTx) Rollback(context.Context) error { f.rolledBack = true; return nil }
+
+type fakePgxBeginner struct {
+	tx       *fakePgxTx
+	lastOpts pgx.TxOptions
+}
+
+func (b *fakePgxBeginner) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	b.lastOpts = opts
+	return b.tx, nil
+}
+
+func TestValidateTenantIdentifierAndPgxHelpers(t *testing.T) {
+	if _, err := ValidateTenantIdentifier(""); !errors.Is(err, ErrInvalidTenantID) {
+		t.Fatalf("expected ErrInvalidTenantID for empty identifier, got %v", err)
+	}
+	if _, err := ValidateTenantIdentifier("tenant; DROP TABLE users"); !errors.Is(err, ErrInvalidTenantID) {
+		t.Fatalf("expected ErrInvalidTenantID for SQL-like identifier, got %v", err)
+	}
+	got, err := ValidateTenantIdentifier(" tenant-bank_01:vn ")
+	if err != nil || got != "tenant-bank_01:vn" {
+		t.Fatalf("unexpected ValidateTenantIdentifier result: %q, %v", got, err)
+	}
+
+	const validUUID = "00000000-0000-4000-8000-0000000000AB"
+	gotUUID, err := ValidateTenantIdentifier(validUUID)
+	if err != nil || gotUUID != "00000000-0000-4000-8000-0000000000ab" {
+		t.Fatalf("expected lowercased UUID, got %q, %v", gotUUID, err)
+	}
+
+	tx := &fakePgxTx{}
+	db := &fakePgxBeginner{tx: tx}
+	if err := WithPgxTenantTx(context.Background(), db, validUUID, func(_ context.Context, _ pgx.Tx) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("WithPgxTenantTx failed: %v", err)
+	}
+	if !tx.committed || tx.rolledBack || len(tx.queries) != 1 || tx.queries[0] != SetLocalTenantSQL {
+		t.Fatalf("unexpected pgx tx state: %+v", tx)
+	}
+	if tx.args[0][0] != "00000000-0000-4000-8000-0000000000ab" {
+		t.Fatalf("unexpected bound tenant: %v", tx.args[0][0])
+	}
+
+	readTx := &fakePgxTx{}
+	readDB := &fakePgxBeginner{tx: readTx}
+	if err := WithPgxTenantIdentifierReadTx(context.Background(), readDB, "tenant-a", func(_ context.Context, _ pgx.Tx) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("WithPgxTenantIdentifierReadTx failed: %v", err)
+	}
+	if readDB.lastOpts.AccessMode != pgx.ReadOnly || !readTx.rolledBack || readTx.committed {
+		t.Fatalf("expected ReadOnly tx rollback, opts=%+v tx=%+v", readDB.lastOpts, readTx)
 	}
 }

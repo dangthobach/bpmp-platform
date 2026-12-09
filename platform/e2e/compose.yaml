@@ -1042,6 +1042,26 @@ services:
       timeout: 2s
       retries: 30
 
+  # Phase 0 (P0.2.5): PgBouncer Transaction Pooling (4-connection pool for FORCE RLS leakage test)
+  pgbouncer:
+    image: ${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.23.1-p3}
+    restart: "no"
+    environment:
+      DATABASE_URL: "postgres://${POSTGRES_USER:?set POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB}"
+      POOL_MODE: "transaction"
+      MAX_CLIENT_CONN: "250"
+      DEFAULT_POOL_SIZE: "4"
+      IGNORE_STARTUP_PARAMETERS: "extra_float_digits,search_path"
+    networks: [default]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
 networks:
   default:
     driver: bridge

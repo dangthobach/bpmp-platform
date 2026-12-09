@@ -1037,7 +1037,7 @@ async fn validate_branch_scope_ids(
         return Ok(());
     }
 
-    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+    sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
         .bind(tenant_id.to_string())
         .execute(&mut **transaction)
         .await?;

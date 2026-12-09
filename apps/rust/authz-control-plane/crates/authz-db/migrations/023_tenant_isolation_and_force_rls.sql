@@ -63,19 +63,19 @@ ALTER TABLE IF EXISTS policy_version ADD COLUMN IF NOT EXISTS tenant_id UUID;
 UPDATE policy_version pv SET tenant_id = p.tenant_id FROM policy p WHERE pv.policy_id = p.id AND pv.tenant_id IS NULL;
 
 ALTER TABLE IF EXISTS policy_rule ADD COLUMN IF NOT EXISTS tenant_id UUID;
-UPDATE policy_rule pr SET tenant_id = pv.tenant_id FROM policy_version pv WHERE pr.policy_version_id = pv.id AND pr.tenant_id IS NULL;
+UPDATE policy_rule pr SET tenant_id = p.tenant_id FROM policy p WHERE pr.policy_id = p.id AND pr.tenant_id IS NULL;
 
 ALTER TABLE IF EXISTS policy_shadow_log ADD COLUMN IF NOT EXISTS tenant_id UUID;
-UPDATE policy_shadow_log psl SET tenant_id = p.tenant_id FROM policy p WHERE psl.policy_id = p.id AND psl.tenant_id IS NULL;
+UPDATE policy_shadow_log psl SET tenant_id = pv.tenant_id FROM policy_version pv WHERE psl.policy_version_id = pv.id AND psl.tenant_id IS NULL;
 
 ALTER TABLE IF EXISTS row_filter ADD COLUMN IF NOT EXISTS tenant_id UUID;
-UPDATE row_filter rf SET tenant_id = p.tenant_id FROM policy p WHERE rf.policy_id = p.id AND rf.tenant_id IS NULL;
+UPDATE row_filter rf SET tenant_id = perm.tenant_id FROM permission perm WHERE rf.permission_id = perm.id AND rf.tenant_id IS NULL;
 
 ALTER TABLE IF EXISTS field_filter ADD COLUMN IF NOT EXISTS tenant_id UUID;
-UPDATE field_filter ff SET tenant_id = p.tenant_id FROM policy p WHERE ff.policy_id = p.id AND ff.tenant_id IS NULL;
+UPDATE field_filter ff SET tenant_id = perm.tenant_id FROM permission perm WHERE ff.permission_id = perm.id AND ff.tenant_id IS NULL;
 
 ALTER TABLE IF EXISTS temporal_policy ADD COLUMN IF NOT EXISTS tenant_id UUID;
-UPDATE temporal_policy tp SET tenant_id = p.tenant_id FROM policy p WHERE tp.policy_id = p.id AND tp.tenant_id IS NULL;
+UPDATE temporal_policy tp SET tenant_id = perm.tenant_id FROM permission perm WHERE tp.permission_id = perm.id AND tp.tenant_id IS NULL;
 
 ALTER TABLE IF EXISTS user_attribute_history ADD COLUMN IF NOT EXISTS tenant_id UUID;
 UPDATE user_attribute_history uah SET tenant_id = ua.tenant_id FROM user_account ua WHERE uah.user_id = ua.id AND uah.tenant_id IS NULL;

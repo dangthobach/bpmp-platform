@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) AggregateProcesses(ctx context.Context, query application.AggregateQuery) ([]application.AggregateRow, error) {
@@ -69,38 +71,44 @@ func (s *Store) AggregateProcesses(ctx context.Context, query application.Aggreg
 	limit := builder.bind(query.Limit)
 	statement := "SELECT " + strings.Join(selects, ",") + " FROM workflow_instance_read_models p WHERE " + strings.Join(conditions, " AND ") +
 		" GROUP BY " + strings.Join(groups, ",") + " ORDER BY " + strings.Join(groups, ",") + " LIMIT " + limit
-	rows, err := s.pool.Query(ctx, statement, builder.args...)
+	result := make([]application.AggregateRow, 0, query.Limit)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, query.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, statement, builder.args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			raw := make([]any, len(query.GroupBy)+len(query.Metrics))
+			targets := make([]any, len(raw))
+			for index := range raw {
+				targets[index] = &raw[index]
+			}
+			if err = rows.Scan(targets...); err != nil {
+				return err
+			}
+			row := application.AggregateRow{}
+			for index, field := range query.GroupBy {
+				row.Dimensions = append(row.Dimensions, application.AggregateCell{Name: application.ProcessFieldName(field), Value: aggregateValue(raw[index], processFieldKindForAggregate(field))})
+			}
+			for index, metric := range query.Metrics {
+				value := raw[len(query.GroupBy)+index]
+				kind := processFieldKindForAggregate(metric.Field)
+				if metric.Operation == application.AggregateCount {
+					kind = application.ValueInteger
+				} else if metric.Operation == application.AggregateSum || metric.Operation == application.AggregateAverage {
+					kind = application.ValueDecimal
+				}
+				row.Metrics = append(row.Metrics, application.AggregateCell{Name: metric.Alias, Value: aggregateValue(value, kind)})
+			}
+			result = append(result, row)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := make([]application.AggregateRow, 0, query.Limit)
-	for rows.Next() {
-		raw := make([]any, len(query.GroupBy)+len(query.Metrics))
-		targets := make([]any, len(raw))
-		for index := range raw {
-			targets[index] = &raw[index]
-		}
-		if err = rows.Scan(targets...); err != nil {
-			return nil, err
-		}
-		row := application.AggregateRow{}
-		for index, field := range query.GroupBy {
-			row.Dimensions = append(row.Dimensions, application.AggregateCell{Name: application.ProcessFieldName(field), Value: aggregateValue(raw[index], processFieldKindForAggregate(field))})
-		}
-		for index, metric := range query.Metrics {
-			value := raw[len(query.GroupBy)+index]
-			kind := processFieldKindForAggregate(metric.Field)
-			if metric.Operation == application.AggregateCount {
-				kind = application.ValueInteger
-			} else if metric.Operation == application.AggregateSum || metric.Operation == application.AggregateAverage {
-				kind = application.ValueDecimal
-			}
-			row.Metrics = append(row.Metrics, application.AggregateCell{Name: metric.Alias, Value: aggregateValue(value, kind)})
-		}
-		result = append(result, row)
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 func processFieldKindForAggregate(field application.ProcessField) application.ValueKind {

@@ -8,6 +8,8 @@ import (
 
 	"github.com/dangthobach/bpmp-platform/apps/go/master-data-service/internal/application"
 	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -54,15 +56,17 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) AppendOutbox(ctx context.Context, evt application.OutboxEvent) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO mdm_outbox (
-			event_id, tenant_id, dataset_id, publication_version,
-			event_type, content_sha256, occurred_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (event_id) DO NOTHING
-	`, evt.EventID, evt.TenantID, evt.DatasetID, evt.PublicationVersion,
-		evt.EventType, evt.ContentSHA256, evt.OccurredAt)
-	return err
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, evt.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO mdm_outbox (
+				event_id, tenant_id, dataset_id, publication_version,
+				event_type, content_sha256, occurred_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (event_id) DO NOTHING
+		`, evt.EventID, evt.TenantID, evt.DatasetID, evt.PublicationVersion,
+			evt.EventType, evt.ContentSHA256, evt.OccurredAt)
+		return err
+	})
 }
 
 func (s *Store) FetchUnpublished(ctx context.Context, limit int) ([]odsruntime.OutboxEnvelope, error) {
@@ -179,60 +183,57 @@ func (s *Store) LoadAll(ctx context.Context) ([]application.Dataset, []applicati
 }
 
 func (s *Store) SavePublication(ctx context.Context, ds application.Dataset, pub application.Publication, evt application.OutboxEvent) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mdm_datasets (id, tenant_id, code, name, current_publication_version, version, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (id) DO UPDATE SET
-			name = EXCLUDED.name,
-			current_publication_version = EXCLUDED.current_publication_version,
-			version = EXCLUDED.version,
-			updated_at = EXCLUDED.updated_at
-	`, ds.ID, ds.TenantID, ds.Code, ds.Name, ds.CurrentPublicationVersion, ds.Version, ds.CreatedAt, ds.UpdatedAt); err != nil {
-		return err
-	}
-
 	recordsJSON, err := json.Marshal(pub.Records)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mdm_publications (
-			dataset_id, publication_version, tenant_id, effective_from, effective_to,
-			content_sha256, records_json, rollback_of_version, published_by, published_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT (dataset_id, publication_version) DO NOTHING
-	`, pub.DatasetID, pub.PublicationVersion, pub.TenantID, pub.EffectiveFrom, pub.EffectiveTo,
-		pub.ContentSHA256, recordsJSON, pub.RollbackOfVersion, pub.PublishedBy, pub.PublishedAt); err != nil {
-		return err
-	}
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, ds.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mdm_datasets (id, tenant_id, code, name, current_publication_version, version, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (id) DO UPDATE SET
+				name = EXCLUDED.name,
+				current_publication_version = EXCLUDED.current_publication_version,
+				version = EXCLUDED.version,
+				updated_at = EXCLUDED.updated_at
+		`, ds.ID, ds.TenantID, ds.Code, ds.Name, ds.CurrentPublicationVersion, ds.Version, ds.CreatedAt, ds.UpdatedAt); err != nil {
+			return err
+		}
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mdm_outbox (
-			event_id, tenant_id, dataset_id, publication_version,
-			event_type, content_sha256, occurred_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (event_id) DO NOTHING
-	`, evt.EventID, evt.TenantID, evt.DatasetID, evt.PublicationVersion,
-		evt.EventType, evt.ContentSHA256, evt.OccurredAt); err != nil {
-		return err
-	}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mdm_publications (
+				dataset_id, publication_version, tenant_id, effective_from, effective_to,
+				content_sha256, records_json, rollback_of_version, published_by, published_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			ON CONFLICT (dataset_id, publication_version) DO NOTHING
+		`, pub.DatasetID, pub.PublicationVersion, pub.TenantID, pub.EffectiveFrom, pub.EffectiveTo,
+			pub.ContentSHA256, recordsJSON, pub.RollbackOfVersion, pub.PublishedBy, pub.PublishedAt); err != nil {
+			return err
+		}
 
-	return tx.Commit(ctx)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mdm_outbox (
+				event_id, tenant_id, dataset_id, publication_version,
+				event_type, content_sha256, occurred_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (event_id) DO NOTHING
+		`, evt.EventID, evt.TenantID, evt.DatasetID, evt.PublicationVersion,
+			evt.EventType, evt.ContentSHA256, evt.OccurredAt); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func (s *Store) SaveAck(ctx context.Context, ack application.ConsumerAck) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO mdm_consumer_acks (tenant_id, dataset_id, consumer_id, acknowledged_version, acked_at)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (tenant_id, dataset_id, consumer_id) DO UPDATE SET
-			acknowledged_version = EXCLUDED.acknowledged_version,
-			acked_at = EXCLUDED.acked_at
-	`, ack.TenantID, ack.DatasetID, ack.ConsumerID, ack.AcknowledgedVersion, ack.AckedAt)
-	return err
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, ack.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO mdm_consumer_acks (tenant_id, dataset_id, consumer_id, acknowledged_version, acked_at)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (tenant_id, dataset_id, consumer_id) DO UPDATE SET
+				acknowledged_version = EXCLUDED.acknowledged_version,
+				acked_at = EXCLUDED.acked_at
+		`, ack.TenantID, ack.DatasetID, ack.ConsumerID, ack.AcknowledgedVersion, ack.AckedAt)
+		return err
+	})
 }

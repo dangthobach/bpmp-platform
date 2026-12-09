@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -19,7 +20,7 @@ func (s *Store) ApplyEngineEvent(ctx context.Context, event application.EngineEv
 		// identifiers are not Case UUIDs. They are outside this projection.
 		return false, nil
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, event.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}

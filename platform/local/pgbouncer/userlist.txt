@@ -1,0 +1,15 @@
+;; Local development PgBouncer userlist (matches platform/local/init-logical-dbs.sql non-owner *_app & *_svc roles).
+;; NEVER use these local dev passwords in staging or production.
+"human_app" "human_app_local_dev"
+"human_svc" "human_svc_local_dev"
+"cfg_app" "cfg_app_local_dev"
+"cfg_svc" "cfg_svc_local_dev"
+"projection_app" "projection_app_local_dev"
+"projection_svc" "projection_svc_local_dev"
+"gov_app" "gov_app_local_dev"
+"gov_svc" "gov_svc_local_dev"
+"authz_app" "authz_app_local_dev"
+"authz_svc" "authz_svc_local_dev"
+"notification_app" "notification_app_local_dev"
+"notification_svc" "notification_svc_local_dev"
+"postgres" "postgres"

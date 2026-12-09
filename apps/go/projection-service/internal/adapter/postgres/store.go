@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 )
 
 type Store struct{ pool *pgxpool.Pool }
@@ -26,7 +27,7 @@ func (s *Store) Apply(
 	position application.KafkaPosition,
 	event application.InstanceEvent,
 ) (bool, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, event.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return false, err
 	}
@@ -157,8 +158,13 @@ func updateCheckpoint(
 }
 
 func (s *Store) Get(ctx context.Context, tenantID, instanceID string) (application.Instance, error) {
-	instance, err := scanInstance(s.pool.QueryRow(ctx, instanceSelect+`
-		WHERE tenant_id=$1 AND instance_id=$2`, tenantID, instanceID))
+	var instance application.Instance
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		instance, scanErr = scanInstance(tx.QueryRow(ctx, instanceSelect+`
+			WHERE tenant_id=$1 AND instance_id=$2`, tenantID, instanceID))
+		return scanErr
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.Instance{}, application.ErrNotFound
 	}
@@ -175,29 +181,35 @@ func (s *Store) List(
 		cursorTime = filter.After.UpdatedAt
 		cursorID = filter.After.InstanceID
 	}
-	rows, err := s.pool.Query(ctx, instanceSelect+`
-		WHERE tenant_id=$1
-		  AND ($2='' OR workflow_type=$2)
-		  AND (cardinality($3::text[])=0 OR status=ANY($3))
-		  AND ($4 OR NOT is_deleted)
-		  AND ($5::timestamptz IS NULL OR (updated_at,instance_id) < ($5,CAST($6 AS text)))
-		ORDER BY updated_at DESC,instance_id DESC
-		LIMIT $7`,
-		filter.TenantID, filter.WorkflowType, filter.Statuses, filter.IncludeDeleted,
-		cursorTime, cursorID, filter.Limit)
+	instances := make([]application.Instance, 0, filter.Limit)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, filter.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, instanceSelect+`
+			WHERE tenant_id=$1
+			  AND ($2='' OR workflow_type=$2)
+			  AND (cardinality($3::text[])=0 OR status=ANY($3))
+			  AND ($4 OR NOT is_deleted)
+			  AND ($5::timestamptz IS NULL OR (updated_at,instance_id) < ($5,CAST($6 AS text)))
+			ORDER BY updated_at DESC,instance_id DESC
+			LIMIT $7`,
+			filter.TenantID, filter.WorkflowType, filter.Statuses, filter.IncludeDeleted,
+			cursorTime, cursorID, filter.Limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			instance, scanErr := scanInstance(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			instances = append(instances, instance)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	instances := make([]application.Instance, 0, filter.Limit)
-	for rows.Next() {
-		instance, scanErr := scanInstance(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		instances = append(instances, instance)
-	}
-	return instances, rows.Err()
+	return instances, nil
 }
 
 const instanceSelect = `SELECT tenant_id,instance_id,workflow_type,workflow_version,status,

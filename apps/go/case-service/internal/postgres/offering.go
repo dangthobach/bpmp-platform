@@ -6,13 +6,14 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (s *Store) CreateOffering(ctx context.Context, offering application.ServiceOffering, initial *application.ServiceOfferingVersion, actorID string) (application.OfferingDetail, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, offering.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return application.OfferingDetail{}, err
 	}
@@ -55,113 +56,131 @@ func (s *Store) CreateOffering(ctx context.Context, offering application.Service
 }
 
 func (s *Store) ListOfferings(ctx context.Context, tenantID uuid.UUID, statusFilter, projectID string, limit int) ([]application.ServiceOffering, error) {
-	rows, err := s.pool.Query(ctx, `SELECT
-		o.tenant_id, COALESCE(o.project_id, ''), o.id, o.code, o.name, o.description, o.category_code, o.status, o.active_version_id, o.row_version, o.created_at, o.updated_at,
-		v.id, v.version_number, v.status, v.workflow_type, v.workflow_version, v.intake_form_key, v.sla_policy_ref,
-		v.intake_mode, v.mfe_remote_name, v.mfe_route_path, v.external_url, v.required_capabilities, v.icon_key, v.display_order, v.intake_config,
-		v.document_requirements, v.notification_config, v.mdm_metadata, v.created_at, v.created_by, v.published_at, COALESCE(v.published_by, '')
-		FROM service_offerings o
-		LEFT JOIN service_offering_versions v ON v.tenant_id = o.tenant_id AND v.id = o.active_version_id
-		WHERE o.tenant_id = $1 AND NOT o.is_deleted AND ($2 = '' OR o.status = $2) AND ($3 = '' OR o.project_id = $3)
-		ORDER BY COALESCE(v.display_order, 100) ASC, o.updated_at DESC, o.id DESC LIMIT $4`, tenantID, statusFilter, projectID, limit)
+	var result []application.ServiceOffering
+	err := pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT
+			o.tenant_id, COALESCE(o.project_id, ''), o.id, o.code, o.name, o.description, o.category_code, o.status, o.active_version_id, o.row_version, o.created_at, o.updated_at,
+			v.id, v.version_number, v.status, v.workflow_type, v.workflow_version, v.intake_form_key, v.sla_policy_ref,
+			v.intake_mode, v.mfe_remote_name, v.mfe_route_path, v.external_url, v.required_capabilities, v.icon_key, v.display_order, v.intake_config,
+			v.document_requirements, v.notification_config, v.mdm_metadata, v.created_at, v.created_by, v.published_at, COALESCE(v.published_by, '')
+			FROM service_offerings o
+			LEFT JOIN service_offering_versions v ON v.tenant_id = o.tenant_id AND v.id = o.active_version_id
+			WHERE o.tenant_id = $1 AND NOT o.is_deleted AND ($2 = '' OR o.status = $2) AND ($3 = '' OR o.project_id = $3)
+			ORDER BY COALESCE(v.display_order, 100) ASC, o.updated_at DESC, o.id DESC LIMIT $4`, tenantID, statusFilter, projectID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		result = make([]application.ServiceOffering, 0, limit)
+		for rows.Next() {
+			var o application.ServiceOffering
+			var vID *uuid.UUID
+			var vNum, vDisplayOrder *int
+			var vStatus, vWFType, vWFVer, vForm, vSLA, vIntakeMode, vMFERemote, vMFERoute, vExtURL, vIconKey, vCreatedBy, vPubBy *string
+			var vReqCaps []string
+			var vIntakeCfg, vDocs, vNotif, vMDM []byte
+			var vCreatedAt, vPubAt *time.Time
+			if err = rows.Scan(
+				&o.TenantID, &o.ProjectID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt,
+				&vID, &vNum, &vStatus, &vWFType, &vWFVer, &vForm, &vSLA,
+				&vIntakeMode, &vMFERemote, &vMFERoute, &vExtURL, &vReqCaps, &vIconKey, &vDisplayOrder, &vIntakeCfg,
+				&vDocs, &vNotif, &vMDM, &vCreatedAt, &vCreatedBy, &vPubAt, &vPubBy,
+			); err != nil {
+				return err
+			}
+			if vID != nil && vNum != nil && vStatus != nil && vWFType != nil && vWFVer != nil && vCreatedAt != nil && vCreatedBy != nil {
+				orderVal := 100
+				if vDisplayOrder != nil {
+					orderVal = *vDisplayOrder
+				}
+				o.ActiveVersion = &application.ServiceOfferingVersion{
+					TenantID:             o.TenantID,
+					ID:                   *vID,
+					OfferingID:           o.ID,
+					VersionNumber:        *vNum,
+					Status:               *vStatus,
+					WorkflowType:         *vWFType,
+					WorkflowVersion:      *vWFVer,
+					IntakeFormKey:        derefString(vForm),
+					SLAPolicyRef:         derefString(vSLA),
+					IntakeMode:           derefString(vIntakeMode),
+					MFERemoteName:        derefString(vMFERemote),
+					MFERoutePath:         derefString(vMFERoute),
+					ExternalURL:          derefString(vExtURL),
+					RequiredCapabilities: vReqCaps,
+					IconKey:              derefString(vIconKey),
+					DisplayOrder:         orderVal,
+					IntakeConfig:         vIntakeCfg,
+					DocumentRequirements: vDocs,
+					NotificationConfig:   vNotif,
+					MDMMetadata:          vMDM,
+					CreatedAt:            *vCreatedAt,
+					CreatedBy:            *vCreatedBy,
+					PublishedAt:          vPubAt,
+					PublishedBy:          derefString(vPubBy),
+				}
+			}
+			result = append(result, o)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	result := make([]application.ServiceOffering, 0, limit)
-	for rows.Next() {
-		var o application.ServiceOffering
-		var vID *uuid.UUID
-		var vNum, vDisplayOrder *int
-		var vStatus, vWFType, vWFVer, vForm, vSLA, vIntakeMode, vMFERemote, vMFERoute, vExtURL, vIconKey, vCreatedBy, vPubBy *string
-		var vReqCaps []string
-		var vIntakeCfg, vDocs, vNotif, vMDM []byte
-		var vCreatedAt, vPubAt *time.Time
-		if err = rows.Scan(
-			&o.TenantID, &o.ProjectID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt,
-			&vID, &vNum, &vStatus, &vWFType, &vWFVer, &vForm, &vSLA,
-			&vIntakeMode, &vMFERemote, &vMFERoute, &vExtURL, &vReqCaps, &vIconKey, &vDisplayOrder, &vIntakeCfg,
-			&vDocs, &vNotif, &vMDM, &vCreatedAt, &vCreatedBy, &vPubAt, &vPubBy,
-		); err != nil {
-			return nil, err
-		}
-		if vID != nil && vNum != nil && vStatus != nil && vWFType != nil && vWFVer != nil && vCreatedAt != nil && vCreatedBy != nil {
-			orderVal := 100
-			if vDisplayOrder != nil {
-				orderVal = *vDisplayOrder
-			}
-			o.ActiveVersion = &application.ServiceOfferingVersion{
-				TenantID:             o.TenantID,
-				ID:                   *vID,
-				OfferingID:           o.ID,
-				VersionNumber:        *vNum,
-				Status:               *vStatus,
-				WorkflowType:         *vWFType,
-				WorkflowVersion:      *vWFVer,
-				IntakeFormKey:        derefString(vForm),
-				SLAPolicyRef:         derefString(vSLA),
-				IntakeMode:           derefString(vIntakeMode),
-				MFERemoteName:        derefString(vMFERemote),
-				MFERoutePath:         derefString(vMFERoute),
-				ExternalURL:          derefString(vExtURL),
-				RequiredCapabilities: vReqCaps,
-				IconKey:              derefString(vIconKey),
-				DisplayOrder:         orderVal,
-				IntakeConfig:         vIntakeCfg,
-				DocumentRequirements: vDocs,
-				NotificationConfig:   vNotif,
-				MDMMetadata:          vMDM,
-				CreatedAt:            *vCreatedAt,
-				CreatedBy:            *vCreatedBy,
-				PublishedAt:          vPubAt,
-				PublishedBy:          derefString(vPubBy),
-			}
-		}
-		result = append(result, o)
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 func (s *Store) GetOfferingDetail(ctx context.Context, tenantID, offeringID uuid.UUID) (application.OfferingDetail, error) {
-	var o application.ServiceOffering
-	err := s.pool.QueryRow(ctx, `SELECT tenant_id, COALESCE(project_id, ''), id, code, name, description, category_code, status, active_version_id, row_version, created_at, updated_at
-		FROM service_offerings WHERE tenant_id = $1 AND id = $2 AND NOT is_deleted`, tenantID, offeringID).Scan(
-		&o.TenantID, &o.ProjectID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.OfferingDetail{}, application.ErrNotFound
-	}
+	var detail application.OfferingDetail
+	err := pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var o application.ServiceOffering
+		err := tx.QueryRow(ctx, `SELECT tenant_id, COALESCE(project_id, ''), id, code, name, description, category_code, status, active_version_id, row_version, created_at, updated_at
+			FROM service_offerings WHERE tenant_id = $1 AND id = $2 AND NOT is_deleted`, tenantID, offeringID).Scan(
+			&o.TenantID, &o.ProjectID, &o.ID, &o.Code, &o.Name, &o.Description, &o.CategoryCode, &o.Status, &o.ActiveVersionID, &o.Version, &o.CreatedAt, &o.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT tenant_id, id, offering_id, version_number, status, workflow_type, workflow_version,
+			intake_form_key, sla_policy_ref, intake_mode, mfe_remote_name, mfe_route_path, external_url, required_capabilities, icon_key, display_order, intake_config,
+			document_requirements, notification_config, mdm_metadata, created_at, created_by, published_at, COALESCE(published_by, '')
+			FROM service_offering_versions WHERE tenant_id = $1 AND offering_id = $2 ORDER BY version_number DESC`, tenantID, offeringID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		versions := make([]application.ServiceOfferingVersion, 0)
+		for rows.Next() {
+			var v application.ServiceOfferingVersion
+			if err = rows.Scan(&v.TenantID, &v.ID, &v.OfferingID, &v.VersionNumber, &v.Status, &v.WorkflowType, &v.WorkflowVersion,
+				&v.IntakeFormKey, &v.SLAPolicyRef, &v.IntakeMode, &v.MFERemoteName, &v.MFERoutePath, &v.ExternalURL, &v.RequiredCapabilities, &v.IconKey, &v.DisplayOrder, &v.IntakeConfig,
+				&v.DocumentRequirements, &v.NotificationConfig, &v.MDMMetadata,
+				&v.CreatedAt, &v.CreatedBy, &v.PublishedAt, &v.PublishedBy); err != nil {
+				return err
+			}
+			if o.ActiveVersionID != nil && *o.ActiveVersionID == v.ID {
+				cp := v
+				o.ActiveVersion = &cp
+			}
+			versions = append(versions, v)
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		detail = application.OfferingDetail{Offering: o, Versions: versions}
+		return nil
+	})
 	if err != nil {
 		return application.OfferingDetail{}, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT tenant_id, id, offering_id, version_number, status, workflow_type, workflow_version,
-		intake_form_key, sla_policy_ref, intake_mode, mfe_remote_name, mfe_route_path, external_url, required_capabilities, icon_key, display_order, intake_config,
-		document_requirements, notification_config, mdm_metadata, created_at, created_by, published_at, COALESCE(published_by, '')
-		FROM service_offering_versions WHERE tenant_id = $1 AND offering_id = $2 ORDER BY version_number DESC`, tenantID, offeringID)
-	if err != nil {
-		return application.OfferingDetail{}, err
-	}
-	defer rows.Close()
-	versions := make([]application.ServiceOfferingVersion, 0)
-	for rows.Next() {
-		var v application.ServiceOfferingVersion
-		if err = rows.Scan(&v.TenantID, &v.ID, &v.OfferingID, &v.VersionNumber, &v.Status, &v.WorkflowType, &v.WorkflowVersion,
-			&v.IntakeFormKey, &v.SLAPolicyRef, &v.IntakeMode, &v.MFERemoteName, &v.MFERoutePath, &v.ExternalURL, &v.RequiredCapabilities, &v.IconKey, &v.DisplayOrder, &v.IntakeConfig,
-			&v.DocumentRequirements, &v.NotificationConfig, &v.MDMMetadata,
-			&v.CreatedAt, &v.CreatedBy, &v.PublishedAt, &v.PublishedBy); err != nil {
-			return application.OfferingDetail{}, err
-		}
-		if o.ActiveVersionID != nil && *o.ActiveVersionID == v.ID {
-			cp := v
-			o.ActiveVersion = &cp
-		}
-		versions = append(versions, v)
-	}
-	return application.OfferingDetail{Offering: o, Versions: versions}, rows.Err()
+	return detail, nil
 }
 
 func (s *Store) CreateOfferingVersion(ctx context.Context, version application.ServiceOfferingVersion) (application.ServiceOfferingVersion, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, version.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return application.ServiceOfferingVersion{}, err
 	}
@@ -201,7 +220,7 @@ func (s *Store) CreateOfferingVersion(ctx context.Context, version application.S
 }
 
 func (s *Store) PublishOfferingVersion(ctx context.Context, tenantID, offeringID, versionID uuid.UUID, actorID string, now time.Time) (application.ServiceOfferingVersion, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return application.ServiceOfferingVersion{}, err
 	}
@@ -247,7 +266,7 @@ func (s *Store) PublishOfferingVersion(ctx context.Context, tenantID, offeringID
 }
 
 func (s *Store) RetireOfferingVersion(ctx context.Context, tenantID, offeringID, versionID uuid.UUID, actorID string, now time.Time) (application.ServiceOfferingVersion, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return application.ServiceOfferingVersion{}, err
 	}
@@ -283,15 +302,17 @@ func (s *Store) RetireOfferingVersion(ctx context.Context, tenantID, offeringID,
 
 func (s *Store) GetOfferingVersion(ctx context.Context, tenantID, versionID uuid.UUID) (application.ServiceOfferingVersion, error) {
 	var v application.ServiceOfferingVersion
-	err := s.pool.QueryRow(ctx, `SELECT tenant_id, id, offering_id, version_number, status, workflow_type, workflow_version,
-		intake_form_key, sla_policy_ref, intake_mode, mfe_remote_name, mfe_route_path, external_url, required_capabilities, icon_key, display_order, intake_config,
-		document_requirements, notification_config, mdm_metadata,
-		created_at, created_by, published_at, COALESCE(published_by, '')
-		FROM service_offering_versions WHERE tenant_id = $1 AND id = $2`, tenantID, versionID).Scan(
-		&v.TenantID, &v.ID, &v.OfferingID, &v.VersionNumber, &v.Status, &v.WorkflowType, &v.WorkflowVersion,
-		&v.IntakeFormKey, &v.SLAPolicyRef, &v.IntakeMode, &v.MFERemoteName, &v.MFERoutePath, &v.ExternalURL, &v.RequiredCapabilities, &v.IconKey, &v.DisplayOrder, &v.IntakeConfig,
-		&v.DocumentRequirements, &v.NotificationConfig, &v.MDMMetadata,
-		&v.CreatedAt, &v.CreatedBy, &v.PublishedAt, &v.PublishedBy)
+	err := pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT tenant_id, id, offering_id, version_number, status, workflow_type, workflow_version,
+			intake_form_key, sla_policy_ref, intake_mode, mfe_remote_name, mfe_route_path, external_url, required_capabilities, icon_key, display_order, intake_config,
+			document_requirements, notification_config, mdm_metadata,
+			created_at, created_by, published_at, COALESCE(published_by, '')
+			FROM service_offering_versions WHERE tenant_id = $1 AND id = $2`, tenantID, versionID).Scan(
+			&v.TenantID, &v.ID, &v.OfferingID, &v.VersionNumber, &v.Status, &v.WorkflowType, &v.WorkflowVersion,
+			&v.IntakeFormKey, &v.SLAPolicyRef, &v.IntakeMode, &v.MFERemoteName, &v.MFERoutePath, &v.ExternalURL, &v.RequiredCapabilities, &v.IconKey, &v.DisplayOrder, &v.IntakeConfig,
+			&v.DocumentRequirements, &v.NotificationConfig, &v.MDMMetadata,
+			&v.CreatedAt, &v.CreatedBy, &v.PublishedAt, &v.PublishedBy)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ServiceOfferingVersion{}, application.ErrNotFound
 	}

@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) QueryEvents(ctx context.Context, query application.EventQuery) ([]application.WorkflowEvent, error) {
@@ -63,20 +65,26 @@ func (s *Store) QueryEvents(ctx context.Context, query application.EventQuery) (
 		conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
 	}
 	statement := `SELECT e.instance_id,e.event_sequence,e.event_type,e.node_id,e.actor_id,e.occurred_at,e.config_version,e.policy_version,e.is_deleted FROM workflow_event_read_models e WHERE ` + strings.Join(conditions, " AND ") + " ORDER BY " + strings.Join(orders, ",") + " LIMIT " + b.bind(query.Limit)
-	rows, err := s.pool.Query(ctx, statement, b.args...)
+	result := make([]application.WorkflowEvent, 0, query.Limit)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, query.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, statement, b.args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var event application.WorkflowEvent
+			if err = rows.Scan(&event.InstanceID, &event.Sequence, &event.EventType, &event.NodeID, &event.ActorID, &event.OccurredAt, &event.ConfigVersion, &event.PolicyVersion, &event.IsDeleted); err != nil {
+				return err
+			}
+			result = append(result, event)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := make([]application.WorkflowEvent, 0, query.Limit)
-	for rows.Next() {
-		var event application.WorkflowEvent
-		if err = rows.Scan(&event.InstanceID, &event.Sequence, &event.EventType, &event.NodeID, &event.ActorID, &event.OccurredAt, &event.ConfigVersion, &event.PolicyVersion, &event.IsDeleted); err != nil {
-			return nil, err
-		}
-		result = append(result, event)
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 var _ application.EventQueryStore = (*Store)(nil)

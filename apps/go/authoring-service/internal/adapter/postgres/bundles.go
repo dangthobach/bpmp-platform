@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -37,7 +38,7 @@ func (s *Store) Persist(ctx context.Context, tenantID string, sequence, catalogV
 	if err != nil || sequence == 0 || sequence > math.MaxInt64 || catalogVersion == 0 || catalogVersion > math.MaxInt64 || revokeEpoch > math.MaxInt64 || len(contentHash) != 32 || len(raw) == 0 || len(raw) > 16<<20 {
 		return nil, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return nil, err
 	}

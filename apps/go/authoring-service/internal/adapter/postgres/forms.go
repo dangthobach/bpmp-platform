@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -26,23 +27,27 @@ func (s *Store) ListForms(ctx context.Context, tenantID, search, pageToken strin
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(form_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, search, cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.FormDefinition, 0, limit+1)
-	for rows.Next() {
-		var f application.FormDefinition
-		var id, tid uuid.UUID
-		if err = rows.Scan(&id, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt); err != nil {
-			return nil, "", err
+	var items []application.FormDefinition
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(form_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, search, cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		f.ID = id.String()
-		f.TenantID = tid.String()
-		items = append(items, f)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.FormDefinition, 0, limit+1)
+		for rows.Next() {
+			var f application.FormDefinition
+			var id, tid uuid.UUID
+			if err = rows.Scan(&id, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt); err != nil {
+				return err
+			}
+			f.ID = id.String()
+			f.TenantID = tid.String()
+			items = append(items, f)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -63,22 +68,25 @@ func (s *Store) GetForm(ctx context.Context, tenantID, formID string) (applicati
 		return application.FormDefinition{}, application.FormDraft{}, application.ErrNotFound
 	}
 	var f application.FormDefinition
-	var fid, tid uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id).Scan(&fid, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return f, application.FormDraft{}, application.ErrNotFound
-	}
-	if err != nil {
-		return f, application.FormDraft{}, err
-	}
-	f.ID = fid.String()
-	f.TenantID = tid.String()
 	var d application.FormDraft
-	d.FormID = f.ID
-	err = s.pool.QueryRow(ctx, `SELECT revision,schema_json::text,ui_schema_json::text,validation_status,diagnostics,updated_at FROM form_drafts WHERE tenant_id=$1 AND form_id=$2`, tenant, id).Scan(&d.Revision, &d.SchemaJSON, &d.UISchemaJSON, &d.Validation, &d.Diagnostics, &d.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return f, d, application.ErrNotFound
-	}
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var fid, tid uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id).Scan(&fid, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		f.ID = fid.String()
+		f.TenantID = tid.String()
+		d.FormID = f.ID
+		err = tx.QueryRow(ctx, `SELECT revision,schema_json::text,ui_schema_json::text,validation_status,diagnostics,updated_at FROM form_drafts WHERE tenant_id=$1 AND form_id=$2`, tenant, id).Scan(&d.Revision, &d.SchemaJSON, &d.UISchemaJSON, &d.Validation, &d.Diagnostics, &d.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		return err
+	})
 	return f, d, err
 }
 
@@ -89,21 +97,24 @@ func (s *Store) GetFormByKey(ctx context.Context, tenantID, formKey string) (app
 	}
 	var f application.FormDefinition
 	var v application.FormVersion
-	var fid, tid, vid, created uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT f.id,f.tenant_id,COALESCE(f.project_id::text,''),f.form_key,f.name,f.status,f.revision,f.latest_version_id::text,f.updated_at,v.id,v.version_num,v.source_revision,v.schema_json::text,v.ui_schema_json::text,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM form_definitions f JOIN form_versions v ON v.tenant_id=f.tenant_id AND v.id=f.latest_version_id WHERE f.tenant_id=$1 AND f.form_key=$2 AND f.status='PUBLISHED' AND NOT f.is_deleted`, tenant, formKey).Scan(&fid, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt, &vid, &v.VersionNum, &v.SourceRevision, &v.SchemaJSON, &v.UISchemaJSON, &v.ContentHash, &created, &v.CreatedAt, &v.VersionTag, &v.Summary)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return f, v, application.ErrNotFound
-	}
-	if err != nil {
-		return f, v, err
-	}
-	f.ID = fid.String()
-	f.TenantID = tid.String()
-	v.ID = vid.String()
-	v.TenantID = tid.String()
-	v.FormID = f.ID
-	v.CreatedBy = created.String()
-	return f, v, nil
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var fid, tid, vid, created uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT f.id,f.tenant_id,COALESCE(f.project_id::text,''),f.form_key,f.name,f.status,f.revision,f.latest_version_id::text,f.updated_at,v.id,v.version_num,v.source_revision,v.schema_json::text,v.ui_schema_json::text,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM form_definitions f JOIN form_versions v ON v.tenant_id=f.tenant_id AND v.id=f.latest_version_id WHERE f.tenant_id=$1 AND f.form_key=$2 AND f.status='PUBLISHED' AND NOT f.is_deleted`, tenant, formKey).Scan(&fid, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt, &vid, &v.VersionNum, &v.SourceRevision, &v.SchemaJSON, &v.UISchemaJSON, &v.ContentHash, &created, &v.CreatedAt, &v.VersionTag, &v.Summary)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		f.ID = fid.String()
+		f.TenantID = tid.String()
+		v.ID = vid.String()
+		v.TenantID = tid.String()
+		v.FormID = f.ID
+		v.CreatedBy = created.String()
+		return nil
+	})
+	return f, v, err
 }
 
 func (s *Store) CreateForm(ctx context.Context, form application.FormDefinition, draft application.FormDraft, actorID, commandID, key, correlation string, digest []byte) (application.FormDefinition, application.FormDraft, bool, error) {
@@ -111,7 +122,7 @@ func (s *Store) CreateForm(ctx context.Context, form application.FormDefinition,
 	if err != nil || len(digest) != sha256.Size {
 		return form, draft, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return form, draft, false, err
 	}
@@ -179,7 +190,7 @@ func (s *Store) SaveFormDraft(ctx context.Context, tenantID string, draft applic
 	if err != nil {
 		return draft, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return draft, false, err
 	}
@@ -260,7 +271,7 @@ func (s *Store) SaveFormValidation(ctx context.Context, tenantID, formID string,
 	if err != nil {
 		return false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return false, err
 	}
@@ -325,7 +336,7 @@ func (s *Store) PublishForm(ctx context.Context, tenantID, formID string, expect
 	if err != nil {
 		return application.FormVersion{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.FormVersion{}, false, err
 	}
@@ -424,25 +435,29 @@ func (s *Store) ListFormVersions(ctx context.Context, tenantID, formID, pageToke
 	if cursor != nil {
 		before = cursor.VersionNum
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,form_id,version_num,source_revision,created_by,created_at,version_tag,summary FROM form_versions WHERE tenant_id=$1 AND form_id=$2 AND ($3::bigint IS NULL OR version_num<$3) ORDER BY version_num DESC LIMIT $4`, tenant, form, before, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.FormVersionSummary, 0, limit+1)
-	for rows.Next() {
-		var x application.FormVersionSummary
-		var id, tid, fid, actor uuid.UUID
-		if err = rows.Scan(&id, &tid, &fid, &x.VersionNum, &x.SourceRevision, &actor, &x.CreatedAt, &x.VersionTag, &x.Summary); err != nil {
-			return nil, "", err
+	var items []application.FormVersionSummary
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,form_id,version_num,source_revision,created_by,created_at,version_tag,summary FROM form_versions WHERE tenant_id=$1 AND form_id=$2 AND ($3::bigint IS NULL OR version_num<$3) ORDER BY version_num DESC LIMIT $4`, tenant, form, before, limit+1)
+		if err != nil {
+			return err
 		}
-		x.ID = id.String()
-		x.TenantID = tid.String()
-		x.FormID = fid.String()
-		x.CreatedBy = actor.String()
-		items = append(items, x)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.FormVersionSummary, 0, limit+1)
+		for rows.Next() {
+			var x application.FormVersionSummary
+			var id, tid, fid, actor uuid.UUID
+			if err = rows.Scan(&id, &tid, &fid, &x.VersionNum, &x.SourceRevision, &actor, &x.CreatedAt, &x.VersionTag, &x.Summary); err != nil {
+				return err
+			}
+			x.ID = id.String()
+			x.TenantID = tid.String()
+			x.FormID = fid.String()
+			x.CreatedBy = actor.String()
+			items = append(items, x)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -466,19 +481,22 @@ func (s *Store) GetFormVersion(ctx context.Context, tenantID, formID, versionID 
 		return application.FormVersion{}, application.ErrNotFound
 	}
 	var v application.FormVersion
-	var vid, tid, fid, actor uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT id,tenant_id,form_id,version_num,source_revision,schema_json::text,ui_schema_json::text,content_hash,created_by,created_at,version_tag,summary FROM form_versions WHERE tenant_id=$1 AND form_id=$2 AND id=$3`, tenant, form, id).Scan(&vid, &tid, &fid, &v.VersionNum, &v.SourceRevision, &v.SchemaJSON, &v.UISchemaJSON, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return v, application.ErrNotFound
-	}
-	if err != nil {
-		return v, err
-	}
-	v.ID = vid.String()
-	v.TenantID = tid.String()
-	v.FormID = fid.String()
-	v.CreatedBy = actor.String()
-	return v, nil
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var vid, tid, fid, actor uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id,tenant_id,form_id,version_num,source_revision,schema_json::text,ui_schema_json::text,content_hash,created_by,created_at,version_tag,summary FROM form_versions WHERE tenant_id=$1 AND form_id=$2 AND id=$3`, tenant, form, id).Scan(&vid, &tid, &fid, &v.VersionNum, &v.SourceRevision, &v.SchemaJSON, &v.UISchemaJSON, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		v.ID = vid.String()
+		v.TenantID = tid.String()
+		v.FormID = fid.String()
+		v.CreatedBy = actor.String()
+		return nil
+	})
+	return v, err
 }
 
 func insertFormAudit(ctx context.Context, tx pgx.Tx, tenant, form, actor, command uuid.UUID, correlation, action string, before, after []byte, at time.Time, details any) error {

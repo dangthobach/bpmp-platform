@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -29,71 +30,79 @@ func NewPGStore(pool *pgxpool.Pool) *PGStore {
 }
 
 func (p *PGStore) SaveDatasource(ctx context.Context, ds DatasourceConfig, actorID string) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO dt_datasources (
-			tenant_id, id, source_key, db_vendor, dsn_template, secret_ref,
-			max_pool_size, max_concurrent_sp, is_active, created_by, updated_by
-		) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $10)
-		ON CONFLICT (tenant_id, source_key) DO UPDATE SET
-			db_vendor = EXCLUDED.db_vendor,
-			dsn_template = EXCLUDED.dsn_template,
-			secret_ref = EXCLUDED.secret_ref,
-			max_pool_size = EXCLUDED.max_pool_size,
-			max_concurrent_sp = EXCLUDED.max_concurrent_sp,
-			is_active = EXCLUDED.is_active,
-			updated_by = EXCLUDED.updated_by,
-			updated_at = NOW(),
-			row_version = dt_datasources.row_version + 1`,
-		ds.TenantID, ds.ID, ds.SourceKey, ds.DBVendor, ds.DSNTemplate, ds.SecretRef,
-		ds.MaxPoolSize, ds.MaxConcurrentSP, ds.IsActive, actorID,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, ds.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_datasources (
+				tenant_id, id, source_key, db_vendor, dsn_template, secret_ref,
+				max_pool_size, max_concurrent_sp, is_active, created_by, updated_by
+			) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+			ON CONFLICT (tenant_id, source_key) DO UPDATE SET
+				db_vendor = EXCLUDED.db_vendor,
+				dsn_template = EXCLUDED.dsn_template,
+				secret_ref = EXCLUDED.secret_ref,
+				max_pool_size = EXCLUDED.max_pool_size,
+				max_concurrent_sp = EXCLUDED.max_concurrent_sp,
+				is_active = EXCLUDED.is_active,
+				updated_by = EXCLUDED.updated_by,
+				updated_at = NOW(),
+				row_version = dt_datasources.row_version + 1`,
+			ds.TenantID, ds.ID, ds.SourceKey, ds.DBVendor, ds.DSNTemplate, ds.SecretRef,
+			ds.MaxPoolSize, ds.MaxConcurrentSP, ds.IsActive, actorID,
+		)
+		return err
+	})
 }
 
 func (p *PGStore) SaveEntity(ctx context.Context, e EntityConfig, actorID string) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO dt_entities (
-			tenant_id, id, alias, datasource_id, schema_name, table_name,
-			cache_ttl_seconds, is_active, created_by, updated_by
-		) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $9)
-		ON CONFLICT (tenant_id, alias) DO UPDATE SET
-			datasource_id = EXCLUDED.datasource_id,
-			schema_name = EXCLUDED.schema_name,
-			table_name = EXCLUDED.table_name,
-			cache_ttl_seconds = EXCLUDED.cache_ttl_seconds,
-			is_active = EXCLUDED.is_active,
-			updated_by = EXCLUDED.updated_by,
-			updated_at = NOW(),
-			row_version = dt_entities.row_version + 1`,
-		e.TenantID, e.ID, e.Alias, e.DatasourceID, e.SchemaName, e.TableName,
-		e.CacheTTLSeconds, e.IsActive, actorID,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, e.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_entities (
+				tenant_id, id, alias, datasource_id, schema_name, table_name,
+				cache_ttl_seconds, is_active, created_by, updated_by
+			) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $9)
+			ON CONFLICT (tenant_id, alias) DO UPDATE SET
+				datasource_id = EXCLUDED.datasource_id,
+				schema_name = EXCLUDED.schema_name,
+				table_name = EXCLUDED.table_name,
+				cache_ttl_seconds = EXCLUDED.cache_ttl_seconds,
+				is_active = EXCLUDED.is_active,
+				updated_by = EXCLUDED.updated_by,
+				updated_at = NOW(),
+				row_version = dt_entities.row_version + 1`,
+			e.TenantID, e.ID, e.Alias, e.DatasourceID, e.SchemaName, e.TableName,
+			e.CacheTTLSeconds, e.IsActive, actorID,
+		)
+		return err
+	})
 }
 
 func (p *PGStore) SaveEntityPermission(ctx context.Context, perm EntityPermission, entityID, actorID string) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO dt_client_entity_permissions (
-			tenant_id, client_id, entity_id, restricted_fields, can_join, created_by
-		) VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6)
-		ON CONFLICT (tenant_id, client_id, entity_id) DO UPDATE SET
-			restricted_fields = EXCLUDED.restricted_fields,
-			can_join = EXCLUDED.can_join`,
-		perm.TenantID, perm.ClientID, entityID, perm.RestrictedFields, perm.CanJoin, actorID,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, perm.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_client_entity_permissions (
+				tenant_id, client_id, entity_id, restricted_fields, can_join, created_by
+			) VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6)
+			ON CONFLICT (tenant_id, client_id, entity_id) DO UPDATE SET
+				restricted_fields = EXCLUDED.restricted_fields,
+				can_join = EXCLUDED.can_join`,
+			perm.TenantID, perm.ClientID, entityID, perm.RestrictedFields, perm.CanJoin, actorID,
+		)
+		return err
+	})
 }
 
 func (p *PGStore) SaveJoinRule(ctx context.Context, r JoinRule, fromID, toID string) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO dt_entity_join_rules (
-			tenant_id, id, client_id, from_entity_id, to_entity_id, join_type, is_allowed
-		) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7)
-		ON CONFLICT (tenant_id, client_id, from_entity_id, to_entity_id, join_type) DO UPDATE SET
-			is_allowed = EXCLUDED.is_allowed`,
-		r.TenantID, newUUID(), r.ClientID, fromID, toID, r.JoinType, r.IsAllowed,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, r.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_entity_join_rules (
+				tenant_id, id, client_id, from_entity_id, to_entity_id, join_type, is_allowed
+			) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7)
+			ON CONFLICT (tenant_id, client_id, from_entity_id, to_entity_id, join_type) DO UPDATE SET
+				is_allowed = EXCLUDED.is_allowed`,
+			r.TenantID, newUUID(), r.ClientID, fromID, toID, r.JoinType, r.IsAllowed,
+		)
+		return err
+	})
 }
 
 func (p *PGStore) SaveProcedure(ctx context.Context, sp StoredProcedureConfig, actorID string) error {
@@ -101,51 +110,57 @@ func (p *PGStore) SaveProcedure(ctx context.Context, sp StoredProcedureConfig, a
 	if err != nil {
 		return err
 	}
-	_, err = p.pool.Exec(ctx, `
-		INSERT INTO dt_stored_procedures (
-			tenant_id, id, alias, datasource_id, schema_name, procedure_name, routine_type,
-			params_definition, timeout_seconds, max_rows, description, is_active, created_by, updated_by
-		) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $13)
-		ON CONFLICT (tenant_id, alias) DO UPDATE SET
-			datasource_id = EXCLUDED.datasource_id,
-			schema_name = EXCLUDED.schema_name,
-			procedure_name = EXCLUDED.procedure_name,
-			routine_type = EXCLUDED.routine_type,
-			params_definition = EXCLUDED.params_definition,
-			timeout_seconds = EXCLUDED.timeout_seconds,
-			max_rows = EXCLUDED.max_rows,
-			description = EXCLUDED.description,
-			is_active = EXCLUDED.is_active,
-			updated_by = EXCLUDED.updated_by,
-			updated_at = NOW(),
-			row_version = dt_stored_procedures.row_version + 1`,
-		sp.TenantID, sp.ID, sp.Alias, sp.DatasourceID, sp.SchemaName, sp.ProcedureName, sp.RoutineType,
-		string(paramsRaw), sp.TimeoutSeconds, sp.MaxRows, sp.Description, sp.IsActive, actorID,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, sp.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_stored_procedures (
+				tenant_id, id, alias, datasource_id, schema_name, procedure_name, routine_type,
+				params_definition, timeout_seconds, max_rows, description, is_active, created_by, updated_by
+			) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $13)
+			ON CONFLICT (tenant_id, alias) DO UPDATE SET
+				datasource_id = EXCLUDED.datasource_id,
+				schema_name = EXCLUDED.schema_name,
+				procedure_name = EXCLUDED.procedure_name,
+				routine_type = EXCLUDED.routine_type,
+				params_definition = EXCLUDED.params_definition,
+				timeout_seconds = EXCLUDED.timeout_seconds,
+				max_rows = EXCLUDED.max_rows,
+				description = EXCLUDED.description,
+				is_active = EXCLUDED.is_active,
+				updated_by = EXCLUDED.updated_by,
+				updated_at = NOW(),
+				row_version = dt_stored_procedures.row_version + 1`,
+			sp.TenantID, sp.ID, sp.Alias, sp.DatasourceID, sp.SchemaName, sp.ProcedureName, sp.RoutineType,
+			string(paramsRaw), sp.TimeoutSeconds, sp.MaxRows, sp.Description, sp.IsActive, actorID,
+		)
+		return err
+	})
 }
 
 func (p *PGStore) SaveProcedurePermission(ctx context.Context, tenantID, clientID, procID, actorID string) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO dt_client_procedure_permissions (tenant_id, client_id, procedure_id, created_by)
-		VALUES ($1::uuid, $2, $3::uuid, $4)
-		ON CONFLICT (tenant_id, client_id, procedure_id) DO NOTHING`,
-		tenantID, clientID, procID, actorID,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_client_procedure_permissions (tenant_id, client_id, procedure_id, created_by)
+			VALUES ($1::uuid, $2, $3::uuid, $4)
+			ON CONFLICT (tenant_id, client_id, procedure_id) DO NOTHING`,
+			tenantID, clientID, procID, actorID,
+		)
+		return err
+	})
 }
 
 func (p *PGStore) AppendAudit(ctx context.Context, rec AuditRecord) error {
 	paramsRaw, _ := json.Marshal(rec.SanitizedParams)
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO dt_query_audit_log (
-			tenant_id, id, request_id, client_id, event_type, target_alias,
-			sanitized_params, returned_rows, execution_time_ms, cache_hit, status, error_code, occurred_at
-		) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13)`,
-		rec.TenantID, rec.ID, rec.RequestID, rec.ClientID, rec.EventType, rec.TargetAlias,
-		string(paramsRaw), rec.ReturnedRows, rec.ExecutionTimeMs, rec.CacheHit, rec.Status, rec.ErrorCode, rec.OccurredAt,
-	)
-	return err
+	return pgtenant.WithPgxTenantTx(ctx, p.pool, rec.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO dt_query_audit_log (
+				tenant_id, id, request_id, client_id, event_type, target_alias,
+				sanitized_params, returned_rows, execution_time_ms, cache_hit, status, error_code, occurred_at
+			) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13)`,
+			rec.TenantID, rec.ID, rec.RequestID, rec.ClientID, rec.EventType, rec.TargetAlias,
+			string(paramsRaw), rec.ReturnedRows, rec.ExecutionTimeMs, rec.CacheHit, rec.Status, rec.ErrorCode, rec.OccurredAt,
+		)
+		return err
+	})
 }
 
 // PGReadOnlyExecutor executes translated read-only SQL queries against an external PostgreSQL pool.

@@ -8,6 +8,8 @@ import (
 
 	"github.com/dangthobach/bpmp-platform/apps/go/document-adapter/internal/application"
 	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -54,15 +56,17 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) AppendOutbox(ctx context.Context, evt application.OutboxEvent) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO document_outbox (
-			event_id, tenant_id, aggregate_type, aggregate_id, aggregate_version,
-			event_type, correlation_id, payload_json, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
-		ON CONFLICT (event_id) DO NOTHING
-	`, evt.EventID, evt.TenantID, evt.AggregateType, evt.AggregateID, evt.AggregateVersion,
-		evt.EventType, evt.CorrelationID, evt.PayloadJSON, evt.OccurredAt)
-	return err
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, evt.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO document_outbox (
+				event_id, tenant_id, aggregate_type, aggregate_id, aggregate_version,
+				event_type, correlation_id, payload_json, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+			ON CONFLICT (event_id) DO NOTHING
+		`, evt.EventID, evt.TenantID, evt.AggregateType, evt.AggregateID, evt.AggregateVersion,
+			evt.EventType, evt.CorrelationID, evt.PayloadJSON, evt.OccurredAt)
+		return err
+	})
 }
 
 func (s *Store) FetchUnpublished(ctx context.Context, limit int) ([]odsruntime.OutboxEnvelope, error) {
@@ -153,48 +157,54 @@ func (s *Store) LoadAll(ctx context.Context) ([]application.UploadSession, []app
 }
 
 func (s *Store) UpsertUploadSession(ctx context.Context, session application.UploadSession) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO document_upload_sessions (
-			id, tenant_id, owner_ref_type, owner_ref_id, file_name, declared_mime, declared_size_bytes,
-			quarantine_object_key, status, version, expires_at, created_by, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-		ON CONFLICT (id) DO UPDATE SET
-			status = EXCLUDED.status,
-			version = EXCLUDED.version,
-			updated_at = EXCLUDED.updated_at
-	`, session.ID, session.TenantID, session.OwnerRefType, session.OwnerRefID, session.FileName,
-		session.DeclaredMIME, session.DeclaredSizeBytes, session.QuarantineObjectKey, string(session.Status),
-		session.Version, session.ExpiresAt, session.CreatedBy, session.CreatedAt, session.UpdatedAt)
-	return err
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, session.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO document_upload_sessions (
+				id, tenant_id, owner_ref_type, owner_ref_id, file_name, declared_mime, declared_size_bytes,
+				quarantine_object_key, status, version, expires_at, created_by, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			ON CONFLICT (id) DO UPDATE SET
+				status = EXCLUDED.status,
+				version = EXCLUDED.version,
+				updated_at = EXCLUDED.updated_at
+		`, session.ID, session.TenantID, session.OwnerRefType, session.OwnerRefID, session.FileName,
+			session.DeclaredMIME, session.DeclaredSizeBytes, session.QuarantineObjectKey, string(session.Status),
+			session.Version, session.ExpiresAt, session.CreatedBy, session.CreatedAt, session.UpdatedAt)
+		return err
+	})
 }
 
 func (s *Store) UpsertDocument(ctx context.Context, doc application.Document) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO documents (
-			id, tenant_id, upload_session_id, owner_ref_type, owner_ref_id, file_name, mime_type, size_bytes,
-			content_sha256, storage_object_key, status, legal_hold, retention_until, ocr_status, version,
-			created_by, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-		ON CONFLICT (id) DO UPDATE SET
-			storage_object_key = EXCLUDED.storage_object_key,
-			status = EXCLUDED.status,
-			legal_hold = EXCLUDED.legal_hold,
-			retention_until = EXCLUDED.retention_until,
-			ocr_status = EXCLUDED.ocr_status,
-			version = EXCLUDED.version,
-			updated_at = EXCLUDED.updated_at
-	`, doc.ID, doc.TenantID, doc.UploadSessionID, doc.OwnerRefType, doc.OwnerRefID, doc.FileName,
-		doc.MIMEType, doc.SizeBytes, doc.ContentSHA256, doc.StorageKey, string(doc.Status),
-		doc.LegalHold, doc.RetentionUntil, doc.OCRStatus, doc.Version, doc.CreatedBy, doc.CreatedAt, doc.UpdatedAt)
-	return err
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, doc.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO documents (
+				id, tenant_id, upload_session_id, owner_ref_type, owner_ref_id, file_name, mime_type, size_bytes,
+				content_sha256, storage_object_key, status, legal_hold, retention_until, ocr_status, version,
+				created_by, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+			ON CONFLICT (id) DO UPDATE SET
+				storage_object_key = EXCLUDED.storage_object_key,
+				status = EXCLUDED.status,
+				legal_hold = EXCLUDED.legal_hold,
+				retention_until = EXCLUDED.retention_until,
+				ocr_status = EXCLUDED.ocr_status,
+				version = EXCLUDED.version,
+				updated_at = EXCLUDED.updated_at
+		`, doc.ID, doc.TenantID, doc.UploadSessionID, doc.OwnerRefType, doc.OwnerRefID, doc.FileName,
+			doc.MIMEType, doc.SizeBytes, doc.ContentSHA256, doc.StorageKey, string(doc.Status),
+			doc.LegalHold, doc.RetentionUntil, doc.OCRStatus, doc.Version, doc.CreatedBy, doc.CreatedAt, doc.UpdatedAt)
+		return err
+	})
 }
 
 func (s *Store) AppendAudit(ctx context.Context, rec application.AuditRecord) error {
 	detailsJSON, _ := json.Marshal(map[string]string{"details": rec.Details})
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO document_audit_log (audit_id, tenant_id, actor_id, document_id, action, correlation_id, details_json, occurred_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
-		ON CONFLICT (audit_id) DO NOTHING
-	`, rec.AuditID, rec.TenantID, rec.ActorID, rec.DocumentID, rec.Action, rec.CorrelationID, string(detailsJSON), rec.OccurredAt)
-	return err
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, rec.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO document_audit_log (audit_id, tenant_id, actor_id, document_id, action, correlation_id, details_json, occurred_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
+			ON CONFLICT (audit_id) DO NOTHING
+		`, rec.AuditID, rec.TenantID, rec.ActorID, rec.DocumentID, rec.Action, rec.CorrelationID, string(detailsJSON), rec.OccurredAt)
+		return err
+	})
 }

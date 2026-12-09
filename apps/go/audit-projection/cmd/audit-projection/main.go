@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,7 +17,10 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/audit-projection/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/audit-projection/internal/httpapi"
 	"github.com/dangthobach/bpmp-platform/apps/go/audit-projection/internal/postgres"
+	enginev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/engine/v1"
+	humanv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/human/v1"
 	"github.com/dangthobach/bpmp-platform/go/platform/odsruntime"
+	"google.golang.org/protobuf/proto"
 )
 
 func main() {
@@ -60,37 +66,23 @@ func main() {
 				Topics:   topics,
 				ClientID: "audit-projection-consumer",
 			}, func(hCtx context.Context, topic string, value []byte) error {
-				var env odsruntime.OutboxEnvelope
-				if err := json.Unmarshal(value, &env); err != nil {
+				evt, ok, err := decodeAuditKafkaRecord(topic, value)
+				if err != nil {
 					logger.Warn("skipping malformed audit envelope", "topic", topic, "error", err)
 					return nil
 				}
-				if env.TenantID == "" || env.EventID == "" {
+				if !ok {
 					return nil
-				}
-				src := env.Producer
-				if src == "" {
-					src = topic
-				}
-				evt := application.CommittedOwnerEvent{
-					EventID:       env.EventID,
-					TenantID:      env.TenantID,
-					SourceService: src,
-					AggregateType: env.AggregateType,
-					AggregateID:   env.AggregateID,
-					Action:        env.EventType,
-					ActorID:       "system:" + src,
-					CorrelationID: env.CorrelationID,
-					OccurredAt:    env.OccurredAt,
-				}
-				if evt.OccurredAt.IsZero() {
-					evt.OccurredAt = time.Now().UTC()
 				}
 				inserted, err := svc.Ingest(hCtx, evt)
 				if err != nil {
 					return err
 				}
 				if inserted && pgStore != nil {
+					redacted := evt.Metadata
+					if redacted == nil {
+						redacted = map[string]string{}
+					}
 					return pgStore.UpsertEntry(hCtx, application.ProjectedEntry{
 						EventID:              evt.EventID,
 						TenantID:             evt.TenantID,
@@ -101,7 +93,8 @@ func main() {
 						ActorID:              evt.ActorID,
 						CorrelationID:        evt.CorrelationID,
 						OccurredAt:           evt.OccurredAt,
-						RedactedMetadata:     map[string]string{},
+						RedactedMetadata:     redacted,
+						LegalHold:            evt.LegalHold,
 						ProjectionGeneration: 1,
 					})
 				}
@@ -164,4 +157,127 @@ func splitNonEmpty(raw string) []string {
 		}
 	}
 	return out
+}
+
+// decodeAuditKafkaRecord decodes either a JSON odsruntime.OutboxEnvelope or a Protobuf
+// Engine EventEnvelope / Human WorkItemChangedEvent into a CommittedOwnerEvent.
+func decodeAuditKafkaRecord(topic string, value []byte) (application.CommittedOwnerEvent, bool, error) {
+	trimmed := bytes.TrimSpace(value)
+	if len(trimmed) == 0 {
+		return application.CommittedOwnerEvent{}, false, errors.New("empty audit kafka payload")
+	}
+
+	if trimmed[0] == '{' {
+		var env odsruntime.OutboxEnvelope
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return application.CommittedOwnerEvent{}, false, fmt.Errorf("decode json audit envelope: %w", err)
+		}
+		if env.TenantID == "" || env.EventID == "" {
+			return application.CommittedOwnerEvent{}, false, nil
+		}
+		src := env.Producer
+		if src == "" {
+			src = topic
+		}
+		evt := application.CommittedOwnerEvent{
+			EventID:       env.EventID,
+			TenantID:      env.TenantID,
+			SourceService: src,
+			AggregateType: env.AggregateType,
+			AggregateID:   env.AggregateID,
+			Action:        env.EventType,
+			ActorID:       "system:" + src,
+			CorrelationID: env.CorrelationID,
+			OccurredAt:    env.OccurredAt,
+		}
+		if evt.OccurredAt.IsZero() {
+			evt.OccurredAt = time.Now().UTC()
+		}
+		return evt, true, nil
+	}
+
+	lowerTopic := strings.ToLower(topic)
+	preferHuman := strings.Contains(lowerTopic, "human") || strings.Contains(lowerTopic, "work-item")
+	if preferHuman {
+		if evt, ok := decodeHumanWorkItemProtobuf(value); ok {
+			return evt, true, nil
+		}
+		if evt, ok := decodeEngineEventProtobuf(value); ok {
+			return evt, true, nil
+		}
+	} else {
+		if evt, ok := decodeEngineEventProtobuf(value); ok {
+			return evt, true, nil
+		}
+		if evt, ok := decodeHumanWorkItemProtobuf(value); ok {
+			return evt, true, nil
+		}
+	}
+	return application.CommittedOwnerEvent{}, false, fmt.Errorf("malformed audit kafka payload on topic %q", topic)
+}
+
+func decodeEngineEventProtobuf(value []byte) (application.CommittedOwnerEvent, bool) {
+	var envelope enginev1.EventEnvelope
+	if err := proto.Unmarshal(value, &envelope); err != nil {
+		return application.CommittedOwnerEvent{}, false
+	}
+	meta := envelope.GetMetadata()
+	if meta == nil || meta.GetTenantId() == "" || meta.GetEventId() == "" || envelope.GetEvent() == nil {
+		return application.CommittedOwnerEvent{}, false
+	}
+	action := "engine_event"
+	if oneof := envelope.ProtoReflect().Descriptor().Oneofs().ByName("event"); oneof != nil {
+		if fd := envelope.ProtoReflect().WhichOneof(oneof); fd != nil {
+			action = string(fd.Name())
+		}
+	}
+	actorID := meta.GetActorId()
+	if actorID == "" {
+		actorID = "system:workflow-engine"
+	}
+	occurredAt := time.Now().UTC()
+	if ms := meta.GetOccurredAtEpochMs(); ms > 0 {
+		occurredAt = time.UnixMilli(int64(ms)).UTC()
+	}
+	var metadata map[string]string
+	if v := meta.GetWorkflowVersion(); v != "" {
+		metadata = map[string]string{"version": v}
+	}
+	return application.CommittedOwnerEvent{
+		EventID:       meta.GetEventId(),
+		TenantID:      meta.GetTenantId(),
+		SourceService: "workflow-engine",
+		AggregateType: "WorkflowInstance",
+		AggregateID:   meta.GetInstanceId(),
+		Action:        action,
+		ActorID:       actorID,
+		CorrelationID: meta.GetCorrelationId(),
+		OccurredAt:    occurredAt,
+		Metadata:      metadata,
+	}, true
+}
+
+func decodeHumanWorkItemProtobuf(value []byte) (application.CommittedOwnerEvent, bool) {
+	var event humanv1.WorkItemChangedEvent
+	if err := proto.Unmarshal(value, &event); err != nil {
+		return application.CommittedOwnerEvent{}, false
+	}
+	if event.GetTenantId() == "" || event.GetEventId() == "" || event.GetWorkItemId() == "" || event.GetAction() == "" {
+		return application.CommittedOwnerEvent{}, false
+	}
+	occurredAt := time.Now().UTC()
+	if ms := event.GetOccurredAtEpochMs(); ms > 0 {
+		occurredAt = time.UnixMilli(int64(ms)).UTC()
+	}
+	return application.CommittedOwnerEvent{
+		EventID:       event.GetEventId(),
+		TenantID:      event.GetTenantId(),
+		SourceService: "human-runtime",
+		AggregateType: "WorkItem",
+		AggregateID:   event.GetWorkItemId(),
+		Action:        event.GetAction(),
+		ActorID:       "system:human-runtime",
+		CorrelationID: event.GetCorrelationId(),
+		OccurredAt:    occurredAt,
+	}, true
 }

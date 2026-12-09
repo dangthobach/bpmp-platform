@@ -60,6 +60,8 @@ BEGIN
         RETURN;
     END IF;
 
+    PERFORM set_config('app.current_tenant', v_tnt::text, true);
+
     v_h1 := audit.append_event(v_tnt, 'txn-ci-1', 'usr-1', NULL, 'ods:invoice:read', 'urn:bpmp:ci:ods:invoice:1', 'ALLOW', '{"k":"v1"}'::jsonb);
     v_h2 := audit.append_event(v_tnt, 'txn-ci-2', 'usr-1', 'staff-sre-1', 'ods:invoice:read', 'urn:bpmp:ci:ods:invoice:2', 'ALLOW', '{"k":"v2"}'::jsonb);
 

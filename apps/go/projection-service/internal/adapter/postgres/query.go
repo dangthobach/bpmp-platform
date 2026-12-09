@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 )
 
 var validCustomAttrKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`)
@@ -38,48 +40,54 @@ func (s *Store) queryProcesses(ctx context.Context, query application.ProcessQue
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, statement, arguments...)
+	processes := make([]application.CompletedProcess, 0, query.Limit)
+	err = pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, query.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, statement, arguments...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var process application.CompletedProcess
+			var duration, eventCount int64
+			err = rows.Scan(
+				&process.Instance.TenantID, &process.Instance.InstanceID,
+				&process.Instance.WorkflowType, &process.Instance.WorkflowVersion,
+				&process.Instance.Status, &process.Instance.ActiveNodeID,
+				&process.Instance.LastEventSequence, &process.Instance.StartedAt,
+				&process.Instance.UpdatedAt, &process.Instance.CompletedAt,
+				&process.Instance.ConfigVersion, &process.Instance.PolicyVersion,
+				&process.Instance.InitiatorActorID, &process.Instance.IsDeleted,
+				&process.Instance.Version, &process.Instance.RecordCode, &process.Instance.CustomAttributesJSON, &process.Instance.ProjectID,
+				&duration, &eventCount,
+			)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			if duration < 0 || eventCount < 0 {
+				rows.Close()
+				return errors.New("completed process aggregate is invalid")
+			}
+			process.DurationMS = uint64(duration)
+			process.EventCount = uint64(eventCount)
+			processes = append(processes, process)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if query.ExpandEvents != nil && len(processes) != 0 {
+			return s.loadExpandedEvents(ctx, tx, query, processes)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	processes := make([]application.CompletedProcess, 0, query.Limit)
-	for rows.Next() {
-		var process application.CompletedProcess
-		var duration, eventCount int64
-		err = rows.Scan(
-			&process.Instance.TenantID, &process.Instance.InstanceID,
-			&process.Instance.WorkflowType, &process.Instance.WorkflowVersion,
-			&process.Instance.Status, &process.Instance.ActiveNodeID,
-			&process.Instance.LastEventSequence, &process.Instance.StartedAt,
-			&process.Instance.UpdatedAt, &process.Instance.CompletedAt,
-			&process.Instance.ConfigVersion, &process.Instance.PolicyVersion,
-			&process.Instance.InitiatorActorID, &process.Instance.IsDeleted,
-			&process.Instance.Version, &process.Instance.RecordCode, &process.Instance.CustomAttributesJSON, &process.Instance.ProjectID,
-			&duration, &eventCount,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if duration < 0 || eventCount < 0 {
-			return nil, errors.New("completed process aggregate is invalid")
-		}
-		process.DurationMS = uint64(duration)
-		process.EventCount = uint64(eventCount)
-		processes = append(processes, process)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	if query.ExpandEvents != nil && len(processes) != 0 {
-		if err = s.loadExpandedEvents(ctx, query, processes); err != nil {
-			return nil, err
-		}
 	}
 	return processes, nil
 }
 
-func (s *Store) loadExpandedEvents(ctx context.Context, query application.ProcessQuery, processes []application.CompletedProcess) error {
+func (s *Store) loadExpandedEvents(ctx context.Context, tx pgx.Tx, query application.ProcessQuery, processes []application.CompletedProcess) error {
 	instanceIDs := make([]string, 0, len(processes))
 	byID := make(map[string]int, len(processes))
 	for index := range processes {
@@ -102,7 +110,7 @@ func (s *Store) loadExpandedEvents(ctx context.Context, query application.Proces
 		FROM (SELECT e.*,ROW_NUMBER() OVER(PARTITION BY e.instance_id ORDER BY e.event_sequence DESC) AS expansion_rank
 		FROM workflow_event_read_models e WHERE ` + strings.Join(conditions, " AND ") + `) expanded
 		WHERE expansion_rank<=` + limit + ` ORDER BY instance_id,event_sequence DESC`
-	rows, err := s.pool.Query(ctx, statement, builder.args...)
+	rows, err := tx.Query(ctx, statement, builder.args...)
 	if err != nil {
 		return err
 	}

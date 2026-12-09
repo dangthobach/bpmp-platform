@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,7 +25,7 @@ func New(pool *pgxpool.Pool) (*Store, error) {
 
 func (s *Store) Create(ctx context.Context, command application.CreateCommand) (result application.CreateResult, err error) {
 	request := command.Request
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, request.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return result, err
 	}
@@ -102,7 +103,13 @@ func (s *Store) Create(ctx context.Context, command application.CreateCommand) (
 }
 
 func (s *Store) Get(ctx context.Context, tenantID, caseID uuid.UUID) (application.Case, error) {
-	return get(ctx, s.pool, tenantID, caseID)
+	var value application.Case
+	err := pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var getErr error
+		value, getErr = get(ctx, tx, tenantID, caseID)
+		return getErr
+	})
+	return value, err
 }
 
 type queryRow interface {

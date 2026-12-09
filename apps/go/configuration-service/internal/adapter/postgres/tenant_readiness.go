@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/configuration-service/internal/domain"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 )
 
 type TenantLifecycle struct {
@@ -39,7 +40,7 @@ func (s *Store) ApplyTenantLifecycle(
 		now.IsZero() {
 		return false, errors.New("tenant lifecycle event is invalid")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, event.TenantID, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}

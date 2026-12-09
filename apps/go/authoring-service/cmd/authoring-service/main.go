@@ -31,6 +31,7 @@ import (
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/adapter/identity"
 	postgresadapter "github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/adapter/postgres"
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/decision"
 	authoringv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/authoring/v1"
 	compilerv1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/compiler/v1"
 	enginev1 "github.com/dangthobach/bpmp-platform/go/contracts/gen/bpmp/engine/v1"
@@ -44,9 +45,10 @@ import (
 )
 
 type config struct {
-	ListenAddress  string `json:"listen_address"`
-	HealthAddress  string `json:"health_address"`
-	PostgresDSN    string `json:"postgres_dsn"`
+	ListenAddress       string `json:"listen_address"`
+	HealthAddress       string `json:"health_address"`
+	DecisionHTTPAddress string `json:"decision_http_address,omitempty"`
+	PostgresDSN         string `json:"postgres_dsn"`
 	ApplyMigration bool   `json:"apply_migration"`
 	MigrationPath  string `json:"migration_path"`
 	ManifestPath   string `json:"owner_manifest_path"`
@@ -312,7 +314,22 @@ func run(path string) error {
 		_, _ = writer.Write([]byte("ready"))
 	})
 	healthServer := &http.Server{Addr: config.HealthAddress, Handler: health, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 30 * time.Second}
-	errorsCh := make(chan error, 4)
+	errorsCh := make(chan error, 5)
+	var decisionServer *http.Server
+	if config.DecisionHTTPAddress != "" {
+		decisionServer = newDecisionHTTPServer(config.DecisionHTTPAddress, pool, serverTLS.Clone())
+		go func() {
+			var serveErr error
+			if decisionServer.TLSConfig != nil {
+				serveErr = decisionServer.ListenAndServeTLS("", "")
+			} else {
+				serveErr = decisionServer.ListenAndServe()
+			}
+			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				errorsCh <- fmt.Errorf("decision HTTP server: %w", serveErr)
+			}
+		}()
+	}
 	go func() {
 		if serveErr := grpcServer.Serve(listener); serveErr != nil {
 			errorsCh <- serveErr
@@ -329,7 +346,7 @@ func run(path string) error {
 	go func() {
 		errorsCh <- service.RunRuntimeDeploymentWorker(ctx, instanceID, 500*time.Millisecond, 30*time.Second)
 	}()
-	slog.Info("Authoring service started", "instance_id", instanceID, "listen", config.ListenAddress)
+	slog.Info("Authoring service started", "instance_id", instanceID, "listen", config.ListenAddress, "decision_http", config.DecisionHTTPAddress)
 	select {
 	case <-ctx.Done():
 	case err = <-errorsCh:
@@ -341,10 +358,29 @@ func run(path string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = healthServer.Shutdown(shutdownCtx)
+	if decisionServer != nil {
+		_ = decisionServer.Shutdown(shutdownCtx)
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	return nil
+}
+
+func newDecisionHTTPServer(addr string, pool *pgxpool.Pool, tlsCfg *tls.Config) *http.Server {
+	rt := decision.NewRuntimeService()
+	if pool != nil {
+		rt.SetPersistence(decision.NewPGStore(pool))
+	}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           decision.NewHTTPHandler(rt).Routes(),
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 }
 
 func loadConfig(path string) (config, error) {
@@ -371,6 +407,15 @@ func loadConfig(path string) (config, error) {
 	}
 	if _, _, err = net.SplitHostPort(value.HealthAddress); err != nil {
 		return value, err
+	}
+	value.DecisionHTTPAddress = strings.TrimSpace(value.DecisionHTTPAddress)
+	if value.DecisionHTTPAddress == "" {
+		value.DecisionHTTPAddress = strings.TrimSpace(os.Getenv("AUTHORING_DECISION_HTTP_ADDR"))
+	}
+	if value.DecisionHTTPAddress != "" {
+		if _, _, err = net.SplitHostPort(value.DecisionHTTPAddress); err != nil {
+			return value, fmt.Errorf("invalid decision_http_address: %w", err)
+		}
 	}
 	if value.JWT.MaxTokenBytes <= 0 || value.JWT.MaxJWKSKeys <= 0 || value.JWT.MaxRoles <= 0 || value.JWT.MaxCapabilities <= 0 || value.JWT.WorkloadID == "" || len(value.JWT.InternalProofKeys) == 0 || len(value.JWT.Issuers) == 0 || len(value.JWT.Audiences) == 0 || len(value.JWT.Algorithms) == 0 || len(value.Authz.SigningKeys) == 0 {
 		return value, errors.New("authoring identity or Authz trust configuration is incomplete")
@@ -467,14 +512,22 @@ func applyMigration(ctx context.Context, pool *pgxpool.Pool, path string) error 
 	defer func() {
 		_, _ = connection.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext('authoring-service-migrations'))`)
 	}()
-	migrations := []struct{ version, file string }{
-		{"001_process_model_drafts", "001_process_model_drafts.sql"},
-		{"002_decision_model_drafts", "002_decision_model_drafts.sql"},
-		{"003_process_model_versions", "003_process_model_versions.sql"},
-		{"004_decision_model_versions", "004_decision_model_versions.sql"},
-		{"005_forms", "005_forms.sql"},
-		{"006_runtime_deployments", "006_runtime_deployments.sql"},
-		{"007_runtime_deployment_worker", "007_runtime_deployment_worker.sql"},
+	migrations := []struct {
+		version  string
+		file     string
+		optional bool
+	}{
+		{version: "001_process_model_drafts", file: "001_process_model_drafts.sql"},
+		{version: "002_decision_model_drafts", file: "002_decision_model_drafts.sql"},
+		{version: "003_process_model_versions", file: "003_process_model_versions.sql"},
+		{version: "004_decision_model_versions", file: "004_decision_model_versions.sql"},
+		{version: "005_forms", file: "005_forms.sql"},
+		{version: "006_runtime_deployments", file: "006_runtime_deployments.sql"},
+		{version: "007_runtime_deployment_worker", file: "007_runtime_deployment_worker.sql"},
+		{version: "008_decision_runtime", file: "008_decision_runtime.sql", optional: true},
+		{version: "009_projects_and_keyword_profiles", file: "009_projects_and_keyword_profiles.sql", optional: true},
+		{version: "010_audit_truncate_triggers", file: "010_audit_truncate_triggers.sql", optional: true},
+		{version: "011_force_rls", file: "011_force_rls.sql", optional: true},
 	}
 	for _, migration := range migrations {
 		var applied bool
@@ -486,6 +539,9 @@ func applyMigration(ctx context.Context, pool *pgxpool.Pool, path string) error 
 		}
 		raw, readErr := os.ReadFile(filepath.Join(root, migration.file))
 		if readErr != nil {
+			if migration.optional && errors.Is(readErr, os.ErrNotExist) {
+				continue
+			}
 			return fmt.Errorf("read Authoring migration %s: %w", migration.version, readErr)
 		}
 		if _, err = connection.Exec(ctx, string(raw)); err != nil {

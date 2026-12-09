@@ -12,32 +12,37 @@ import (
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/domain"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 )
 
 var validAttrKeyRegex = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`)
 
 func (s *Store) ListAssignmentGroups(ctx context.Context, tenantID string) ([]application.AssignmentGroup, error) {
-	rows, err := s.pool.Query(ctx, `SELECT candidate_group, count(*) FROM assignment_policies
-		WHERE tenant_id=$1 AND candidate_group IS NOT NULL AND NOT is_deleted
-		GROUP BY candidate_group ORDER BY candidate_group`, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	groups := make([]application.AssignmentGroup, 0)
-	for rows.Next() {
-		var group application.AssignmentGroup
-		var policyCount int64
-		if err = rows.Scan(&group.GroupID, &policyCount); err != nil {
-			return nil, err
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT candidate_group, count(*) FROM assignment_policies
+			WHERE tenant_id=$1 AND candidate_group IS NOT NULL AND NOT is_deleted
+			GROUP BY candidate_group ORDER BY candidate_group`, tenantID)
+		if err != nil {
+			return err
 		}
-		if policyCount < 0 {
-			return nil, errors.New("assignment policy count is invalid")
+		defer rows.Close()
+		for rows.Next() {
+			var group application.AssignmentGroup
+			var policyCount int64
+			if err = rows.Scan(&group.GroupID, &policyCount); err != nil {
+				return err
+			}
+			if policyCount < 0 {
+				return errors.New("assignment policy count is invalid")
+			}
+			group.PolicyCount = uint64(policyCount)
+			groups = append(groups, group)
 		}
-		group.PolicyCount = uint64(policyCount)
-		groups = append(groups, group)
-	}
-	if err = rows.Err(); err != nil {
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, err
 	}
 	return groups, nil
@@ -51,33 +56,36 @@ func (s *Store) ListAssignmentPolicies(ctx context.Context, tenantID, workflowTy
 	if cursor != nil {
 		policyRef, cursorWorkflowType, cursorWorkflowVersion, cursorNodeID = cursor.PolicyRef, cursor.WorkflowType, cursor.WorkflowVersion, cursor.NodeID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT policy_ref,workflow_type,workflow_version,node_id,COALESCE(assignee_id,''),
-		COALESCE(candidate_group,''),sla_duration_ms,COALESCE(escalation_policy_ref,''),config_version,COALESCE(project_id,''),version
-		FROM assignment_policies WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR workflow_type=$2)
-		AND ($3='' OR workflow_version=$3) AND ($4='' OR project_id=$4) AND ($5='' OR (policy_ref,workflow_type,workflow_version,node_id)>($5,$6,$7,$8))
-		ORDER BY policy_ref,workflow_type,workflow_version,node_id LIMIT $9`, tenantID, workflowType, workflowVersion, projectID,
-		policyRef, cursorWorkflowType, cursorWorkflowVersion, cursorNodeID, limit+1)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
 	policies := make([]domain.AssignmentPolicy, 0, limit+1)
-	for rows.Next() {
-		var policy domain.AssignmentPolicy
-		var slaMilliseconds int64
-		policy.TenantID = tenantID
-		if err = rows.Scan(&policy.Reference, &policy.WorkflowType, &policy.WorkflowVersion, &policy.NodeID,
-			&policy.Assignment.AssigneeID, &policy.Assignment.CandidateGroup, &slaMilliseconds,
-			&policy.EscalationPolicyRef, &policy.ConfigVersion, &policy.ProjectID, &policy.Version); err != nil {
-			return nil, nil, err
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT policy_ref,workflow_type,workflow_version,node_id,COALESCE(assignee_id,''),
+			COALESCE(candidate_group,''),sla_duration_ms,COALESCE(escalation_policy_ref,''),config_version,COALESCE(project_id,''),version
+			FROM assignment_policies WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR workflow_type=$2)
+			AND ($3='' OR workflow_version=$3) AND ($4='' OR project_id=$4) AND ($5='' OR (policy_ref,workflow_type,workflow_version,node_id)>($5,$6,$7,$8))
+			ORDER BY policy_ref,workflow_type,workflow_version,node_id LIMIT $9`, tenantID, workflowType, workflowVersion, projectID,
+			policyRef, cursorWorkflowType, cursorWorkflowVersion, cursorNodeID, limit+1)
+		if err != nil {
+			return err
 		}
-		if slaMilliseconds < 0 || slaMilliseconds > math.MaxInt64/int64(time.Millisecond) {
-			return nil, nil, errors.New("assignment policy SLA duration is invalid")
+		defer rows.Close()
+		for rows.Next() {
+			var policy domain.AssignmentPolicy
+			var slaMilliseconds int64
+			policy.TenantID = tenantID
+			if err = rows.Scan(&policy.Reference, &policy.WorkflowType, &policy.WorkflowVersion, &policy.NodeID,
+				&policy.Assignment.AssigneeID, &policy.Assignment.CandidateGroup, &slaMilliseconds,
+				&policy.EscalationPolicyRef, &policy.ConfigVersion, &policy.ProjectID, &policy.Version); err != nil {
+				return err
+			}
+			if slaMilliseconds < 0 || slaMilliseconds > math.MaxInt64/int64(time.Millisecond) {
+				return errors.New("assignment policy SLA duration is invalid")
+			}
+			policy.SLADuration = time.Duration(slaMilliseconds) * time.Millisecond
+			policies = append(policies, policy)
 		}
-		policy.SLADuration = time.Duration(slaMilliseconds) * time.Millisecond
-		policies = append(policies, policy)
-	}
-	if err = rows.Err(); err != nil {
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 	var next *application.AssignmentPolicyCursor
@@ -126,20 +134,23 @@ func (s *Store) ListWorkItems(ctx context.Context, tenantID, actorID string, gro
         ORDER BY updated_at DESC,work_item_id DESC LIMIT $%d`, workItemSelect, assignmentFilter,
 		updatedAtParameter, workItemIDParameter, limitParameter)
 	arguments = append(arguments, cursorTime, cursorID, limit+1)
-	rows, err := s.pool.Query(ctx, query, arguments...)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
 	items := make([]domain.WorkItem, 0, limit+1)
-	for rows.Next() {
-		item, scanErr := scanWorkItem(rows)
-		if scanErr != nil {
-			return nil, nil, scanErr
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, arguments...)
+		if err != nil {
+			return err
 		}
-		items = append(items, item)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			item, scanErr := scanWorkItem(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 	items, next := application.BuildWorkItemPage(items, limit)
@@ -272,10 +283,7 @@ func (s *Store) ListWorkItemsFiltered(
 	}
 
 	baseWhere := strings.Join(clauses, " AND ")
-	var totalCount int64
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM work_items WHERE "+baseWhere, args...).Scan(&totalCount); err != nil {
-		return nil, nil, 0, err
-	}
+	countArgs := append([]any(nil), args...)
 
 	sortExpr, sortCanonical, isTimestampSort := resolveWorkItemSort(filter.SortBy, nextArg)
 	sortDir := "DESC"
@@ -308,20 +316,27 @@ func (s *Store) ListWorkItemsFiltered(
 	query := fmt.Sprintf("%s WHERE %s ORDER BY %s %s, work_item_id %s LIMIT %s",
 		workItemSelect, strings.Join(pageClauses, " AND "), sortExpr, sortDir, sortDir, limitParam)
 
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	defer rows.Close()
+	var totalCount int64
 	items := make([]domain.WorkItem, 0, limit+1)
-	for rows.Next() {
-		item, scanErr := scanWorkItem(rows)
-		if scanErr != nil {
-			return nil, nil, 0, scanErr
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM work_items WHERE "+baseWhere, countArgs...).Scan(&totalCount); err != nil {
+			return err
 		}
-		items = append(items, item)
-	}
-	if err = rows.Err(); err != nil {
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item, scanErr := scanWorkItem(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, nil, 0, err
 	}
 	var next *application.PageCursor
@@ -352,197 +367,203 @@ func (s *Store) GetWorkItemFacets(
 		statusClause = "status IN ('ACTIVE','COMPLETION_REQUESTED','COMPLETED')"
 	}
 	var facets application.WorkItemFacets
-	var myCount, totalCount int64
-	err := s.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT
-			COALESCE(SUM(CASE WHEN assignee_id = $2 THEN 1 ELSE 0 END), 0),
-			COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))`, statusClause),
-		tenantID, actorID, groups,
-	).Scan(&myCount, &totalCount)
-	if err != nil {
-		return facets, err
-	}
-	if myCount > 0 {
-		facets.MyCount = uint64(myCount)
-	}
-	if totalCount > 0 {
-		facets.TotalCount = uint64(totalCount)
-	}
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var myCount, totalCount int64
+		err := tx.QueryRow(ctx, fmt.Sprintf(`
+			SELECT
+				COALESCE(SUM(CASE WHEN assignee_id = $2 THEN 1 ELSE 0 END), 0),
+				COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))`, statusClause),
+			tenantID, actorID, groups,
+		).Scan(&myCount, &totalCount)
+		if err != nil {
+			return err
+		}
+		if myCount > 0 {
+			facets.MyCount = uint64(myCount)
+		}
+		if totalCount > 0 {
+			facets.TotalCount = uint64(totalCount)
+		}
 
-	prodRows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT product_code, COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
-		  AND product_code <> ''
-		GROUP BY product_code
-		ORDER BY product_code`, statusClause),
-		tenantID, actorID, groups,
-	)
-	if err != nil {
-		return facets, err
-	}
-	defer prodRows.Close()
-	for prodRows.Next() {
-		var pc string
-		var cnt int64
-		if scanErr := prodRows.Scan(&pc, &cnt); scanErr != nil {
-			return facets, scanErr
+		prodRows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT product_code, COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+			  AND product_code <> ''
+			GROUP BY product_code
+			ORDER BY product_code`, statusClause),
+			tenantID, actorID, groups,
+		)
+		if err != nil {
+			return err
 		}
-		if cnt > 0 {
-			facets.ByProduct = append(facets.ByProduct, application.ProductFacetCount{
-				ProductCode: pc, Count: uint64(cnt),
-			})
+		for prodRows.Next() {
+			var pc string
+			var cnt int64
+			if scanErr := prodRows.Scan(&pc, &cnt); scanErr != nil {
+				prodRows.Close()
+				return scanErr
+			}
+			if cnt > 0 {
+				facets.ByProduct = append(facets.ByProduct, application.ProductFacetCount{
+					ProductCode: pc, Count: uint64(cnt),
+				})
+			}
 		}
-	}
-	if err = prodRows.Err(); err != nil {
-		return facets, err
-	}
+		prodRows.Close()
+		if err = prodRows.Err(); err != nil {
+			return err
+		}
 
-	appRows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT product_code, application_code, COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
-		  AND application_code <> ''
-		GROUP BY product_code, application_code
-		ORDER BY product_code, application_code`, statusClause),
-		tenantID, actorID, groups,
-	)
-	if err != nil {
-		return facets, err
-	}
-	defer appRows.Close()
-	for appRows.Next() {
-		var pc, ac string
-		var cnt int64
-		if scanErr := appRows.Scan(&pc, &ac, &cnt); scanErr != nil {
-			return facets, scanErr
+		appRows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT product_code, application_code, COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+			  AND application_code <> ''
+			GROUP BY product_code, application_code
+			ORDER BY product_code, application_code`, statusClause),
+			tenantID, actorID, groups,
+		)
+		if err != nil {
+			return err
 		}
-		if cnt > 0 {
-			facets.ByApplication = append(facets.ByApplication, application.ApplicationFacetCount{
-				ProductCode: pc, ApplicationCode: ac, Count: uint64(cnt),
-			})
+		for appRows.Next() {
+			var pc, ac string
+			var cnt int64
+			if scanErr := appRows.Scan(&pc, &ac, &cnt); scanErr != nil {
+				appRows.Close()
+				return scanErr
+			}
+			if cnt > 0 {
+				facets.ByApplication = append(facets.ByApplication, application.ApplicationFacetCount{
+					ProductCode: pc, ApplicationCode: ac, Count: uint64(cnt),
+				})
+			}
 		}
-	}
-	if err = appRows.Err(); err != nil {
-		return facets, err
-	}
+		appRows.Close()
+		if err = appRows.Err(); err != nil {
+			return err
+		}
 
-	wfRows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT workflow_type, COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
-		  AND workflow_type <> ''
-		GROUP BY workflow_type
-		ORDER BY workflow_type`, statusClause),
-		tenantID, actorID, groups,
-	)
-	if err != nil {
-		return facets, err
-	}
-	defer wfRows.Close()
-	for wfRows.Next() {
-		var wt string
-		var cnt int64
-		if scanErr := wfRows.Scan(&wt, &cnt); scanErr != nil {
-			return facets, scanErr
+		wfRows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT workflow_type, COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+			  AND workflow_type <> ''
+			GROUP BY workflow_type
+			ORDER BY workflow_type`, statusClause),
+			tenantID, actorID, groups,
+		)
+		if err != nil {
+			return err
 		}
-		if cnt > 0 {
-			facets.ByWorkflowType = append(facets.ByWorkflowType, application.WorkflowTypeFacetCount{WorkflowType: wt, Count: uint64(cnt)})
+		for wfRows.Next() {
+			var wt string
+			var cnt int64
+			if scanErr := wfRows.Scan(&wt, &cnt); scanErr != nil {
+				wfRows.Close()
+				return scanErr
+			}
+			if cnt > 0 {
+				facets.ByWorkflowType = append(facets.ByWorkflowType, application.WorkflowTypeFacetCount{WorkflowType: wt, Count: uint64(cnt)})
+			}
 		}
-	}
-	if err = wfRows.Err(); err != nil {
-		return facets, err
-	}
+		wfRows.Close()
+		if err = wfRows.Err(); err != nil {
+			return err
+		}
 
-	nodeRows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT workflow_type, node_id, COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
-		  AND node_id <> ''
-		GROUP BY workflow_type, node_id
-		ORDER BY workflow_type, node_id`, statusClause),
-		tenantID, actorID, groups,
-	)
-	if err != nil {
-		return facets, err
-	}
-	defer nodeRows.Close()
-	for nodeRows.Next() {
-		var wt, nid string
-		var cnt int64
-		if scanErr := nodeRows.Scan(&wt, &nid, &cnt); scanErr != nil {
-			return facets, scanErr
+		nodeRows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT workflow_type, node_id, COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+			  AND node_id <> ''
+			GROUP BY workflow_type, node_id
+			ORDER BY workflow_type, node_id`, statusClause),
+			tenantID, actorID, groups,
+		)
+		if err != nil {
+			return err
 		}
-		if cnt > 0 {
-			facets.ByNodeID = append(facets.ByNodeID, application.NodeFacetCount{WorkflowType: wt, NodeID: nid, Count: uint64(cnt)})
+		for nodeRows.Next() {
+			var wt, nid string
+			var cnt int64
+			if scanErr := nodeRows.Scan(&wt, &nid, &cnt); scanErr != nil {
+				nodeRows.Close()
+				return scanErr
+			}
+			if cnt > 0 {
+				facets.ByNodeID = append(facets.ByNodeID, application.NodeFacetCount{WorkflowType: wt, NodeID: nid, Count: uint64(cnt)})
+			}
 		}
-	}
-	if err = nodeRows.Err(); err != nil {
-		return facets, err
-	}
+		nodeRows.Close()
+		if err = nodeRows.Err(); err != nil {
+			return err
+		}
 
-	statusRows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT status, COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
-		GROUP BY status
-		ORDER BY status`, statusClause),
-		tenantID, actorID, groups,
-	)
-	if err != nil {
-		return facets, err
-	}
-	defer statusRows.Close()
-	for statusRows.Next() {
-		var st string
-		var cnt int64
-		if scanErr := statusRows.Scan(&st, &cnt); scanErr != nil {
-			return facets, scanErr
+		statusRows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT status, COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+			GROUP BY status
+			ORDER BY status`, statusClause),
+			tenantID, actorID, groups,
+		)
+		if err != nil {
+			return err
 		}
-		if cnt > 0 {
-			facets.ByStatus = append(facets.ByStatus, application.StatusFacetCount{Status: st, Count: uint64(cnt)})
+		for statusRows.Next() {
+			var st string
+			var cnt int64
+			if scanErr := statusRows.Scan(&st, &cnt); scanErr != nil {
+				statusRows.Close()
+				return scanErr
+			}
+			if cnt > 0 {
+				facets.ByStatus = append(facets.ByStatus, application.StatusFacetCount{Status: st, Count: uint64(cnt)})
+			}
 		}
-	}
-	if err = statusRows.Err(); err != nil {
-		return facets, err
-	}
+		statusRows.Close()
+		if err = statusRows.Err(); err != nil {
+			return err
+		}
 
-	projRows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT project_id, COUNT(*)
-		FROM work_items
-		WHERE tenant_id = $1 AND NOT is_deleted AND %s
-		  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
-		  AND project_id <> ''
-		GROUP BY project_id
-		ORDER BY project_id`, statusClause),
-		tenantID, actorID, groups,
-	)
-	if err != nil {
-		return facets, err
-	}
-	defer projRows.Close()
-	for projRows.Next() {
-		var pid string
-		var cnt int64
-		if scanErr := projRows.Scan(&pid, &cnt); scanErr != nil {
-			return facets, scanErr
+		projRows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT project_id, COUNT(*)
+			FROM work_items
+			WHERE tenant_id = $1 AND NOT is_deleted AND %s
+			  AND (assignee_id = $2 OR candidate_group = ANY($3::text[]))
+			  AND project_id <> ''
+			GROUP BY project_id
+			ORDER BY project_id`, statusClause),
+			tenantID, actorID, groups,
+		)
+		if err != nil {
+			return err
 		}
-		if cnt > 0 {
-			facets.ByProject = append(facets.ByProject, application.ProjectFacetCount{ProjectID: pid, Count: uint64(cnt)})
+		for projRows.Next() {
+			var pid string
+			var cnt int64
+			if scanErr := projRows.Scan(&pid, &cnt); scanErr != nil {
+				projRows.Close()
+				return scanErr
+			}
+			if cnt > 0 {
+				facets.ByProject = append(facets.ByProject, application.ProjectFacetCount{ProjectID: pid, Count: uint64(cnt)})
+			}
 		}
-	}
-	if err = projRows.Err(); err != nil {
-		return facets, err
-	}
-	return facets, nil
+		projRows.Close()
+		return projRows.Err()
+	})
+	return facets, err
 }
 
 func workItemSearchExpr(field string, nextArg func(any) string) string {
@@ -670,30 +691,32 @@ func extractWorkItemSortValue(w domain.WorkItem, canonical string) string {
 
 func (s *Store) GetCase(ctx context.Context, tenantID, caseID string) (application.CaseView, error) {
 	var c domain.Case
-	err := s.pool.QueryRow(ctx, `SELECT tenant_id,case_id,case_type,status,version,updated_at FROM human_cases WHERE tenant_id=$1 AND case_id=$2 AND NOT is_deleted`, tenantID, caseID).Scan(&c.TenantID, &c.ID, &c.CaseType, &c.Status, &c.Version, &c.UpdatedAt)
-	if err != nil {
-		return application.CaseView{}, err
-	}
 	c.Stages = map[string]domain.PlanItemStatus{}
 	c.Milestones = map[string]domain.PlanItemStatus{}
-	rows, err := s.pool.Query(ctx, `SELECT plan_item_id,plan_item_kind,status FROM human_case_plan_items WHERE tenant_id=$1 AND case_id=$2 AND NOT is_deleted ORDER BY plan_item_id`, tenantID, caseID)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT tenant_id,case_id,case_type,status,version,updated_at FROM human_cases WHERE tenant_id=$1 AND case_id=$2 AND NOT is_deleted`, tenantID, caseID).Scan(&c.TenantID, &c.ID, &c.CaseType, &c.Status, &c.Version, &c.UpdatedAt); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT plan_item_id,plan_item_kind,status FROM human_case_plan_items WHERE tenant_id=$1 AND case_id=$2 AND NOT is_deleted ORDER BY plan_item_id`, tenantID, caseID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, kind string
+			var status domain.PlanItemStatus
+			if err = rows.Scan(&id, &kind, &status); err != nil {
+				return err
+			}
+			if kind == "STAGE" {
+				c.Stages[id] = status
+			} else {
+				c.Milestones[id] = status
+			}
+		}
+		return rows.Err()
+	})
 	if err != nil {
-		return application.CaseView{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, kind string
-		var status domain.PlanItemStatus
-		if err = rows.Scan(&id, &kind, &status); err != nil {
-			return application.CaseView{}, err
-		}
-		if kind == "STAGE" {
-			c.Stages[id] = status
-		} else {
-			c.Milestones[id] = status
-		}
-	}
-	if err = rows.Err(); err != nil {
 		return application.CaseView{}, err
 	}
 	return application.CaseView{Case: c}, nil
@@ -709,23 +732,26 @@ func (s *Store) ListAuditRecords(ctx context.Context, tenantID, workItemID, case
 		cursorTime = cursor.OccurredAt
 		cursorID = cursor.AuditID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT audit_id,COALESCE(work_item_id,''),COALESCE(case_id,''),actor_id,action,occurred_at,
-		COALESCE(command_id,''),COALESCE(correlation_id,''),COALESCE(from_version,0),COALESCE(to_version,0),details
-		FROM human_audit_log WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR work_item_id=$2) AND ($3='' OR case_id=$3)
-		AND (occurred_at,audit_id)<($4,$5) ORDER BY occurred_at DESC,audit_id DESC LIMIT $6`, tenantID, workItemID, caseID, cursorTime, cursorID, limit+1)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
 	records := make([]application.AuditRecord, 0, limit+1)
-	for rows.Next() {
-		var record application.AuditRecord
-		if err = rows.Scan(&record.AuditID, &record.WorkItemID, &record.CaseID, &record.ActorID, &record.Action, &record.OccurredAt, &record.CommandID, &record.CorrelationID, &record.FromVersion, &record.ToVersion, &record.DetailsJSON); err != nil {
-			return nil, nil, err
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT audit_id,COALESCE(work_item_id,''),COALESCE(case_id,''),actor_id,action,occurred_at,
+			COALESCE(command_id,''),COALESCE(correlation_id,''),COALESCE(from_version,0),COALESCE(to_version,0),details
+			FROM human_audit_log WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR work_item_id=$2) AND ($3='' OR case_id=$3)
+			AND (occurred_at,audit_id)<($4,$5) ORDER BY occurred_at DESC,audit_id DESC LIMIT $6`, tenantID, workItemID, caseID, cursorTime, cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		records = append(records, record)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var record application.AuditRecord
+			if err = rows.Scan(&record.AuditID, &record.WorkItemID, &record.CaseID, &record.ActorID, &record.Action, &record.OccurredAt, &record.CommandID, &record.CorrelationID, &record.FromVersion, &record.ToVersion, &record.DetailsJSON); err != nil {
+				return err
+			}
+			records = append(records, record)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 	var next *application.AuditCursor

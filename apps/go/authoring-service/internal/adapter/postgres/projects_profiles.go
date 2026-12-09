@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -27,32 +28,36 @@ func (s *Store) ListProjects(ctx context.Context, tenantID, search string, inclu
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT p.id, p.tenant_id, p.project_key, p.name, p.description, p.status, p.revision,
-			(SELECT COUNT(*) FROM process_models m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.id AND NOT m.is_deleted),
-			(SELECT COUNT(*) FROM decision_models d WHERE d.tenant_id=p.tenant_id AND d.project_id=p.id AND NOT d.is_deleted),
-			(SELECT COUNT(*) FROM form_definitions f WHERE f.tenant_id=p.tenant_id AND f.project_id=p.id AND NOT f.is_deleted),
-			(SELECT COUNT(*) FROM keyword_profiles kp WHERE kp.tenant_id=p.tenant_id AND kp.project_id=p.id),
-			p.created_at, p.updated_at
-		FROM projects p
-		WHERE p.tenant_id=$1
-		  AND ($2::bool OR p.status='ACTIVE')
-		  AND ($3='' OR lower(p.name) LIKE '%'||lower($3)||'%' OR lower(p.project_key) LIKE '%'||lower($3)||'%')
-		  AND ($4::uuid IS NULL OR p.id>$4)
-		ORDER BY p.id LIMIT $5`, tenant, includeArchived, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.AuthoringProject, 0, limit+1)
-	for rows.Next() {
-		item, scanErr := scanProject(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var items []application.AuthoringProject
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT p.id, p.tenant_id, p.project_key, p.name, p.description, p.status, p.revision,
+				(SELECT COUNT(*) FROM process_models m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.id AND NOT m.is_deleted),
+				(SELECT COUNT(*) FROM decision_models d WHERE d.tenant_id=p.tenant_id AND d.project_id=p.id AND NOT d.is_deleted),
+				(SELECT COUNT(*) FROM form_definitions f WHERE f.tenant_id=p.tenant_id AND f.project_id=p.id AND NOT f.is_deleted),
+				(SELECT COUNT(*) FROM keyword_profiles kp WHERE kp.tenant_id=p.tenant_id AND kp.project_id=p.id),
+				p.created_at, p.updated_at
+			FROM projects p
+			WHERE p.tenant_id=$1
+			  AND ($2::bool OR p.status='ACTIVE')
+			  AND ($3='' OR lower(p.name) LIKE '%'||lower($3)||'%' OR lower(p.project_key) LIKE '%'||lower($3)||'%')
+			  AND ($4::uuid IS NULL OR p.id>$4)
+			ORDER BY p.id LIMIT $5`, tenant, includeArchived, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		items = append(items, item)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.AuthoringProject, 0, limit+1)
+		for rows.Next() {
+			item, scanErr := scanProject(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -72,15 +77,20 @@ func (s *Store) GetProject(ctx context.Context, tenantID, projectID string) (app
 	if err != nil {
 		return application.AuthoringProject{}, application.ErrNotFound
 	}
-	project, err := scanProject(s.pool.QueryRow(ctx, `
-		SELECT p.id, p.tenant_id, p.project_key, p.name, p.description, p.status, p.revision,
-			(SELECT COUNT(*) FROM process_models m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.id AND NOT m.is_deleted),
-			(SELECT COUNT(*) FROM decision_models d WHERE d.tenant_id=p.tenant_id AND d.project_id=p.id AND NOT d.is_deleted),
-			(SELECT COUNT(*) FROM form_definitions f WHERE f.tenant_id=p.tenant_id AND f.project_id=p.id AND NOT f.is_deleted),
-			(SELECT COUNT(*) FROM keyword_profiles kp WHERE kp.tenant_id=p.tenant_id AND kp.project_id=p.id),
-			p.created_at, p.updated_at
-		FROM projects p
-		WHERE p.tenant_id=$1 AND p.id=$2`, tenant, id))
+	var project application.AuthoringProject
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		project, scanErr = scanProject(tx.QueryRow(ctx, `
+			SELECT p.id, p.tenant_id, p.project_key, p.name, p.description, p.status, p.revision,
+				(SELECT COUNT(*) FROM process_models m WHERE m.tenant_id=p.tenant_id AND m.project_id=p.id AND NOT m.is_deleted),
+				(SELECT COUNT(*) FROM decision_models d WHERE d.tenant_id=p.tenant_id AND d.project_id=p.id AND NOT d.is_deleted),
+				(SELECT COUNT(*) FROM form_definitions f WHERE f.tenant_id=p.tenant_id AND f.project_id=p.id AND NOT f.is_deleted),
+				(SELECT COUNT(*) FROM keyword_profiles kp WHERE kp.tenant_id=p.tenant_id AND kp.project_id=p.id),
+				p.created_at, p.updated_at
+			FROM projects p
+			WHERE p.tenant_id=$1 AND p.id=$2`, tenant, id))
+		return scanErr
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.AuthoringProject{}, application.ErrNotFound
 	}
@@ -92,7 +102,7 @@ func (s *Store) CreateProject(ctx context.Context, project application.Authoring
 	if err != nil || len(digest) != sha256.Size {
 		return application.AuthoringProject{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.AuthoringProject{}, false, err
 	}
@@ -168,7 +178,7 @@ func (s *Store) UpdateProject(ctx context.Context, tenantID, projectID string, e
 	if err != nil {
 		return application.AuthoringProject{}, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.AuthoringProject{}, false, err
 	}
@@ -237,7 +247,7 @@ func (s *Store) ArchiveProject(ctx context.Context, tenantID, projectID string, 
 	if err != nil {
 		return application.AuthoringProject{}, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.AuthoringProject{}, false, err
 	}
@@ -314,25 +324,29 @@ func (s *Store) ListModelsInProject(ctx context.Context, tenantID, projectID, se
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
-		COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
-		FROM process_models WHERE tenant_id=$1 AND project_id=$2 AND NOT is_deleted
-		AND ($3='' OR lower(name) LIKE '%'||lower($3)||'%' OR lower(model_key) LIKE '%'||lower($3)||'%')
-		AND ($4::uuid IS NULL OR id>$4)
-		ORDER BY id LIMIT $5`, tenant, projUUID, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	models := make([]application.Model, 0, limit+1)
-	for rows.Next() {
-		model, scanErr := scanModel(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var models []application.Model
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
+			COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
+			FROM process_models WHERE tenant_id=$1 AND project_id=$2 AND NOT is_deleted
+			AND ($3='' OR lower(name) LIKE '%'||lower($3)||'%' OR lower(model_key) LIKE '%'||lower($3)||'%')
+			AND ($4::uuid IS NULL OR id>$4)
+			ORDER BY id LIMIT $5`, tenant, projUUID, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		models = append(models, model)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		models = make([]application.Model, 0, limit+1)
+		for rows.Next() {
+			model, scanErr := scanModel(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			models = append(models, model)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(models) <= limit {
@@ -360,20 +374,24 @@ func (s *Store) ListDecisionModelsInProject(ctx context.Context, tenantID, proje
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND project_id=$2 AND NOT is_deleted AND ($3='' OR lower(name) LIKE '%'||lower($3)||'%' OR lower(model_key) LIKE '%'||lower($3)||'%') AND ($4::uuid IS NULL OR id>$4) ORDER BY id LIMIT $5`, tenant, projUUID, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	models := make([]application.DecisionModel, 0, limit+1)
-	for rows.Next() {
-		m, scanErr := scanDecisionModel(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var models []application.DecisionModel
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND project_id=$2 AND NOT is_deleted AND ($3='' OR lower(name) LIKE '%'||lower($3)||'%' OR lower(model_key) LIKE '%'||lower($3)||'%') AND ($4::uuid IS NULL OR id>$4) ORDER BY id LIMIT $5`, tenant, projUUID, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		models = append(models, m)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		models = make([]application.DecisionModel, 0, limit+1)
+		for rows.Next() {
+			m, scanErr := scanDecisionModel(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			models = append(models, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(models) <= limit {
@@ -401,22 +419,26 @@ func (s *Store) ListFormsInProject(ctx context.Context, tenantID, projectID, sea
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND project_id=$2 AND NOT is_deleted AND ($3='' OR lower(name) LIKE '%'||lower($3)||'%' OR lower(form_key) LIKE '%'||lower($3)||'%') AND ($4::uuid IS NULL OR id>$4) ORDER BY id LIMIT $5`, tenant, projUUID, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.FormDefinition, 0, limit+1)
-	for rows.Next() {
-		var f application.FormDefinition
-		var id, tid uuid.UUID
-		if err = rows.Scan(&id, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt); err != nil {
-			return nil, "", err
+	var items []application.FormDefinition
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),form_key,name,status,revision,COALESCE(latest_version_id::text,''),updated_at FROM form_definitions WHERE tenant_id=$1 AND project_id=$2 AND NOT is_deleted AND ($3='' OR lower(name) LIKE '%'||lower($3)||'%' OR lower(form_key) LIKE '%'||lower($3)||'%') AND ($4::uuid IS NULL OR id>$4) ORDER BY id LIMIT $5`, tenant, projUUID, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		f.ID, f.TenantID = id.String(), tid.String()
-		items = append(items, f)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.FormDefinition, 0, limit+1)
+		for rows.Next() {
+			var f application.FormDefinition
+			var id, tid uuid.UUID
+			if err = rows.Scan(&id, &tid, &f.ProjectID, &f.FormKey, &f.Name, &f.Status, &f.Revision, &f.LatestVersionID, &f.UpdatedAt); err != nil {
+				return err
+			}
+			f.ID, f.TenantID = id.String(), tid.String()
+			items = append(items, f)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -455,28 +477,32 @@ func (s *Store) ListKeywordProfiles(ctx context.Context, tenantID, projectID, pr
 		}
 		modelFilter = parsed
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id,tenant_id,COALESCE(project_id::text,''),COALESCE(process_model_id::text,''),name,description,content_max_line,items,revision,created_at,updated_at
-		FROM keyword_profiles
-		WHERE tenant_id=$1
-		  AND ($2::uuid IS NULL OR project_id=$2)
-		  AND ($3::uuid IS NULL OR process_model_id=$3)
-		  AND ($4='' OR lower(name) LIKE '%'||lower($4)||'%' OR lower(description) LIKE '%'||lower($4)||'%')
-		  AND ($5::uuid IS NULL OR id>$5)
-		ORDER BY id LIMIT $6`, tenant, projFilter, modelFilter, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.KeywordProfile, 0, limit+1)
-	for rows.Next() {
-		p, scanErr := scanKeywordProfile(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var items []application.KeywordProfile
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id,tenant_id,COALESCE(project_id::text,''),COALESCE(process_model_id::text,''),name,description,content_max_line,items,revision,created_at,updated_at
+			FROM keyword_profiles
+			WHERE tenant_id=$1
+			  AND ($2::uuid IS NULL OR project_id=$2)
+			  AND ($3::uuid IS NULL OR process_model_id=$3)
+			  AND ($4='' OR lower(name) LIKE '%'||lower($4)||'%' OR lower(description) LIKE '%'||lower($4)||'%')
+			  AND ($5::uuid IS NULL OR id>$5)
+			ORDER BY id LIMIT $6`, tenant, projFilter, modelFilter, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		items = append(items, p)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.KeywordProfile, 0, limit+1)
+		for rows.Next() {
+			p, scanErr := scanKeywordProfile(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			items = append(items, p)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -496,9 +522,14 @@ func (s *Store) GetKeywordProfile(ctx context.Context, tenantID, profileID strin
 	if err != nil {
 		return application.KeywordProfile{}, application.ErrNotFound
 	}
-	p, err := scanKeywordProfile(s.pool.QueryRow(ctx, `
-		SELECT id,tenant_id,COALESCE(project_id::text,''),COALESCE(process_model_id::text,''),name,description,content_max_line,items,revision,created_at,updated_at
-		FROM keyword_profiles WHERE tenant_id=$1 AND id=$2`, tenant, id))
+	var p application.KeywordProfile
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		p, scanErr = scanKeywordProfile(tx.QueryRow(ctx, `
+			SELECT id,tenant_id,COALESCE(project_id::text,''),COALESCE(process_model_id::text,''),name,description,content_max_line,items,revision,created_at,updated_at
+			FROM keyword_profiles WHERE tenant_id=$1 AND id=$2`, tenant, id))
+		return scanErr
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.KeywordProfile{}, application.ErrNotFound
 	}
@@ -510,7 +541,7 @@ func (s *Store) CreateKeywordProfile(ctx context.Context, profile application.Ke
 	if err != nil || len(digest) != sha256.Size {
 		return application.KeywordProfile{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.KeywordProfile{}, false, err
 	}
@@ -573,7 +604,7 @@ func (s *Store) UpdateKeywordProfile(ctx context.Context, profile application.Ke
 	if err != nil {
 		return application.KeywordProfile{}, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.KeywordProfile{}, false, err
 	}
@@ -644,7 +675,7 @@ func (s *Store) DeleteKeywordProfile(ctx context.Context, tenantID, profileID, a
 	if err != nil {
 		return false, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return false, false, err
 	}
@@ -705,29 +736,33 @@ func (s *Store) ListKeywordProfileAssignments(ctx context.Context, tenantID, pro
 		}
 		profFilter = parsed
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT a.id, a.tenant_id, a.profile_id, p.name, a.scope_type, a.scope_id, a.created_at, a.updated_at
-		FROM keyword_profile_assignments a
-		JOIN keyword_profiles p ON p.tenant_id=a.tenant_id AND p.id=a.profile_id
-		WHERE a.tenant_id=$1
-		  AND ($2::uuid IS NULL OR a.profile_id=$2)
-		  AND ($3='' OR a.scope_type=$3)
-		  AND ($4='' OR lower(a.scope_id) LIKE '%'||lower($4)||'%' OR lower(p.name) LIKE '%'||lower($4)||'%')
-		  AND ($5::uuid IS NULL OR a.id>$5)
-		ORDER BY a.id LIMIT $6`, tenant, profFilter, scopeType, strings.TrimSpace(searchScopeID), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.KeywordProfileAssignment, 0, limit+1)
-	for rows.Next() {
-		item, scanErr := scanKeywordProfileAssignment(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var items []application.KeywordProfileAssignment
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT a.id, a.tenant_id, a.profile_id, p.name, a.scope_type, a.scope_id, a.created_at, a.updated_at
+			FROM keyword_profile_assignments a
+			JOIN keyword_profiles p ON p.tenant_id=a.tenant_id AND p.id=a.profile_id
+			WHERE a.tenant_id=$1
+			  AND ($2::uuid IS NULL OR a.profile_id=$2)
+			  AND ($3='' OR a.scope_type=$3)
+			  AND ($4='' OR lower(a.scope_id) LIKE '%'||lower($4)||'%' OR lower(p.name) LIKE '%'||lower($4)||'%')
+			  AND ($5::uuid IS NULL OR a.id>$5)
+			ORDER BY a.id LIMIT $6`, tenant, profFilter, scopeType, strings.TrimSpace(searchScopeID), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		items = append(items, item)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.KeywordProfileAssignment, 0, limit+1)
+		for rows.Next() {
+			item, scanErr := scanKeywordProfileAssignment(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -747,7 +782,7 @@ func (s *Store) CreateKeywordProfileAssignment(ctx context.Context, assignment a
 	if err != nil {
 		return application.KeywordProfileAssignment{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.KeywordProfileAssignment{}, false, err
 	}
@@ -818,7 +853,7 @@ func (s *Store) UpdateKeywordProfileAssignment(ctx context.Context, assignment a
 	if err != nil {
 		return application.KeywordProfileAssignment{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.KeywordProfileAssignment{}, false, err
 	}
@@ -884,7 +919,7 @@ func (s *Store) DeleteKeywordProfileAssignment(ctx context.Context, tenantID, as
 	if err != nil {
 		return false, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return false, false, err
 	}
@@ -929,76 +964,94 @@ func (s *Store) ResolveKeywordProfile(ctx context.Context, tenantID, projectID, 
 	if err != nil {
 		return application.ResolvedKeywordProfile{}, false, application.ErrInvalidArgument
 	}
-	lookup := func(scopeType string, scopeIDs []string) (application.ResolvedKeywordProfile, bool, error) {
-		filtered := make([]string, 0, len(scopeIDs))
-		for _, id := range scopeIDs {
-			trimmed := strings.TrimSpace(id)
-			if trimmed != "" {
-				filtered = append(filtered, trimmed)
+	var resolved application.ResolvedKeywordProfile
+	var matched bool
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		lookup := func(scopeType string, scopeIDs []string) (application.ResolvedKeywordProfile, bool, error) {
+			filtered := make([]string, 0, len(scopeIDs))
+			for _, id := range scopeIDs {
+				trimmed := strings.TrimSpace(id)
+				if trimmed != "" {
+					filtered = append(filtered, trimmed)
+				}
 			}
-		}
-		if len(filtered) == 0 {
-			return application.ResolvedKeywordProfile{}, false, nil
-		}
-		var matchedScopeID string
-		var p application.KeywordProfile
-		var pid, tid uuid.UUID
-		var itemsRaw []byte
-		err := s.pool.QueryRow(ctx, `
-			SELECT a.scope_id, p.id, p.tenant_id, COALESCE(p.project_id::text,''), COALESCE(p.process_model_id::text,''), p.name, p.description, p.content_max_line, p.items, p.revision, p.created_at, p.updated_at
-			FROM keyword_profile_assignments a
-			JOIN keyword_profiles p ON p.tenant_id=a.tenant_id AND p.id=a.profile_id
-			WHERE a.tenant_id=$1 AND a.scope_type=$2 AND a.scope_id = ANY($3)
-			ORDER BY a.updated_at DESC, a.id DESC
-			LIMIT 1`, tenant, scopeType, filtered).Scan(
-			&matchedScopeID, &pid, &tid, &p.ProjectID, &p.ProcessModelID, &p.Name, &p.Description, &p.ContentMaxLine, &itemsRaw, &p.Revision, &p.CreatedAt, &p.UpdatedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return application.ResolvedKeywordProfile{}, false, nil
-		}
-		if err != nil {
-			return application.ResolvedKeywordProfile{}, false, err
-		}
-		p.ID, p.TenantID = pid.String(), tid.String()
-		if len(itemsRaw) > 0 {
-			if err = json.Unmarshal(itemsRaw, &p.Items); err != nil {
+			if len(filtered) == 0 {
+				return application.ResolvedKeywordProfile{}, false, nil
+			}
+			var matchedScopeID string
+			var p application.KeywordProfile
+			var pid, tid uuid.UUID
+			var itemsRaw []byte
+			err := tx.QueryRow(ctx, `
+				SELECT a.scope_id, p.id, p.tenant_id, COALESCE(p.project_id::text,''), COALESCE(p.process_model_id::text,''), p.name, p.description, p.content_max_line, p.items, p.revision, p.created_at, p.updated_at
+				FROM keyword_profile_assignments a
+				JOIN keyword_profiles p ON p.tenant_id=a.tenant_id AND p.id=a.profile_id
+				WHERE a.tenant_id=$1 AND a.scope_type=$2 AND a.scope_id = ANY($3)
+				ORDER BY a.updated_at DESC, a.id DESC
+				LIMIT 1`, tenant, scopeType, filtered).Scan(
+				&matchedScopeID, &pid, &tid, &p.ProjectID, &p.ProcessModelID, &p.Name, &p.Description, &p.ContentMaxLine, &itemsRaw, &p.Revision, &p.CreatedAt, &p.UpdatedAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return application.ResolvedKeywordProfile{}, false, nil
+			}
+			if err != nil {
 				return application.ResolvedKeywordProfile{}, false, err
 			}
+			p.ID, p.TenantID = pid.String(), tid.String()
+			if len(itemsRaw) > 0 {
+				if err = json.Unmarshal(itemsRaw, &p.Items); err != nil {
+					return application.ResolvedKeywordProfile{}, false, err
+				}
+			}
+			return application.ResolvedKeywordProfile{Profile: p, MatchedScopeType: scopeType, MatchedScopeID: matchedScopeID}, true, nil
 		}
-		return application.ResolvedKeywordProfile{Profile: p, MatchedScopeType: scopeType, MatchedScopeID: matchedScopeID}, true, nil
-	}
 
-	// Deterministic precedence: USER > GROUP > PROCESS > PROJECT > TENANT
-	if userID != "" {
-		if res, ok, err := lookup("USER", []string{userID}); err != nil || ok {
-			return res, ok, err
+		// Deterministic precedence: USER > GROUP > PROCESS > PROJECT > TENANT
+		if userID != "" {
+			res, ok, err := lookup("USER", []string{userID})
+			if err != nil || ok {
+				resolved, matched = res, ok
+				return err
+			}
 		}
-	}
-	if len(groupIDs) > 0 {
-		if res, ok, err := lookup("GROUP", groupIDs); err != nil || ok {
-			return res, ok, err
+		if len(groupIDs) > 0 {
+			res, ok, err := lookup("GROUP", groupIDs)
+			if err != nil || ok {
+				resolved, matched = res, ok
+				return err
+			}
 		}
-	}
-	processScopes := make([]string, 0, 2)
-	if workflowType != "" {
-		processScopes = append(processScopes, workflowType)
-	}
-	if processModelID != "" {
-		processScopes = append(processScopes, processModelID)
-	}
-	if len(processScopes) > 0 {
-		if res, ok, err := lookup("PROCESS", processScopes); err != nil || ok {
-			return res, ok, err
+		processScopes := make([]string, 0, 2)
+		if workflowType != "" {
+			processScopes = append(processScopes, workflowType)
 		}
-	}
-	if projectID != "" {
-		if res, ok, err := lookup("PROJECT", []string{projectID}); err != nil || ok {
-			return res, ok, err
+		if processModelID != "" {
+			processScopes = append(processScopes, processModelID)
 		}
+		if len(processScopes) > 0 {
+			res, ok, err := lookup("PROCESS", processScopes)
+			if err != nil || ok {
+				resolved, matched = res, ok
+				return err
+			}
+		}
+		if projectID != "" {
+			res, ok, err := lookup("PROJECT", []string{projectID})
+			if err != nil || ok {
+				resolved, matched = res, ok
+				return err
+			}
+		}
+		res, ok, err := lookup("TENANT", []string{tenantID, "default"})
+		if err != nil || ok {
+			resolved, matched = res, ok
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return application.ResolvedKeywordProfile{}, false, err
 	}
-	if res, ok, err := lookup("TENANT", []string{tenantID, "default"}); err != nil || ok {
-		return res, ok, err
-	}
-	return application.ResolvedKeywordProfile{}, false, nil
+	return resolved, matched, nil
 }
 
 func scanProject(row rowScanner) (application.AuthoringProject, error) {

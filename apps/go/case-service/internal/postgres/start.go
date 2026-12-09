@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -49,7 +50,7 @@ func (s *Store) CompleteStart(ctx context.Context, job application.StartJob, now
 	if eventID == uuid.Nil || job.LeaseToken == uuid.Nil {
 		return application.ErrInvalid
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, job.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -91,7 +92,7 @@ func (s *Store) RetryStart(ctx context.Context, job application.StartJob, now, n
 	if job.LeaseToken == uuid.Nil || code == "" || len(code) > 80 {
 		return application.ErrInvalid
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, job.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return err
 	}

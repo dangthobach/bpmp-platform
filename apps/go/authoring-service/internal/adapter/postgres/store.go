@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -39,25 +40,29 @@ func (s *Store) ListModels(ctx context.Context, tenantID, search, pageToken stri
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
-		COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
-		FROM process_models WHERE tenant_id=$1 AND NOT is_deleted
-		AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%')
-		AND ($3::uuid IS NULL OR id>$3)
-		ORDER BY id LIMIT $4`, tenant, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	models := make([]application.Model, 0, limit+1)
-	for rows.Next() {
-		model, scanErr := scanModel(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var models []application.Model
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
+			COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
+			FROM process_models WHERE tenant_id=$1 AND NOT is_deleted
+			AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%')
+			AND ($3::uuid IS NULL OR id>$3)
+			ORDER BY id LIMIT $4`, tenant, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		models = append(models, model)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		models = make([]application.Model, 0, limit+1)
+		for rows.Next() {
+			model, scanErr := scanModel(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			models = append(models, model)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(models) <= limit {
@@ -78,21 +83,30 @@ func (s *Store) GetModel(ctx context.Context, tenantID, modelID string) (applica
 	if err != nil {
 		return application.Model{}, application.Draft{}, application.ErrNotFound
 	}
-	model, err := scanModel(s.pool.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
-		COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
-		FROM process_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.Model{}, application.Draft{}, application.ErrNotFound
-	}
+	var model application.Model
+	var draft application.Draft
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		model, scanErr = scanModel(tx.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,category,description,status,revision,
+			COALESCE(latest_version_id::text,''),COALESCE((SELECT v.source_revision FROM process_model_versions v WHERE v.tenant_id=process_models.tenant_id AND v.id=process_models.latest_version_id),0),created_at,updated_at,is_deleted
+			FROM process_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if scanErr != nil {
+			return scanErr
+		}
+		draft, scanErr = scanDraft(tx.QueryRow(ctx, `SELECT process_model_id,revision,COALESCE(base_version_id::text,''),bpmn_xml,
+			validation_status,diagnostics,updated_at FROM process_model_drafts WHERE tenant_id=$1 AND process_model_id=$2`, tenant, id))
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		return scanErr
+	})
 	if err != nil {
 		return application.Model{}, application.Draft{}, err
 	}
-	draft, err := scanDraft(s.pool.QueryRow(ctx, `SELECT process_model_id,revision,COALESCE(base_version_id::text,''),bpmn_xml,
-		validation_status,diagnostics,updated_at FROM process_model_drafts WHERE tenant_id=$1 AND process_model_id=$2`, tenant, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.Model{}, application.Draft{}, application.ErrNotFound
-	}
-	return model, draft, err
+	return model, draft, nil
 }
 
 func (s *Store) ListDecisionModels(ctx context.Context, tenantID, search, pageToken string, limit int) ([]application.DecisionModel, string, error) {
@@ -108,20 +122,24 @@ func (s *Store) ListDecisionModels(ctx context.Context, tenantID, search, pageTo
 	if cursor != nil {
 		cursorID = cursor.ID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, strings.TrimSpace(search), cursorID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	models := make([]application.DecisionModel, 0, limit+1)
-	for rows.Next() {
-		m, scanErr := scanDecisionModel(rows)
-		if scanErr != nil {
-			return nil, "", scanErr
+	var models []application.DecisionModel
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND NOT is_deleted AND ($2='' OR lower(name) LIKE '%'||lower($2)||'%' OR lower(model_key) LIKE '%'||lower($2)||'%') AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4`, tenant, strings.TrimSpace(search), cursorID, limit+1)
+		if err != nil {
+			return err
 		}
-		models = append(models, m)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		models = make([]application.DecisionModel, 0, limit+1)
+		for rows.Next() {
+			m, scanErr := scanDecisionModel(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			models = append(models, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(models) <= limit {
@@ -141,18 +159,27 @@ func (s *Store) GetDecisionModel(ctx context.Context, tenantID, modelID string) 
 	if err != nil {
 		return application.DecisionModel{}, application.DecisionDraft{}, application.ErrNotFound
 	}
-	model, err := scanDecisionModel(s.pool.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.DecisionModel{}, application.DecisionDraft{}, application.ErrNotFound
-	}
+	var model application.DecisionModel
+	var draft application.DecisionDraft
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		model, scanErr = scanDecisionModel(tx.QueryRow(ctx, `SELECT id,tenant_id,COALESCE(project_id::text,''),model_key,name,description,status,revision,COALESCE((SELECT v.source_revision FROM decision_model_versions v WHERE v.tenant_id=decision_models.tenant_id AND v.id=decision_models.latest_version_id),0),created_at,updated_at FROM decision_models WHERE tenant_id=$1 AND id=$2 AND NOT is_deleted`, tenant, id))
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if scanErr != nil {
+			return scanErr
+		}
+		draft, scanErr = scanDecisionDraft(tx.QueryRow(ctx, `SELECT decision_model_id,revision,dmn_xml,validation_status,diagnostics,updated_at FROM decision_model_drafts WHERE tenant_id=$1 AND decision_model_id=$2`, tenant, id))
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		return scanErr
+	})
 	if err != nil {
 		return application.DecisionModel{}, application.DecisionDraft{}, err
 	}
-	draft, err := scanDecisionDraft(s.pool.QueryRow(ctx, `SELECT decision_model_id,revision,dmn_xml,validation_status,diagnostics,updated_at FROM decision_model_drafts WHERE tenant_id=$1 AND decision_model_id=$2`, tenant, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.DecisionModel{}, application.DecisionDraft{}, application.ErrNotFound
-	}
-	return model, draft, err
+	return model, draft, nil
 }
 
 func (s *Store) CreateDecisionModel(ctx context.Context, model application.DecisionModel, draft application.DecisionDraft, actorID, commandID, idempotencyKey, correlationID string, digest []byte) (application.DecisionModel, application.DecisionDraft, bool, error) {
@@ -160,7 +187,7 @@ func (s *Store) CreateDecisionModel(ctx context.Context, model application.Decis
 	if err != nil || len(digest) != sha256.Size {
 		return application.DecisionModel{}, application.DecisionDraft{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.DecisionModel{}, application.DecisionDraft{}, false, err
 	}
@@ -231,7 +258,7 @@ func (s *Store) SaveDecisionDraft(ctx context.Context, tenantID string, draft ap
 	if err != nil {
 		return application.DecisionDraft{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.DecisionDraft{}, false, err
 	}
@@ -320,7 +347,7 @@ func (s *Store) SaveDecisionValidation(ctx context.Context, tenantID, modelID st
 	if err != nil {
 		return application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -387,7 +414,7 @@ func (s *Store) CreateModel(ctx context.Context, model application.Model, draft 
 	if err != nil || len(digest) != sha256.Size {
 		return application.Model{}, application.Draft{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.Model{}, application.Draft{}, false, err
 	}
@@ -458,7 +485,7 @@ func (s *Store) SaveDraft(ctx context.Context, tenantID string, draft applicatio
 	if err != nil {
 		return application.Draft{}, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.Draft{}, false, err
 	}
@@ -570,7 +597,7 @@ func (s *Store) SaveValidation(ctx context.Context, tenantID, modelID string, ex
 	if err != nil {
 		return application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return err
 	}
@@ -657,7 +684,7 @@ func (s *Store) CheckinProcessModel(ctx context.Context, tenantID, modelID strin
 	if err != nil {
 		return application.ProcessModelVersion{}, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.ProcessModelVersion{}, false, err
 	}
@@ -766,22 +793,26 @@ func (s *Store) ListProcessModelVersions(ctx context.Context, tenantID, modelID,
 	if cursor != nil {
 		cursorNum = cursor.VersionNum
 	}
-	rows, err := s.pool.Query(ctx, `SELECT v.id,v.tenant_id,v.process_model_id,v.version_num,v.source_revision,v.created_by,v.created_at,v.version_tag,v.summary FROM process_model_versions v JOIN process_models m ON m.tenant_id=v.tenant_id AND m.id=v.process_model_id WHERE v.tenant_id=$1 AND v.process_model_id=$2 AND NOT m.is_deleted AND ($3::bigint IS NULL OR v.version_num<$3) ORDER BY v.version_num DESC LIMIT $4`, tenant, model, cursorNum, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.ModelVersionSummary, 0, limit+1)
-	for rows.Next() {
-		var item application.ModelVersionSummary
-		var id, tenant, model, actor uuid.UUID
-		if err = rows.Scan(&id, &tenant, &model, &item.VersionNum, &item.SourceRevision, &actor, &item.CreatedAt, &item.VersionTag, &item.Summary); err != nil {
-			return nil, "", err
+	var items []application.ModelVersionSummary
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT v.id,v.tenant_id,v.process_model_id,v.version_num,v.source_revision,v.created_by,v.created_at,v.version_tag,v.summary FROM process_model_versions v JOIN process_models m ON m.tenant_id=v.tenant_id AND m.id=v.process_model_id WHERE v.tenant_id=$1 AND v.process_model_id=$2 AND NOT m.is_deleted AND ($3::bigint IS NULL OR v.version_num<$3) ORDER BY v.version_num DESC LIMIT $4`, tenant, model, cursorNum, limit+1)
+		if err != nil {
+			return err
 		}
-		item.ID, item.TenantID, item.ModelID, item.CreatedBy = id.String(), tenant.String(), model.String(), actor.String()
-		items = append(items, item)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.ModelVersionSummary, 0, limit+1)
+		for rows.Next() {
+			var item application.ModelVersionSummary
+			var id, tenant, model, actor uuid.UUID
+			if err = rows.Scan(&id, &tenant, &model, &item.VersionNum, &item.SourceRevision, &actor, &item.CreatedAt, &item.VersionTag, &item.Summary); err != nil {
+				return err
+			}
+			item.ID, item.TenantID, item.ModelID, item.CreatedBy = id.String(), tenant.String(), model.String(), actor.String()
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -806,15 +837,21 @@ func (s *Store) GetProcessModelVersion(ctx context.Context, tenantID, modelID, v
 		return application.ProcessModelVersion{}, application.ErrNotFound
 	}
 	var v application.ProcessModelVersion
-	var id, tenantResult, modelResult, actor uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT v.id,v.tenant_id,v.process_model_id,COALESCE(m.project_id::text,''),v.version_num,v.source_revision,v.bpmn_xml,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM process_model_versions v JOIN process_models m ON m.tenant_id=v.tenant_id AND m.id=v.process_model_id WHERE v.tenant_id=$1 AND v.process_model_id=$2 AND v.id=$3 AND NOT m.is_deleted`, tenant, model, versionIDParsed).Scan(&id, &tenantResult, &modelResult, &v.ProjectID, &v.VersionNum, &v.SourceRevision, &v.BPMNXML, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.ProcessModelVersion{}, application.ErrNotFound
-	}
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var id, tenantResult, modelResult, actor uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT v.id,v.tenant_id,v.process_model_id,COALESCE(m.project_id::text,''),v.version_num,v.source_revision,v.bpmn_xml,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM process_model_versions v JOIN process_models m ON m.tenant_id=v.tenant_id AND m.id=v.process_model_id WHERE v.tenant_id=$1 AND v.process_model_id=$2 AND v.id=$3 AND NOT m.is_deleted`, tenant, model, versionIDParsed).Scan(&id, &tenantResult, &modelResult, &v.ProjectID, &v.VersionNum, &v.SourceRevision, &v.BPMNXML, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		v.ID, v.TenantID, v.ProcessModelID, v.CreatedBy = id.String(), tenantResult.String(), modelResult.String(), actor.String()
+		return nil
+	})
 	if err != nil {
 		return application.ProcessModelVersion{}, err
 	}
-	v.ID, v.TenantID, v.ProcessModelID, v.CreatedBy = id.String(), tenantResult.String(), modelResult.String(), actor.String()
 	return v, nil
 }
 
@@ -827,7 +864,7 @@ func (s *Store) CheckinDecisionModel(ctx context.Context, tenantID, modelID stri
 	if err != nil {
 		return application.DecisionModelVersion{}, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.DecisionModelVersion{}, false, err
 	}
@@ -943,22 +980,26 @@ func (s *Store) ListDecisionModelVersions(ctx context.Context, tenantID, modelID
 	if cursor != nil {
 		cursorNum = cursor.VersionNum
 	}
-	rows, err := s.pool.Query(ctx, `SELECT v.id,v.tenant_id,v.decision_model_id,v.version_num,v.source_revision,v.created_by,v.created_at,v.version_tag,v.summary FROM decision_model_versions v JOIN decision_models m ON m.tenant_id=v.tenant_id AND m.id=v.decision_model_id WHERE v.tenant_id=$1 AND v.decision_model_id=$2 AND NOT m.is_deleted AND ($3::bigint IS NULL OR v.version_num<$3) ORDER BY v.version_num DESC LIMIT $4`, tenant, model, cursorNum, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer rows.Close()
-	items := make([]application.ModelVersionSummary, 0, limit+1)
-	for rows.Next() {
-		var item application.ModelVersionSummary
-		var id, tenantResult, modelResult, actor uuid.UUID
-		if err = rows.Scan(&id, &tenantResult, &modelResult, &item.VersionNum, &item.SourceRevision, &actor, &item.CreatedAt, &item.VersionTag, &item.Summary); err != nil {
-			return nil, "", err
+	var items []application.ModelVersionSummary
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT v.id,v.tenant_id,v.decision_model_id,v.version_num,v.source_revision,v.created_by,v.created_at,v.version_tag,v.summary FROM decision_model_versions v JOIN decision_models m ON m.tenant_id=v.tenant_id AND m.id=v.decision_model_id WHERE v.tenant_id=$1 AND v.decision_model_id=$2 AND NOT m.is_deleted AND ($3::bigint IS NULL OR v.version_num<$3) ORDER BY v.version_num DESC LIMIT $4`, tenant, model, cursorNum, limit+1)
+		if err != nil {
+			return err
 		}
-		item.ID, item.TenantID, item.ModelID, item.CreatedBy = id.String(), tenantResult.String(), modelResult.String(), actor.String()
-		items = append(items, item)
-	}
-	if err = rows.Err(); err != nil {
+		defer rows.Close()
+		items = make([]application.ModelVersionSummary, 0, limit+1)
+		for rows.Next() {
+			var item application.ModelVersionSummary
+			var id, tenantResult, modelResult, actor uuid.UUID
+			if err = rows.Scan(&id, &tenantResult, &modelResult, &item.VersionNum, &item.SourceRevision, &actor, &item.CreatedAt, &item.VersionTag, &item.Summary); err != nil {
+				return err
+			}
+			item.ID, item.TenantID, item.ModelID, item.CreatedBy = id.String(), tenantResult.String(), modelResult.String(), actor.String()
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, "", err
 	}
 	if len(items) <= limit {
@@ -983,15 +1024,21 @@ func (s *Store) GetDecisionModelVersion(ctx context.Context, tenantID, modelID, 
 		return application.DecisionModelVersion{}, application.ErrNotFound
 	}
 	var v application.DecisionModelVersion
-	var id, tenantResult, modelResult, actor uuid.UUID
-	err = s.pool.QueryRow(ctx, `SELECT v.id,v.tenant_id,v.decision_model_id,v.version_num,v.source_revision,v.dmn_xml,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM decision_model_versions v JOIN decision_models m ON m.tenant_id=v.tenant_id AND m.id=v.decision_model_id WHERE v.tenant_id=$1 AND v.decision_model_id=$2 AND v.id=$3 AND NOT m.is_deleted`, tenant, model, versionIDParsed).Scan(&id, &tenantResult, &modelResult, &v.VersionNum, &v.SourceRevision, &v.DMNXML, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return application.DecisionModelVersion{}, application.ErrNotFound
-	}
+	err = pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var id, tenantResult, modelResult, actor uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT v.id,v.tenant_id,v.decision_model_id,v.version_num,v.source_revision,v.dmn_xml,v.content_hash,v.created_by,v.created_at,v.version_tag,v.summary FROM decision_model_versions v JOIN decision_models m ON m.tenant_id=v.tenant_id AND m.id=v.decision_model_id WHERE v.tenant_id=$1 AND v.decision_model_id=$2 AND v.id=$3 AND NOT m.is_deleted`, tenant, model, versionIDParsed).Scan(&id, &tenantResult, &modelResult, &v.VersionNum, &v.SourceRevision, &v.DMNXML, &v.ContentHash, &actor, &v.CreatedAt, &v.VersionTag, &v.Summary)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		v.ID, v.TenantID, v.DecisionModelID, v.CreatedBy = id.String(), tenantResult.String(), modelResult.String(), actor.String()
+		return nil
+	})
 	if err != nil {
 		return application.DecisionModelVersion{}, err
 	}
-	v.ID, v.TenantID, v.DecisionModelID, v.CreatedBy = id.String(), tenantResult.String(), modelResult.String(), actor.String()
 	return v, nil
 }
 

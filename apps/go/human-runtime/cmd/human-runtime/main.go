@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/adapter/actorverifier"
+	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/adapter/allocationhttp"
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/adapter/enginegrpc"
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/adapter/eventprojection"
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/adapter/humangrpc"
@@ -297,6 +299,45 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
+	claimSLAWorker, err := application.NewClaimSLAAutoUnclaimWorker(store, nil, 64)
+	if err != nil {
+		return err
+	}
+	var allocationServer *http.Server
+	allocationHTTPAddr := strings.TrimSpace(os.Getenv("HUMAN_ALLOCATION_HTTP_ADDR"))
+	if allocationHTTPAddr == "" {
+		allocationHTTPAddr = strings.TrimSpace(config.AllocationHTTPAddress)
+	}
+	if allocationHTTPAddr != "" {
+		if _, _, splitErr := net.SplitHostPort(allocationHTTPAddr); splitErr != nil {
+			return fmt.Errorf("invalid allocation HTTP address %q: %w", allocationHTTPAddr, splitErr)
+		}
+		allocSvc, allocSvcErr := application.NewAllocationService(store)
+		if allocSvcErr != nil {
+			return allocSvcErr
+		}
+		allocHandler, allocHandlerErr := allocationhttp.NewHandler(allocSvc)
+		if allocHandlerErr != nil {
+			return allocHandlerErr
+		}
+		allocTransport, allocTransportErr := servermiddleware.NewHTTP(servermiddleware.HTTPConfig{
+			Service:         config.Telemetry.ServiceName + ".allocation",
+			RequestTimeout:  30 * time.Second,
+			SecurityHeaders: true,
+		}, allocHandler.Routes())
+		if allocTransportErr != nil {
+			return allocTransportErr
+		}
+		allocationServer = &http.Server{
+			Addr:              allocationHTTPAddr,
+			Handler:           platformtelemetry.HTTPHandler(config.Telemetry.ServiceName+".allocation", allocTransport),
+			ReadHeaderTimeout: config.Health.readinessTimeout(),
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    config.Health.MaxHeaderBytes,
+		}
+	}
 
 	listener, err := net.Listen("tcp", config.ListenAddress)
 	if err != nil {
@@ -352,25 +393,39 @@ func run(configPath string) error {
 	humanv1.RegisterHumanRuntimeServiceServer(grpcServer, humanServer)
 	platformgrpcserver.RegisterReflection(grpcServer, config.GRPC.ReflectionEnabled)
 
-	errorsChannel := make(chan error, 5)
+	errorsChannel := make(chan error, 8)
 	go func() { errorsChannel <- consumer.Run(ctx) }()
 	go func() { errorsChannel <- runEscalations(ctx, escalationWorker, policyProvider) }()
 	go func() { errorsChannel <- runWorkItemChanges(ctx, workItemChangeWorker) }()
+	go func() { errorsChannel <- runClaimSLAAutoUnclaim(ctx, claimSLAWorker) }()
 	go func() { errorsChannel <- configurationReloader.Run(ctx) }()
 	go func() { errorsChannel <- grpcServer.Serve(listener) }()
 	go func() { errorsChannel <- healthServer.ListenAndServe() }()
+	if allocationServer != nil {
+		go func() { errorsChannel <- allocationServer.ListenAndServe() }()
+		slog.Info("human-runtime allocation HTTP server started", "listen_address", allocationServer.Addr)
+	}
 	slog.Info("human-runtime started", "listen_address", config.ListenAddress)
+	shutdownServers := func() error {
+		grpcServer.GracefulStop()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), config.Health.readinessTimeout())
+		defer cancel()
+		var errs []error
+		if shutdownErr := healthServer.Shutdown(shutdownCtx); shutdownErr != nil {
+			errs = append(errs, shutdownErr)
+		}
+		if allocationServer != nil {
+			if shutdownErr := allocationServer.Shutdown(shutdownCtx); shutdownErr != nil {
+				errs = append(errs, shutdownErr)
+			}
+		}
+		return errors.Join(errs...)
+	}
 	select {
 	case <-ctx.Done():
-		grpcServer.GracefulStop()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), config.Health.readinessTimeout())
-		defer cancel()
-		return healthServer.Shutdown(shutdownCtx)
+		return shutdownServers()
 	case runErr := <-errorsChannel:
-		grpcServer.GracefulStop()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), config.Health.readinessTimeout())
-		defer cancel()
-		if shutdownErr := healthServer.Shutdown(shutdownCtx); shutdownErr != nil {
+		if shutdownErr := shutdownServers(); shutdownErr != nil {
 			return errors.Join(runErr, shutdownErr)
 		}
 		if errors.Is(runErr, http.ErrServerClosed) {
@@ -520,6 +575,29 @@ func runWorkItemChanges(ctx context.Context, worker *application.WorkItemChangeW
 		case now := <-ticker.C:
 			if _, err := worker.RunOnce(ctx, now.UTC()); err != nil {
 				return err
+			}
+		}
+	}
+}
+
+func runClaimSLAAutoUnclaim(ctx context.Context, worker *application.ClaimSLAAutoUnclaimWorker) error {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case now := <-ticker.C:
+			count, err := worker.RunOnce(ctx, now.UTC())
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				slog.Warn("claim SLA auto-unclaim sweep failed", "error", err)
+				continue
+			}
+			if count > 0 {
+				slog.Info("auto-unclaimed expired work items", "count", count)
 			}
 		}
 	}

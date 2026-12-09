@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/authoring-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -26,7 +27,7 @@ func (s *Store) CreateRuntimeDeployment(ctx context.Context, tenantID, actorID, 
 	if err != nil {
 		return item, false, application.ErrInvalidArgument
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return item, false, err
 	}
@@ -66,7 +67,7 @@ func (s *Store) CreateRollbackDeployment(ctx context.Context, tenantID, actorID,
 	if err != nil {
 		return application.RuntimeDeployment{}, false, application.ErrNotFound
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return application.RuntimeDeployment{}, false, err
 	}
@@ -194,7 +195,12 @@ func (s *Store) GetRuntimeDeployment(ctx context.Context, tenantID, id string) (
 	if e != nil {
 		return application.RuntimeDeployment{}, application.ErrNotFound
 	}
-	d, err := scanDeployment(s.pool.QueryRow(ctx, `SELECT `+deploymentColumns+` FROM runtime_deployments WHERE tenant_id=$1 AND id=$2`, tenant, deployment))
+	var d application.RuntimeDeployment
+	err := pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		var scanErr error
+		d, scanErr = scanDeployment(tx.QueryRow(ctx, `SELECT `+deploymentColumns+` FROM runtime_deployments WHERE tenant_id=$1 AND id=$2`, tenant, deployment))
+		return scanErr
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, application.ErrNotFound
 	}
@@ -214,20 +220,27 @@ func (s *Store) ListRuntimeDeployments(ctx context.Context, tenantID, modelID, e
 		}
 		model = parsed
 	}
-	rows, e := s.pool.Query(ctx, `SELECT `+deploymentColumns+` FROM runtime_deployments WHERE tenant_id=$1 AND ($2::uuid IS NULL OR process_model_id=$2) AND ($3='' OR target_environment=$3) AND ($4<=0 OR deployment_sequence<$4) ORDER BY deployment_sequence DESC LIMIT $5`, tenant, model, environment, before, limit)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	items := make([]application.RuntimeDeployment, 0, limit)
-	for rows.Next() {
-		item, err := scanDeployment(rows)
-		if err != nil {
-			return nil, err
+	var items []application.RuntimeDeployment
+	err := pgtenant.WithPgxTenantReadTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, e := tx.Query(ctx, `SELECT `+deploymentColumns+` FROM runtime_deployments WHERE tenant_id=$1 AND ($2::uuid IS NULL OR process_model_id=$2) AND ($3='' OR target_environment=$3) AND ($4<=0 OR deployment_sequence<$4) ORDER BY deployment_sequence DESC LIMIT $5`, tenant, model, environment, before, limit)
+		if e != nil {
+			return e
 		}
-		items = append(items, item)
+		defer rows.Close()
+		items = make([]application.RuntimeDeployment, 0, limit)
+		for rows.Next() {
+			item, err := scanDeployment(rows)
+			if err != nil {
+				return err
+			}
+			items = append(items, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
-	return items, rows.Err()
+	return items, nil
 }
 
 func (s *Store) ClaimRuntimeDeployments(ctx context.Context, owner string, limit int, lease time.Duration, now time.Time) ([]application.RuntimeDeployment, error) {
@@ -287,7 +300,7 @@ func (s *Store) SaveDeploymentArtifact(ctx context.Context, tenantID, id, owner,
 	if e != nil {
 		return application.ErrNotFound
 	}
-	tx, e := s.pool.Begin(ctx)
+	tx, e := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{})
 	if e != nil {
 		return e
 	}
@@ -329,7 +342,7 @@ func (s *Store) SaveEngineDeploymentState(ctx context.Context, tenantID, id, own
 	if state.DeploymentID != id || (status != "ACTIVE" && status != "ACTIVATING" && status != "ROLLING_BACK" && status != "ROLLED_BACK" && status != "SUPERSEDED" && status != "FAILED") {
 		return application.ErrConflict
 	}
-	tx, e := s.pool.Begin(ctx)
+	tx, e := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{})
 	if e != nil {
 		return e
 	}
@@ -363,14 +376,16 @@ func (s *Store) ReleaseDeploymentLease(ctx context.Context, tenantID, id, owner 
 	if e != nil {
 		return application.ErrNotFound
 	}
-	tag, e := s.pool.Exec(ctx, `UPDATE runtime_deployments SET lease_owner=NULL,lease_until=NULL,next_attempt_at=$4,failure_message=$5,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND lease_owner=$3 AND status NOT IN ('ACTIVE','ROLLED_BACK','SUPERSEDED','FAILED')`, tenant, deployment, owner, next, message)
-	if e != nil {
-		return e
-	}
-	if tag.RowsAffected() != 1 {
-		return application.ErrConflict
-	}
-	return nil
+	return pgtenant.WithPgxTenantTx(ctx, s.pool, tenant.String(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, e := tx.Exec(ctx, `UPDATE runtime_deployments SET lease_owner=NULL,lease_until=NULL,next_attempt_at=$4,failure_message=$5,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND lease_owner=$3 AND status NOT IN ('ACTIVE','ROLLED_BACK','SUPERSEDED','FAILED')`, tenant, deployment, owner, next, message)
+		if e != nil {
+			return e
+		}
+		if tag.RowsAffected() != 1 {
+			return application.ErrConflict
+		}
+		return nil
+	})
 }
 
 func (s *Store) FailRuntimeDeployment(ctx context.Context, tenantID, id, owner, code, message string, at time.Time) error {
@@ -382,7 +397,7 @@ func (s *Store) FailRuntimeDeployment(ctx context.Context, tenantID, id, owner, 
 	if e != nil {
 		return application.ErrNotFound
 	}
-	tx, e := s.pool.Begin(ctx)
+	tx, e := pgtenant.BeginPgxTenantTx(ctx, s.pool, tenant.String(), pgx.TxOptions{})
 	if e != nil {
 		return e
 	}

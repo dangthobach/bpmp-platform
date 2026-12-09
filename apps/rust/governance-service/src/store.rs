@@ -31,6 +31,20 @@ impl GovernanceStore {
         &self.pool
     }
 
+    async fn begin_tenant_tx(&self, tenant_id: &str) -> Result<Transaction<'_, Postgres>> {
+        let trimmed = tenant_id.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("tenant_id is required for RLS transaction");
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('app.current_tenant', $1, true)")
+            .bind(trimmed)
+            .execute(&mut *tx)
+            .await
+            .context("bind transaction-local RLS tenant context")?;
+        Ok(tx)
+    }
+
     pub async fn create(
         &self,
         request_id: &str,
@@ -45,7 +59,7 @@ impl GovernanceStore {
         {
             return Ok(existing);
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(&spec.tenant_id).await?;
         sqlx::query(
             "INSERT INTO governance_approval_requests(
                 tenant_id,request_id,idempotency_key,instance_id,workflow_type,workflow_version,
@@ -101,7 +115,7 @@ impl GovernanceStore {
             ApprovalRole::Approver => "APPROVER",
             ApprovalRole::Unspecified => anyhow::bail!("approval role is unspecified"),
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id).await?;
         let row = sqlx::query(
             "SELECT request_digest,status,aggregate_version FROM governance_approval_requests
              WHERE tenant_id=$1 AND request_id=$2 FOR UPDATE",
@@ -208,7 +222,7 @@ impl GovernanceStore {
         let next_version = expected_aggregate_version
             .checked_add(1)
             .context("aggregate version overflow")?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id).await?;
         let changed = sqlx::query(
             "UPDATE governance_approval_requests
              SET status='KEY_SHRED_PENDING',aggregate_version=$4,committed_command_id=$5,
@@ -245,15 +259,18 @@ impl GovernanceStore {
     }
 
     pub async fn get(&self, tenant_id: &str, request_id: &str) -> Result<ApprovalRequestView> {
+        let mut tx = self.begin_tenant_tx(tenant_id).await?;
         let row = sqlx::query(
             "SELECT * FROM governance_approval_requests WHERE tenant_id=$1 AND request_id=$2",
         )
         .bind(tenant_id)
         .bind(request_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
         .context("approval request does not exist")?;
-        self.view(row).await
+        let view = self.view_in_tx(&mut tx, row).await?;
+        tx.commit().await?;
+        Ok(view)
     }
 
     pub async fn claim_key_shreds(
@@ -306,7 +323,7 @@ impl GovernanceStore {
         worker_id: &str,
         now: u64,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id).await?;
         let row = sqlx::query(
             "UPDATE governance_approval_requests
              SET status='COMPLETED',aggregate_version=aggregate_version+1,
@@ -347,6 +364,7 @@ impl GovernanceStore {
         error: &str,
         now: u64,
     ) -> Result<()> {
+        let mut tx = self.begin_tenant_tx(tenant_id).await?;
         sqlx::query(
             "UPDATE governance_approval_requests
              SET shred_lease_until=NULL,shred_worker_id='',last_error=$4,
@@ -361,8 +379,9 @@ impl GovernanceStore {
         .bind(error)
         .bind(i64_value(retry_delay_ms)?)
         .bind(i64_value(now)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -371,14 +390,16 @@ impl GovernanceStore {
         tenant_id: &str,
         key: &str,
     ) -> Result<Option<ApprovalRequestView>> {
+        let mut tx = self.begin_tenant_tx(tenant_id).await?;
         let row = sqlx::query(
             "SELECT request_id FROM governance_approval_requests
              WHERE tenant_id=$1 AND idempotency_key=$2",
         )
         .bind(tenant_id)
         .bind(key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         match row {
             Some(row) => {
                 let request_id: String = row.try_get("request_id")?;
@@ -388,7 +409,11 @@ impl GovernanceStore {
         }
     }
 
-    async fn view(&self, row: sqlx::postgres::PgRow) -> Result<ApprovalRequestView> {
+    async fn view_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: sqlx::postgres::PgRow,
+    ) -> Result<ApprovalRequestView> {
         let tenant_id: String = row.try_get("tenant_id")?;
         let request_id: String = row.try_get("request_id")?;
         let approvals = sqlx::query(
@@ -397,7 +422,7 @@ impl GovernanceStore {
         )
         .bind(&tenant_id)
         .bind(&request_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut **tx)
         .await?;
         let mut requesters = Vec::new();
         let mut approvers = Vec::new();

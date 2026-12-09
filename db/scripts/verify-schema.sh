@@ -282,4 +282,17 @@ assert_zero "All tenant_id tables enforce ENABLE + FORCE ROW LEVEL SECURITY with
       )
     );"
 
+# Phase 0 (P0.1.4): Every regular VIEW in the schema must declare security_invoker = true so RLS executes as the caller.
+assert_zero "All views declare security_invoker = true" "
+  SELECT count(*)
+  FROM pg_class cls
+  JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+  WHERE ns.nspname = '$schema'
+    AND cls.relkind = 'v'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM unnest(COALESCE(cls.reloptions, ARRAY[]::text[])) AS opt
+      WHERE lower(opt) = 'security_invoker=true'
+    );"
+
 echo "schema contract passed: namespace=$namespace database=$PGDATABASE"

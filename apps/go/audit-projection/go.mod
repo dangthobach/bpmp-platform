@@ -3,8 +3,10 @@ module github.com/dangthobach/bpmp-platform/apps/go/audit-projection
 go 1.27.3
 
 require (
+	github.com/dangthobach/bpmp-platform/go/contracts v0.0.0
 	github.com/dangthobach/bpmp-platform/go/platform v0.0.0
 	github.com/jackc/pgx/v5 v5.9.2
+	google.golang.org/protobuf v1.36.11
 )
 
 require (

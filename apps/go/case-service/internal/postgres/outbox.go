@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -51,30 +52,34 @@ func (s *Store) MarkPublished(ctx context.Context, event application.OutboxEvent
 	if event.LeaseToken == uuid.Nil {
 		return application.ErrInvalid
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE case_outbox SET published_at=$4,lease_token=NULL,lease_until=NULL
-		WHERE tenant_id=$1 AND event_id=$2 AND lease_token=$3 AND lease_until>$4 AND published_at IS NULL`,
-		event.TenantID, event.EventID, event.LeaseToken, now)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return application.ErrLeaseLost
-	}
-	return nil
+	return pgtenant.WithPgxTenantTx(ctx, s.pool, event.TenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE case_outbox SET published_at=$4,lease_token=NULL,lease_until=NULL
+			WHERE tenant_id=$1 AND event_id=$2 AND lease_token=$3 AND lease_until>$4 AND published_at IS NULL`,
+			event.TenantID, event.EventID, event.LeaseToken, now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return application.ErrLeaseLost
+		}
+		return nil
+	})
 }
 
 func (s *Store) RetryEvent(ctx context.Context, event application.OutboxEvent, now, next time.Time) error {
 	if event.LeaseToken == uuid.Nil || !next.After(now) {
 		return application.ErrInvalid
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE case_outbox SET next_attempt_at=$4,lease_token=NULL,lease_until=NULL
-		WHERE tenant_id=$1 AND event_id=$2 AND lease_token=$3 AND lease_until>$5 AND published_at IS NULL`,
-		event.TenantID, event.EventID, event.LeaseToken, next, now)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return application.ErrLeaseLost
-	}
-	return nil
+	return pgtenant.WithPgxTenantTx(ctx, s.pool, event.TenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE case_outbox SET next_attempt_at=$4,lease_token=NULL,lease_until=NULL
+			WHERE tenant_id=$1 AND event_id=$2 AND lease_token=$3 AND lease_until>$5 AND published_at IS NULL`,
+			event.TenantID, event.EventID, event.LeaseToken, next, now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return application.ErrLeaseLost
+		}
+		return nil
+	})
 }

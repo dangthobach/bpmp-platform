@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -17,7 +18,7 @@ func (s *Store) BeginBulkOperation(ctx context.Context, operation application.Bu
 	if operation.TenantID == "" || operation.ActorID == "" || operation.OperationID == "" || operation.IdempotencyKey == "" || len(operation.RequestDigest) != 32 || len(items) == 0 {
 		return "", nil, false, application.ErrBulkRequest
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, operation.TenantID, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -89,7 +90,7 @@ func (s *Store) SaveBulkItemReceipt(ctx context.Context, tenantID, operationID, 
 	if receipt.Status != "PENDING" && receipt.Status != "SUCCEEDED" && receipt.Status != "FAILED" {
 		return application.ErrBulkRequest
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pgtenant.BeginPgxTenantIdentifierTx(ctx, s.pool, tenantID, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -120,7 +121,9 @@ func (s *Store) SaveBulkItemReceipt(ctx context.Context, tenantID, operationID, 
 func (s *Store) FindBulkCommandAudit(ctx context.Context, tenantID, commandID string) (string, int64, bool, error) {
 	var action string
 	var version int64
-	err := s.pool.QueryRow(ctx, `SELECT action,COALESCE(to_version,0) FROM human_audit_log WHERE tenant_id=$1 AND command_id=$2 AND action IN ('DELEGATED','COMPLETED') ORDER BY occurred_at DESC,audit_id DESC LIMIT 1`, tenantID, commandID).Scan(&action, &version)
+	err := pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT action,COALESCE(to_version,0) FROM human_audit_log WHERE tenant_id=$1 AND command_id=$2 AND action IN ('DELEGATED','COMPLETED') ORDER BY occurred_at DESC,audit_id DESC LIMIT 1`, tenantID, commandID).Scan(&action, &version)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, false, nil
 	}

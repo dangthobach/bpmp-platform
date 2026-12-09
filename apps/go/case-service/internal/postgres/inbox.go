@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/case-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -24,7 +25,7 @@ func (s *Store) ApplyInbox(ctx context.Context, event application.InboxEvent,
 		return false, application.ErrInvalid
 	}
 	digest := sha256.Sum256(event.Payload)
-	tx, err := s.pool.Begin(ctx)
+	tx, err := pgtenant.BeginPgxTenantTx(ctx, s.pool, event.TenantID.String(), pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}

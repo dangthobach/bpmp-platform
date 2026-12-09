@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dangthobach/bpmp-platform/apps/go/human-runtime/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -48,27 +49,31 @@ func (s *Store) ClaimWorkItemChanges(ctx context.Context, now, leaseUntil time.T
 }
 
 func (s *Store) AckWorkItemChange(ctx context.Context, claim application.WorkItemChange, workerID string, at time.Time) error {
-	result, err := s.pool.Exec(ctx, `UPDATE human_work_item_change_outbox SET published_at=$4,lease_owner=NULL,lease_expires_at=NULL,row_version=row_version+1
-		WHERE tenant_id=$1 AND event_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EventID, workerID, at)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() != 1 {
-		return application.ErrVersionConflict
-	}
-	return nil
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, claim.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `UPDATE human_work_item_change_outbox SET published_at=$4,lease_owner=NULL,lease_expires_at=NULL,row_version=row_version+1
+			WHERE tenant_id=$1 AND event_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EventID, workerID, at)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() != 1 {
+			return application.ErrVersionConflict
+		}
+		return nil
+	})
 }
 
 func (s *Store) RetryWorkItemChange(ctx context.Context, claim application.WorkItemChange, workerID string, next time.Time) error {
-	result, err := s.pool.Exec(ctx, `UPDATE human_work_item_change_outbox SET attempts=attempts+1,available_at=$4,lease_owner=NULL,lease_expires_at=NULL,row_version=row_version+1
-		WHERE tenant_id=$1 AND event_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EventID, workerID, next)
-	if err != nil {
-		return err
-	}
-	if result.RowsAffected() != 1 {
-		return application.ErrVersionConflict
-	}
-	return nil
+	return pgtenant.WithPgxTenantIdentifierTx(ctx, s.pool, claim.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `UPDATE human_work_item_change_outbox SET attempts=attempts+1,available_at=$4,lease_owner=NULL,lease_expires_at=NULL,row_version=row_version+1
+			WHERE tenant_id=$1 AND event_id=$2 AND lease_owner=$3 AND published_at IS NULL`, claim.TenantID, claim.EventID, workerID, next)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() != 1 {
+			return application.ErrVersionConflict
+		}
+		return nil
+	})
 }
 
 var _ application.WorkItemChangeStore = (*Store)(nil)

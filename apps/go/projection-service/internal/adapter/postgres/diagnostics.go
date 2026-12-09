@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/dangthobach/bpmp-platform/apps/go/projection-service/internal/application"
+	"github.com/dangthobach/bpmp-platform/go/platform/pgtenant"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) ExplainQueryPlan(ctx context.Context, query application.ProcessQuery, analyze bool) (string, error) {
@@ -17,7 +19,10 @@ func (s *Store) ExplainQueryPlan(ctx context.Context, query application.ProcessQ
 		prefix = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
 	}
 	var raw []byte
-	if err = s.pool.QueryRow(ctx, prefix+statement, args...).Scan(&raw); err != nil {
+	err = pgtenant.WithPgxTenantIdentifierReadTx(ctx, s.pool, query.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, prefix+statement, args...).Scan(&raw)
+	})
+	if err != nil {
 		return "", err
 	}
 	var document []map[string]any
