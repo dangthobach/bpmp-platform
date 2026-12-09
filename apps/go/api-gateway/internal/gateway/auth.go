@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -152,7 +153,7 @@ func (h *Handler) authenticateActor(
 		(tenantHeader != "" && tenantHeader != session.TenantID) {
 		return authenticatedActor{}, errUnauthorized
 	}
-	if !safeMethod(r.Method) && !h.validCSRFToken(r, session.CSRFTokenSHA256) {
+	if !safeMethod(r.Method) && (!h.validCSRFToken(r, session.CSRFTokenSHA256) || !h.validBrowserOrigin(r)) {
 		return authenticatedActor{}, errForbidden
 	}
 	var sessionCaps []string
@@ -196,6 +197,31 @@ func (h *Handler) validCSRFToken(r *http.Request, expected []byte) bool {
 	}
 	digest := sha256.Sum256([]byte(values[0]))
 	return subtle.ConstantTimeCompare(digest[:], expected) == 1
+}
+
+func (h *Handler) validBrowserOrigin(r *http.Request) bool {
+	if fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); fetchSite == "cross-site" {
+		return false
+	}
+	expectedHost := strings.ToLower(strings.TrimSpace(r.Host))
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return false
+		}
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Host == "" {
+			return false
+		}
+		return strings.EqualFold(parsed.Host, expectedHost)
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		parsed, err := url.Parse(referer)
+		if err != nil || parsed.Host == "" {
+			return false
+		}
+		return strings.EqualFold(parsed.Host, expectedHost)
+	}
+	return true
 }
 
 func safeMethod(method string) bool {

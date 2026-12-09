@@ -40,6 +40,21 @@ ALTER TABLE audit.audit_events OWNER TO audit_owner;
 REVOKE ALL ON TABLE audit.audit_events FROM PUBLIC;
 GRANT SELECT ON TABLE audit.audit_events TO app_runtime;
 
+-- CRITICAL: PostgreSQL evaluates RLS policies on the parent partitioned table when
+-- queries target audit.audit_events. Enable & FORCE RLS on the parent AND grant
+-- audit_owner explicit access so SECURITY DEFINER functions operate under FORCE RLS.
+ALTER TABLE audit.audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit.audit_events FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_audit_read_parent ON audit.audit_events;
+CREATE POLICY p_audit_read_parent ON audit.audit_events
+    FOR SELECT TO app_runtime
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+DROP POLICY IF EXISTS p_audit_owner_all_parent ON audit.audit_events;
+CREATE POLICY p_audit_owner_all_parent ON audit.audit_events
+    FOR ALL TO audit_owner
+    USING (true)
+    WITH CHECK (true);
+
 CREATE OR REPLACE FUNCTION audit.reject_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -79,6 +94,11 @@ BEGIN
         'CREATE POLICY p_audit_read_%s ON audit.%I FOR SELECT TO app_runtime USING (tenant_id = NULLIF(current_setting(''app.current_tenant'', true), '''')::uuid)',
         v_suffix, v_part
     );
+    EXECUTE format('DROP POLICY IF EXISTS p_audit_owner_all_%s ON audit.%I', v_suffix, v_part);
+    EXECUTE format(
+        'CREATE POLICY p_audit_owner_all_%s ON audit.%I FOR ALL TO audit_owner USING (true) WITH CHECK (true)',
+        v_suffix, v_part
+    );
 
     EXECUTE format('DROP TRIGGER IF EXISTS trg_no_update_delete_%s ON audit.%I', v_suffix, v_part);
     EXECUTE format(
@@ -113,6 +133,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, audit, public
 AS $$
 DECLARE
+    v_session_tenant UUID;
     v_last_seq  BIGINT := 0;
     v_prev_hash CHAR(64) := repeat('0', 64);
     v_new_seq   BIGINT;
@@ -121,6 +142,12 @@ DECLARE
     v_row_hash  CHAR(64);
     v_canonical TEXT;
 BEGIN
+    -- Fail-closed tenant binding: caller cannot spoof audit rows for another tenant.
+    v_session_tenant := NULLIF(current_setting('app.current_tenant', true), '')::uuid;
+    IF v_session_tenant IS NULL OR v_session_tenant <> p_tenant_id THEN
+        RAISE EXCEPTION 'audit.append_event tenant mismatch or missing app.current_tenant';
+    END IF;
+
     PERFORM pg_advisory_xact_lock(hashtext('audit_chain:' || p_tenant_id::text));
     PERFORM audit.ensure_month_partition(v_now::date);
 
@@ -164,7 +191,44 @@ END;
 $$;
 
 ALTER FUNCTION audit.append_event(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) OWNER TO audit_owner;
+REVOKE ALL ON FUNCTION audit.append_event(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION audit.append_event(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO app_runtime;
+
+-- Lock-free Transactional Outbox for high-throughput tenants (e.g. single-bank PDMS)
+-- so business transactions never contend on per-tenant advisory locks; an async single-writer
+-- drains audit_outbox in batches into audit.audit_events.
+CREATE TABLE IF NOT EXISTS audit.audit_outbox (
+    outbox_id       BIGSERIAL PRIMARY KEY,
+    tenant_id       UUID NOT NULL,
+    occurred_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    txn_id          TEXT NOT NULL,
+    actor_id        TEXT NOT NULL,
+    impersonator_id TEXT NULL,
+    action          TEXT NOT NULL,
+    resource_urn    TEXT NOT NULL,
+    decision        VARCHAR(16) NOT NULL CHECK (decision IN ('ALLOW', 'DENY', 'MUTATED')),
+    payload_diff    JSONB NOT NULL,
+    flushed_at      TIMESTAMPTZ NULL
+);
+ALTER TABLE audit.audit_outbox OWNER TO audit_owner;
+REVOKE ALL ON TABLE audit.audit_outbox FROM PUBLIC;
+GRANT INSERT, SELECT ON TABLE audit.audit_outbox TO app_runtime;
+GRANT USAGE, SELECT ON SEQUENCE audit.audit_outbox_outbox_id_seq TO app_runtime;
+ALTER TABLE audit.audit_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit.audit_outbox FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_audit_outbox_runtime ON audit.audit_outbox;
+CREATE POLICY p_audit_outbox_runtime ON audit.audit_outbox
+    FOR ALL TO app_runtime
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+DROP POLICY IF EXISTS p_audit_outbox_owner ON audit.audit_outbox;
+CREATE POLICY p_audit_outbox_owner ON audit.audit_outbox
+    FOR ALL TO audit_owner
+    USING (true)
+    WITH CHECK (true);
+CREATE INDEX IF NOT EXISTS idx_audit_outbox_unflushed
+    ON audit.audit_outbox (tenant_id, outbox_id)
+    WHERE flushed_at IS NULL;
 
 -- Continuous SHA-256 hash chain verifier for compliance & CI tamper detection.
 CREATE OR REPLACE FUNCTION audit.verify_chain(p_tenant_id UUID)
@@ -174,12 +238,17 @@ SECURITY DEFINER
 SET search_path = pg_catalog, audit, public
 AS $$
 DECLARE
+    v_session_tenant UUID;
     rec         RECORD;
     v_expected  CHAR(64) := repeat('0', 64);
     v_calc      CHAR(64);
     v_canonical TEXT;
     v_count     BIGINT := 0;
 BEGIN
+    v_session_tenant := NULLIF(current_setting('app.current_tenant', true), '')::uuid;
+    IF v_session_tenant IS NOT NULL AND v_session_tenant <> p_tenant_id THEN
+        RAISE EXCEPTION 'audit.verify_chain tenant mismatch';
+    END IF;
     FOR rec IN
         SELECT seq_no, occurred_at, txn_id, actor_id, impersonator_id,
                action, resource_urn, decision, payload_diff, prev_hash, row_hash
@@ -217,6 +286,8 @@ BEGIN
 END;
 $$;
 
+ALTER FUNCTION audit.verify_chain(UUID) OWNER TO audit_owner;
+REVOKE ALL ON FUNCTION audit.verify_chain(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION audit.verify_chain(UUID) TO app_runtime;
 
 -- Pre-provision current and next 2 monthly partitions with FORCE RLS + triggers

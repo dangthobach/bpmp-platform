@@ -253,8 +253,43 @@ function parseRemote(value: unknown, index: number, allowedOrigins: ReadonlySet<
     requiredCapabilities: [...value.requiredCapabilities] as string[],
   };
   if (routeBasePath !== undefined) remote.routeBasePath = routeBasePath;
-  if (typeof value.integrity === "string") remote.integrity = value.integrity;
+  if (value.integrity !== undefined) {
+    if (typeof value.integrity !== "string" || !isValidSriHash(value.integrity)) {
+      throw new TypeError(`remote[${index}].integrity must be a valid sha256/sha384/sha512 SRI hash`);
+    }
+    remote.integrity = value.integrity;
+  }
   return remote;
+}
+
+const SRI_HASH_PATTERN = /^(sha256|sha384|sha512)-[A-Za-z0-9+/]{43,88}={0,2}$/;
+
+/** Validates W3C Subresource Integrity (SRI) digest syntax (sha256, sha384, or sha512 only). */
+export function isValidSriHash(value: string): boolean {
+  return SRI_HASH_PATTERN.test(value.trim());
+}
+
+/** Verifies raw script/manifest bytes against a W3C SRI hash string using Web Crypto. */
+export async function verifySubresourceIntegrity(bytes: Uint8Array, integrity: string): Promise<boolean> {
+  const trimmed = integrity.trim();
+  if (!isValidSriHash(trimmed)) return false;
+  const dash = trimmed.indexOf("-");
+  const algPrefix = trimmed.slice(0, dash);
+  const expectedB64 = trimmed.slice(dash + 1);
+  const webCryptoAlg = algPrefix === "sha256" ? "SHA-256" : algPrefix === "sha384" ? "SHA-384" : "SHA-512";
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest(webCryptoAlg, copy);
+  const actualB64 = toBase64(new Uint8Array(digest));
+  return actualB64 === expectedB64;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
 }
 
 function isRouteBasePath(value: string): boolean {

@@ -2,9 +2,19 @@
 --  1. Distinguish System Role Templates vs Tenant Custom Roles + Tenant Permission Boundaries.
 --  2. Add canonical role_assignments table with Composite PK/FK (tenant_id, role_id) + 5 Data Scopes + FORCE RLS.
 
+-- Global System Role Templates (platform-scoped, no tenant_id) separated cleanly from tenant-scoped roles
+CREATE TABLE IF NOT EXISTS system_role_templates (
+    template_id    UUID PRIMARY KEY,
+    template_code  VARCHAR(64) NOT NULL UNIQUE,
+    display_name   VARCHAR(128) NOT NULL,
+    permissions    TEXT[] NOT NULL DEFAULT '{}',
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 ALTER TABLE role
     ADD COLUMN IF NOT EXISTS role_kind VARCHAR(24) NOT NULL DEFAULT 'TENANT_CUSTOM'
-        CHECK (role_kind IN ('SYSTEM_TEMPLATE', 'TENANT_CUSTOM'));
+        CHECK (role_kind IN ('SYSTEM_TEMPLATE', 'TENANT_CUSTOM')),
+    ADD COLUMN IF NOT EXISTS template_id UUID NULL REFERENCES system_role_templates(template_id) ON DELETE RESTRICT;
 
 DO $$
 BEGIN
@@ -47,9 +57,10 @@ CREATE TABLE IF NOT EXISTS role_assignments (
         REFERENCES role (tenant_id, id) ON DELETE RESTRICT
 );
 
+-- NOTE: PostgreSQL forbids STABLE functions like now() in partial index predicates.
+-- Include expires_at directly in the index columns so range/null checks use the index cleanly.
 CREATE INDEX IF NOT EXISTS idx_ra_tenant_principal
-    ON role_assignments (tenant_id, principal_type, principal_id)
-    WHERE expires_at IS NULL OR expires_at > now();
+    ON role_assignments (tenant_id, principal_type, principal_id, expires_at);
 
 ALTER TABLE role_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE role_assignments FORCE ROW LEVEL SECURITY;

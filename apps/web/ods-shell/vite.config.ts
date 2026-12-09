@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { federation } from "@module-federation/vite";
@@ -5,6 +6,11 @@ import federationConfig from "./module-federation.config";
 
 export default defineConfig({
   plugins: [react(), federation(federationConfig)],
+  resolve: {
+    alias: {
+      "@platform/authz-sdk": resolve(__dirname, "../../../packages/frontend/authz-sdk/src/index.ts"),
+    },
+  },
   server: {
     host: "127.0.0.1",
     port: 4300,

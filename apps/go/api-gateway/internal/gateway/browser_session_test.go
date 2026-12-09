@@ -92,6 +92,35 @@ func TestBrowserSessionRequiresCSRFForUnsafeMethod(t *testing.T) {
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("valid CSRF status %d: %s", response.Code, response.Body)
 	}
+
+	// Finding 3g: Cross-origin Origin, Referer, or Sec-Fetch-Site: cross-site must fail closed even with a CSRF token.
+	for name, mutate := range map[string]func(*http.Request){
+		"cross-origin header": func(req *http.Request) { req.Header.Set("Origin", "https://evil.example") },
+		"null origin":         func(req *http.Request) { req.Header.Set("Origin", "null") },
+		"cross-site fetch":    func(req *http.Request) { req.Header.Set("Sec-Fetch-Site", "cross-site") },
+		"cross-origin referer": func(req *http.Request) {
+			req.Header.Set("Referer", "https://evil.example/phish")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := newSessionCommandRequest("csrf-token")
+			mutate(req)
+			rec := httptest.NewRecorder()
+			handler.Routes().ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s: expected 403 Forbidden, got %d: %s", name, rec.Code, rec.Body)
+			}
+		})
+	}
+
+	sameOriginReq := newSessionCommandRequest("csrf-token")
+	sameOriginReq.Header.Set("Origin", "http://example.com")
+	sameOriginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	sameOriginRec := httptest.NewRecorder()
+	handler.Routes().ServeHTTP(sameOriginRec, sameOriginReq)
+	if sameOriginRec.Code != http.StatusAccepted {
+		t.Fatalf("same-origin unsafe request status %d: %s", sameOriginRec.Code, sameOriginRec.Body)
+	}
 }
 
 func TestBrowserSessionRejectsAmbiguousExpiredAndMismatchedIdentity(t *testing.T) {

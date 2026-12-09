@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { verifySubresourceIntegrity } from "@ods/mfe-contract";
 import { loadCatalog } from "./catalog";
 import type { ShellConfig } from "../config";
 
@@ -73,5 +74,24 @@ describe("loadCatalog", () => {
     const fetchCatalog = vi.fn().mockResolvedValue(new Response(JSON.stringify(candidate), { status: 200 }));
     await expect(loadCatalog(config, async () => true, fetchCatalog, new Date("2026-10-28T12:00:00Z")))
       .rejects.toThrow("contract 2.0 is incompatible");
+  });
+
+  it("rejects malformed or weak SRI integrity hashes in remote manifests", async () => {
+    const candidate = { ...catalog, remotes: [{ ...catalog.remotes[0], integrity: "md5-weakhash" }] };
+    const fetchCatalog = vi.fn().mockResolvedValue(new Response(JSON.stringify(candidate), { status: 200 }));
+    await expect(loadCatalog(config, async () => true, fetchCatalog, new Date("2026-10-28T12:00:00Z")))
+      .rejects.toThrow("valid sha256/sha384/sha512 SRI hash");
+  });
+
+  it("accepts a valid SHA-256 SRI hash and verifies script integrity against tampering", async () => {
+    const payload = new TextEncoder().encode('{"remote":"task-mfe"}');
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
+    const sri = `sha256-${btoa(String.fromCharCode(...digest))}`;
+    const candidate = { ...catalog, remotes: [{ ...catalog.remotes[0], integrity: sri }] };
+    const fetchCatalog = vi.fn().mockResolvedValue(new Response(JSON.stringify(candidate), { status: 200 }));
+    const loaded = await loadCatalog(config, async () => true, fetchCatalog, new Date("2026-10-28T12:00:00Z"));
+    expect(loaded.remotes[0]?.integrity).toBe(sri);
+    expect(await verifySubresourceIntegrity(payload, sri)).toBe(true);
+    expect(await verifySubresourceIntegrity(new TextEncoder().encode('{"remote":"evil"}'), sri)).toBe(false);
   });
 });

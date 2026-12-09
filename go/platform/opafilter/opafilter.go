@@ -307,3 +307,24 @@ func ApplyColumnMasks(record map[string]any, masks map[string]FieldMask) {
 		}
 	}
 }
+
+// BuildOrgSubtreeExistsPredicate generates a parameterized PostgreSQL EXISTS predicate
+// against org_unit_closure instead of inlining large ancestor/descendant ID lists into IN (...).
+// Column must be allowlisted in Client.allowedColumns; empty ancestorIDs returns fail-closed "FALSE".
+func (c *Client) BuildOrgSubtreeExistsPredicate(opaField string, ancestorIDs []string, argIndex int) (string, []any, error) {
+	col, ok := c.allowedColumns[opaField]
+	if !ok {
+		return "FALSE", nil, fmt.Errorf("%w: %s", ErrDisallowedField, opaField)
+	}
+	if len(ancestorIDs) == 0 {
+		return "FALSE", nil, nil
+	}
+	if argIndex < 1 {
+		argIndex = 1
+	}
+	sql := fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM org_unit_closure ouc WHERE ouc.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid AND ouc.ancestor_id = ANY($%d::uuid[]) AND ouc.descendant_id = %s)",
+		argIndex, col,
+	)
+	return sql, []any{ancestorIDs}, nil
+}
